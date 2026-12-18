@@ -67,6 +67,13 @@ script en el repo del proyecto: `.devkit/verify.sh`.
   abre el PR, y muestra la salida del script.
 - Si el archivo no existe, no se verifica nada del proyecto y `task-submit.sh`
   lo dice en su salida.
+- Un proyecto nuevo no nace sin verificación (DEVKIT-447): al crear su
+  `.devkit/devkit.toml`, el arranque deja un `.devkit/verify.sh` por defecto,
+  ejecutable y comentado (plantilla `devkit/agents/verify.template.sh`), con
+  un `bash -n` sobre los `.sh` del repo y ejemplos comentados de linters y
+  pruebas. Desde ese momento es del proyecto: nunca se vuelve a pisar. Un
+  proyecto que ya existía no lo recibe solo; debe escribirlo antes de pasar a
+  2.0.0.
 - Es código del proyecto: se revisa en el diff del PR como cualquier otro.
   `dk --declarar` no lo acepta (solo suma a `extensions`, `domains` y `apt`),
   así que no se puede colar por un PR `<CÓDIGO>-0` sin revisión.
@@ -116,14 +123,16 @@ verify_timeout = 900   # esta verificación tarda ~12 min; tope del template: 18
 `verify-run.sh` es también lo que corre la skill `task-fix`, para que el
 mismo límite aplique al corregir un PR.
 
-Ejemplo mínimo, para un proyecto Python con `ruff` y `pytest`:
+Ejemplo mínimo, para un proyecto Python con `ruff` y `pytest` (el devkit no
+trae Python ni `uv`: el proyecto los instala en su propio arranque o los
+declara en `apt`):
 
 ```sh
 #!/usr/bin/env bash
 set -e
 ruff check .
 ruff format --check .
-uv run pytest -q
+pytest -q
 ```
 
 ## Stack

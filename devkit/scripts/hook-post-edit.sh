@@ -2,7 +2,8 @@
 # Hook PostToolUse para Edit|Write (DEVKIT-91): corrige formato y sintaxis en
 # cuanto el archivo se escribe, en vez de esperar a que lo encuentre `pr-review`
 # en Opus (Épica DEVKIT-86, Contexto 4). Sobre un `.py` corre `ruff format` y
-# `ruff check --fix`, y devuelve lo que no pudo arreglar solo; sobre un `.sh`
+# `ruff check --fix` (solo si el proyecto tiene ruff: la imagen ya no lo trae,
+# DEVKIT-447) y devuelve lo que no pudo arreglar solo; sobre un `.sh`
 # corre `bash -n` y devuelve el error de sintaxis si lo hay. Cualquier otra
 # extensión, nada. Nunca bloquea: el archivo ya se escribió, así que esto es
 # información para el agente, no una barrera -a diferencia de `pr-guard.sh`,
@@ -20,6 +21,9 @@ file_path="$(printf '%s' "$input" | jq -r '.tool_input.file_path // empty' 2>/de
 salida=""
 case "$file_path" in
   *.py)
+    # ruff ya no viene en la imagen (DEVKIT-447): lo trae el proyecto si lo
+    # quiere. Sin él, un .py no se toca ni se avisa: no es un error del agente.
+    command -v "$RUFF" >/dev/null 2>&1 || exit 0
     salida="$("$RUFF" format -q "$file_path" 2>&1)"
     salida="$salida
 $("$RUFF" check --fix "$file_path" 2>&1)"

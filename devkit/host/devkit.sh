@@ -115,9 +115,9 @@ leer_toml_origin() {
 # va a quedar en /workspace (origin/<rama>, no el checkout vivo del
 # contenedor: eso se pierde al recrear, DEVKIT-183) y la lista de domains/apt
 # que sync_toml_env va a escribir en .env, de esa misma fuente (DEVKIT-270).
-# Si el checkout vivo difiere de origin/<rama> en domains, apt, extensions o
-# python (cambios sin commit, o una rama de card que aún no llegó a
-# origin/<rama>), avisa con el diff de esos cuatro campos: lo del checkout
+# Si el checkout vivo difiere de origin/<rama> en domains, apt o extensions
+# (cambios sin commit, o una rama de card que aún no llegó a
+# origin/<rama>), avisa con el diff de esos tres campos: lo del checkout
 # vivo se pierde al recrear. Deja FUENTE_DIFIERE en 1 para que quien llame
 # decida si eso exige una confirmación aparte. Sin --efectivo, si origin/<rama>
 # no se lee, sale con 1: quien llama corta antes de confirmar, descargar o
@@ -162,14 +162,9 @@ mostrar_fuente_toml() {  # mostrar_fuente_toml [--efectivo]
   echo "devkit: al recrear, /workspace se clona de nuevo desde origin/$ref @$sha_ref: ese será el .devkit/devkit.toml"
   [ "$toml_ref" = "$toml_vivo" ] && return 0
   dif=""
-  for campo in domains apt extensions python; do
-    if [ "$campo" = python ]; then
-      v_vivo="$(printf '%s\n' "$toml_vivo" | toml_field python)"
-      v_ref="$(printf '%s\n' "$toml_ref" | toml_field python)"
-    else
-      v_vivo="$(printf '%s\n' "$toml_vivo" | toml_list "$campo")"
-      v_ref="$(printf '%s\n' "$toml_ref" | toml_list "$campo")"
-    fi
+  for campo in domains apt extensions; do
+    v_vivo="$(printf '%s\n' "$toml_vivo" | toml_list "$campo")"
+    v_ref="$(printf '%s\n' "$toml_ref" | toml_list "$campo")"
     [ "$v_vivo" = "$v_ref" ] && continue
     dif="$dif  $campo: checkout vivo \"${v_vivo:-(vacío)}\" -> origin/$ref \"${v_ref:-(vacío)}\"
 "

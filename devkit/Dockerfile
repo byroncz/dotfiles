@@ -3,16 +3,14 @@
 #  devkit: imagen de trabajo.
 #
 #  Principios (entrada de Documentación "Arquitectura del devkit", Notion):
-#    - Base sin lenguaje. Python lo instala uv al primer arranque.
+#    - Base sin lenguaje: ni Python ni uv. Un proyecto que los necesite los
+#      declara en `apt` o los instala en su propio arranque (DEVKIT-447).
 #    - Todo binario se elige por arquitectura (arm64 en Apple Silicon, amd64
 #      en el resto). Las versiones van fijadas en ARG y se suben a propósito.
 #    - Usuario sin sudo. Lo que el contenedor necesita viene de esta imagen.
 #    - Nada de secretos aquí. Entran al arrancar (entrypoint.sh).
 # ---------------------------------------------------------------------------
 ARG BASE_IMAGE=debian:trixie-slim
-ARG UV_VERSION=0.12.7
-
-FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 
 FROM ${BASE_IMAGE}
 
@@ -21,7 +19,6 @@ ARG RCLONE_VERSION=1.75.1
 ARG BWS_VERSION=2.1.0
 ARG STARSHIP_VERSION=1.24.2
 ARG OPENVSCODE_VERSION=1.109.5
-ARG TOOLS_PYTHON=3.14
 ARG USERNAME=dev
 ARG USER_UID=1000
 ARG USER_GID=1000
@@ -34,7 +31,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # --- Paquetes de sistema ---------------------------------------------------
 # ncurses-base trae la base terminfo (evita el fallo de borrado en el REPL de
-# python-build-standalone). ripgrep y fd-find van en la lista de permisos de
+# un intérprete que el proyecto instale). ripgrep y fd-find van en la lista de permisos de
 # los agentes. tzdata trae la base de zonas horarias que usa TZ (DEVKIT-64,
 # la zona del Mac que pasa compose.yaml); sin ella, TZ con una zona con
 # nombre (no un offset fijo) no cambia nada y el contenedor se queda en UTC.
@@ -84,9 +81,6 @@ RUN set -eux; \
     gh --version | head -1; rclone version | head -1; \
     bws --version; starship --version | head -1; openvscode-server --version
 
-# uv y uvx desde la imagen oficial de Astral.
-COPY --from=uv /uv /uvx /usr/local/bin/
-
 # --- Plugins de zsh (en la imagen, no en el home) --------------------------
 RUN git clone --depth 1 https://github.com/zsh-users/zsh-autosuggestions /opt/zsh/zsh-autosuggestions \
  && git clone --depth 1 https://github.com/zsh-users/zsh-syntax-highlighting /opt/zsh/zsh-syntax-highlighting
@@ -107,9 +101,6 @@ ENV HOME="/home/${USERNAME}" \
     PATH="/home/${USERNAME}/.local/bin:${PATH}" \
     CLAUDE_CONFIG_DIR="/home/${USERNAME}/.claude" \
     DISABLE_AUTOUPDATER=1 \
-    UV_PYTHON_INSTALL_DIR="/home/${USERNAME}/.local/share/uv/python" \
-    UV_TOOL_DIR="/home/${USERNAME}/.local/share/uv/tools" \
-    UV_TOOL_BIN_DIR="/home/${USERNAME}/.local/bin" \
     HISTFILE=/commandhistory/.zsh_history
 WORKDIR /workspace
 
@@ -236,14 +227,6 @@ RUN set -eu; \
         || { echo "product.json sigue trayendo $clave" >&2; exit 1; }; \
     done
 USER $USERNAME
-
-# --- Herramientas de Python para el editor ---------------------------------
-# Un Python fijo solo para las herramientas. El de cada proyecto lo decide su
-# .devkit/devkit.toml (clave `python`) al arrancar.
-RUN uv python install "${TOOLS_PYTHON}" \
- && uv tool install --python "${TOOLS_PYTHON}" ruff \
- && uv tool install --python "${TOOLS_PYTHON}" basedpyright \
- && ruff --version && basedpyright --version
 
 # --- Configuración de shell y editor ---------------------------------------
 COPY --chown=${USER_UID}:${USER_GID} zsh/zshrc      /home/${USERNAME}/.zshrc

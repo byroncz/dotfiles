@@ -1702,4 +1702,45 @@ FIN
   for p in "${shim_pids[@]}"; do kill "$p" 2>/dev/null; done
 fi
 
+
+# --- Proyecto recién instanciado trae .devkit/verify.sh (DEVKIT-447) ----------
+# El arranque (entrypoint.sh) crea .devkit/devkit.toml en un repo nuevo y, en
+# el mismo paso, llama a verify-seed.sh con la plantilla del template. Aquí se
+# ejecuta ese mismo script sobre un repo vacío y se comprueba que lo que deja
+# sirve: es ejecutable, está comentado, corre con verify-run.sh (lo que usa
+# task-submit.sh) y detiene un .sh de sintaxis rota. La entrega completa con
+# task-submit.sh la cubre `devkit-run.sh --test`.
+SEED="$HERE/../scripts/verify-seed.sh"
+VERIFY_RUN="$HERE/../scripts/verify-run.sh"
+nuevo="$TMP/proyecto-nuevo"
+mkdir -p "$nuevo"
+git -C "$nuevo" init -q
+check "proyecto nuevo: nace sin .devkit/verify.sh" no "$([ -e "$nuevo/.devkit/verify.sh" ] && echo si || echo no)"
+bash "$SEED" "$nuevo" "$HERE/.." >/dev/null 2>&1
+check "proyecto nuevo: verify-seed termina bien" 0 "$?"
+check "proyecto nuevo: trae .devkit/verify.sh" si "$([ -f "$nuevo/.devkit/verify.sh" ] && echo si || echo no)"
+check "proyecto nuevo: .devkit/verify.sh es ejecutable" si "$([ -x "$nuevo/.devkit/verify.sh" ] && echo si || echo no)"
+check "proyecto nuevo: verify.sh es bash válido" 0 "$(bash -n "$nuevo/.devkit/verify.sh" >/dev/null 2>&1; echo $?)"
+check "proyecto nuevo: verify.sh corre bash -n sobre los .sh" 1 "$(grep -c '^  if ! salida=$(bash -n "$f" 2>&1); then' "$nuevo/.devkit/verify.sh")"
+check "proyecto nuevo: verify.sh avisa que es del proyecto" si \
+  "$(grep -q 'Este archivo es TUYO' "$nuevo/.devkit/verify.sh" && echo si || echo no)"
+check "proyecto nuevo: verify.sh deja los linters y pruebas comentados" 0 \
+  "$(grep -cE '^[[:space:]]*(uv run|ruff|pytest|npm|dbt) ' "$nuevo/.devkit/verify.sh")"
+salida=$(DEVKIT_WS="$nuevo" bash "$VERIFY_RUN" 2>&1); rc=$?
+check "proyecto nuevo: verify-run lo corre y pasa" 0 "$rc"
+check "proyecto nuevo: verify-run lo dice" 1 "$(printf '%s' "$salida" | grep -c 'verify.sh pasó')"
+printf '#!/usr/bin/env bash\nif then\n' > "$nuevo/roto.sh"
+salida=$(DEVKIT_WS="$nuevo" bash "$VERIFY_RUN" 2>&1); rc=$?
+check "proyecto nuevo: un .sh roto detiene la verificación" 1 "$rc"
+check "proyecto nuevo: nombra el .sh roto" 1 "$(printf '%s' "$salida" | grep -c 'bash -n falló en roto.sh')"
+rm -f "$nuevo/roto.sh"
+printf '#!/usr/bin/env bash\n# del proyecto\nexit 0\n' > "$nuevo/.devkit/verify.sh"
+bash "$SEED" "$nuevo" "$HERE/.." >/dev/null 2>&1
+check "proyecto con verify.sh propio: verify-seed no lo pisa" "# del proyecto" "$(sed -n 2p "$nuevo/.devkit/verify.sh")"
+check "entrypoint.sh deja el verify.sh por defecto al crear devkit.toml" 1 \
+  "$(grep -c 'verify-seed.sh' "$HERE/../entrypoint.sh")"
+check "task-submit.sh corre .devkit/verify.sh con verify-run.sh" 1 \
+  "$(grep -c '^VERIFY_RUN="\$HERE/verify-run.sh"' "$HERE/../scripts/task-submit.sh")"
+check "el núcleo ya no lee la clave python" 0 \
+  "$(cat "$HERE/../entrypoint.sh" "$HERE/devkit.sh" | grep -cE "toml_(field|list) python|toml_python|UV_PYTHON")"
 exit $fail

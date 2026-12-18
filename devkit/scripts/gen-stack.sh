@@ -70,7 +70,6 @@ version_de() {  # version_de <id> <Dockerfile> <proxy_dockerfile>
         return 1
       fi
       printf 'alpine %s' "$valor" ;;
-    uv) arg_valor "$2" UV_VERSION ;;
     openvscode) arg_valor "$2" OPENVSCODE_VERSION ;;
     devkit-links)
       valor="$(grep -oE 'devkit\.devkit-links-[0-9]+\.[0-9]+\.[0-9]+' "$2" | head -1 | sed 's/^devkit\.devkit-links-//')"
@@ -91,7 +90,7 @@ version_de() {  # version_de <id> <Dockerfile> <proxy_dockerfile>
     rclone)
       valor="$(arg_valor "$2" RCLONE_VERSION)" || return 1
       printf 'rclone %s' "$valor" ;;
-    docker | python | claude | codex | git | notion | terminal)
+    docker | claude | codex | git | notion | terminal)
       printf -- '—' ;;
     *)
       echo "gen-stack.sh: id de stack.tsv sin mapeo de versión en version_de: $1" >&2
@@ -165,19 +164,19 @@ if [ "${1:-}" = "--test" ]; then
     sh "$HERE/scripts/gen-stack.sh" --check >/dev/null 2>&1
   check "--check con el README viejo sale 1" 1 "$?"
 
-  printf 'ARG UV_RENOMBRADO=1.2.3\nARG GH_VERSION=4.5.6\nARG RCLONE_VERSION=7.8.9\nARG BWS_VERSION=1.0.0\nARG STARSHIP_VERSION=2.0.0\nARG OPENVSCODE_VERSION=3.0.0\n' > "$tmp/Dockerfile-sin-uv"
-  arg_valor "$tmp/Dockerfile-sin-uv" UV_VERSION >/dev/null 2>&1
+  printf 'ARG GH_RENOMBRADO=4.5.6\nARG RCLONE_VERSION=7.8.9\nARG BWS_VERSION=1.0.0\nARG STARSHIP_VERSION=2.0.0\nARG OPENVSCODE_VERSION=3.0.0\n' > "$tmp/Dockerfile-sin-arg"
+  arg_valor "$tmp/Dockerfile-sin-arg" GH_VERSION >/dev/null 2>&1
   check "arg_valor falla si un ARG se renombró (H2b)" 1 "$?"
 
-  printf 'ARG BASE_IMAGE=debian:trixie-slim\nARG UV_VERSION=1.2.3\nARG GH_VERSION=4.5.6\nARG RCLONE_VERSION=7.8.9\nARG BWS_VERSION=1.0.0\nARG STARSHIP_VERSION=2.0.0\nARG OPENVSCODE_VERSION=3.0.0\n' > "$tmp/Dockerfile-tabla"
+  printf 'ARG BASE_IMAGE=debian:trixie-slim\nARG GH_VERSION=4.5.6\nARG RCLONE_VERSION=7.8.9\nARG BWS_VERSION=1.0.0\nARG STARSHIP_VERSION=2.0.0\nARG OPENVSCODE_VERSION=3.0.0\n' > "$tmp/Dockerfile-tabla"
   printf 'FROM alpine:3.22\n' > "$tmp/proxy-Dockerfile"
-  printf 'docker | Docker | Sin versión propia.\ndebian | Debian | Base sin lenguaje.\ntinyproxy | tinyproxy | Proxy de salida.\nuv | uv | Gestiona Python.\n' > "$tmp/stack.tsv"
+  printf 'docker | Docker | Sin versión propia.\ndebian | Debian | Base sin lenguaje.\ntinyproxy | tinyproxy | Proxy de salida.\nbws | bws | Gestiona secretos.\n' > "$tmp/stack.tsv"
   esperado='| Herramienta | Para qué se usa aquí | Versión |
 |---|---|---|
 | Docker | Sin versión propia. | — |
 | Debian | Base sin lenguaje. | debian:trixie-slim |
 | tinyproxy | Proxy de salida. | alpine 3.22 |
-| uv | Gestiona Python. | 1.2.3 |'
+| bws | Gestiona secretos. | bws 1.0.0 |'
   check "tabla con versiones por id, con el componente delante (H6)" "$esperado" \
     "$(tabla "$tmp/stack.tsv" "$tmp/Dockerfile-tabla" "$tmp/proxy-Dockerfile")"
 
@@ -185,7 +184,7 @@ if [ "${1:-}" = "--test" ]; then
   tabla "$tmp/stack-malo.tsv" "$tmp/Dockerfile-tabla" "$tmp/proxy-Dockerfile" >/dev/null 2>&1
   check "tabla falla si un id no tiene mapeo de versión" 1 "$?"
 
-  printf 'ARG BASE_IMAGE=debian\nARG UV_VERSION=1.2.3\nARG GH_VERSION=4.5.6\nARG RCLONE_VERSION=7.8.9\nARG BWS_VERSION=1.0.0\nARG STARSHIP_VERSION=2.0.0\nARG OPENVSCODE_VERSION=3.0.0\n' > "$tmp/Dockerfile-sin-tag"
+  printf 'ARG BASE_IMAGE=debian\nARG GH_VERSION=4.5.6\nARG RCLONE_VERSION=7.8.9\nARG BWS_VERSION=1.0.0\nARG STARSHIP_VERSION=2.0.0\nARG OPENVSCODE_VERSION=3.0.0\n' > "$tmp/Dockerfile-sin-tag"
   printf 'debian | Debian | Base sin lenguaje.\n' > "$tmp/stack-debian.tsv"
   esperado='| Herramienta | Para qué se usa aquí | Versión |
 |---|---|---|

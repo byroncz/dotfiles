@@ -19,8 +19,6 @@ zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
 
 # --- Herramientas ------------------------------------------------------------
 export PAGER=less
-export UV_PYTHON_PREFERENCE=only-managed
-command -v uv >/dev/null && eval "$(uv generate-shell-completion zsh)"
 command -v gh >/dev/null && eval "$(gh completion -s zsh)"
 
 alias g='git'

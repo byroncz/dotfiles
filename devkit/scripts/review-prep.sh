@@ -216,19 +216,24 @@ $salida
     esac
   done <<<"$archivos"
 
-  # ruff y pytest, solo si el worktree trae Python.
+  # ruff y pytest, solo si el worktree trae Python Y la herramienta existe:
+  # ni ruff ni uv vienen ya en la imagen (DEVKIT-447), así que un proyecto sin
+  # ellos no recibe un "Falla" por una herramienta que no instaló.
   if [ -f "$worktree/pyproject.toml" ]; then
-    if salida=$(cd "$worktree" && "$RUFF" check . 2>&1); then
-      agregar_fila "ruff check ." Verificado
-    else
-      agregar_fila "ruff check ." Falla "$salida"
+    if command -v "$RUFF" >/dev/null 2>&1; then
+      if salida=$(cd "$worktree" && "$RUFF" check . 2>&1); then
+        agregar_fila "ruff check ." Verificado
+      else
+        agregar_fila "ruff check ." Falla "$salida"
+      fi
+      if salida=$(cd "$worktree" && "$RUFF" format --check . 2>&1); then
+        agregar_fila "ruff format --check ." Verificado
+      else
+        agregar_fila "ruff format --check ." Falla "$salida"
+      fi
     fi
-    if salida=$(cd "$worktree" && "$RUFF" format --check . 2>&1); then
-      agregar_fila "ruff format --check ." Verificado
-    else
-      agregar_fila "ruff format --check ." Falla "$salida"
-    fi
-    if [ -d "$worktree/tests" ] || grep -qi pytest "$worktree/pyproject.toml" 2>/dev/null; then
+    if command -v "$UV" >/dev/null 2>&1 \
+       && { [ -d "$worktree/tests" ] || grep -qi pytest "$worktree/pyproject.toml" 2>/dev/null; }; then
       if salida=$(cd "$worktree" && "$UV" run pytest 2>&1); then
         agregar_fila "uv run pytest" Verificado
       else

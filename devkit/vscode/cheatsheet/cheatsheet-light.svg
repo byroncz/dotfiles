@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1159" viewBox="0 0 1200 1159">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="938" viewBox="0 0 1200 938">
 <style>
   text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   .t { font-size: 34px; font-weight: 700; fill: #3b3b3b; fill-opacity: .70; }
@@ -47,21 +47,11 @@
 <text x="60" y="838" class="c">task-block.sh &lt;Clave&gt; &lt;motivo&gt;</text>
 <text x="60" y="856" class="e">$ task-block.sh DEVKIT-42 "Qué intenté: ... Qué necesito: ..."</text>
 <text x="60" y="874" class="d"><tspan x="60">Bloquea una card y anota el motivo. Úsalo cuando falte</tspan><tspan x="60" dy="17">algo del humano y no puedas seguir sin preguntar.</tspan></text>
-<text x="620" y="700" class="g">Python</text>
-<text x="620" y="734" class="c">uv add &lt;paquete&gt;</text>
-<text x="620" y="752" class="e">$ uv add polars</text>
-<text x="620" y="770" class="d"><tspan x="620">Agrega una dependencia al proyecto y la fija en</tspan><tspan x="620" dy="17">pyproject.toml. Úsalo para instalar una librería nueva.</tspan></text>
-<text x="620" y="821" class="c">uv sync</text>
-<text x="620" y="839" class="e">$ uv sync</text>
-<text x="620" y="857" class="d"><tspan x="620">Instala en el entorno del proyecto exactamente las</tspan><tspan x="620" dy="17">dependencias de pyproject.toml. Úsalo tras cambiar de rama</tspan><tspan x="620" dy="17">o editar pyproject.toml a mano.</tspan></text>
-<text x="620" y="925" class="c">uv run &lt;comando&gt;</text>
-<text x="620" y="943" class="e">$ uv run python etl.py</text>
-<text x="620" y="961" class="d"><tspan x="620">Corre un comando dentro del entorno del proyecto, sin</tspan><tspan x="620" dy="17">activarlo a mano. Úsalo para ejecutar un script o una</tspan><tspan x="620" dy="17">prueba puntual.</tspan></text>
-<text x="60" y="921" class="g">Proyecto</text>
-<text x="60" y="955" class="c">dk --declarar &lt;clave&gt; &lt;valor&gt;...</text>
-<text x="60" y="973" class="e">$ dk --declarar extensions ms-python.python charliermarsh.ruff</text>
-<text x="60" y="991" class="d"><tspan x="60">Formas: dk --declarar extensions ms-python.python, dk</tspan><tspan x="60" dy="17">--declarar domains pypi.org files.pythonhosted.org, dk</tspan><tspan x="60" dy="17">--declarar apt jq.</tspan></text>
-<text x="60" y="1059" class="c">devkit-net-denied</text>
-<text x="60" y="1077" class="e">$ devkit-net-denied</text>
-<text x="60" y="1095" class="d"><tspan x="60">Lista los dominios que el proxy rechazó recientemente.</tspan><tspan x="60" dy="17">Úsalo cuando una conexión falle con "connection refused",</tspan><tspan x="60" dy="17">para saber qué dominio falta en la lista blanca.</tspan></text>
+<text x="620" y="700" class="g">Proyecto</text>
+<text x="620" y="734" class="c">dk --declarar &lt;clave&gt; &lt;valor&gt;...</text>
+<text x="620" y="752" class="e">$ dk --declarar extensions ms-python.python charliermarsh.ruff</text>
+<text x="620" y="770" class="d"><tspan x="620">Formas: dk --declarar extensions ms-python.python, dk</tspan><tspan x="620" dy="17">--declarar domains pypi.org files.pythonhosted.org, dk</tspan><tspan x="620" dy="17">--declarar apt jq.</tspan></text>
+<text x="620" y="838" class="c">devkit-net-denied</text>
+<text x="620" y="856" class="e">$ devkit-net-denied</text>
+<text x="620" y="874" class="d"><tspan x="620">Lista los dominios que el proxy rechazó recientemente.</tspan><tspan x="620" dy="17">Úsalo cuando una conexión falle con "connection refused",</tspan><tspan x="620" dy="17">para saber qué dominio falta en la lista blanca.</tspan></text>
 </svg>

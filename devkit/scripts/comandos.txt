@@ -42,11 +42,6 @@ dk --otros-agentes | dk --otros-agentes | Dice si otro agente ya ocupa el worksp
 dk task-close <Clave> [PR] | dk task-close DEVKIT-42 118 | Cierra una card con el PR mergeado, en bash.
 dk task-block <Clave> <motivo> | dk task-block DEVKIT-42 "Qué intenté: ... Qué necesito: ..." | Bloquea una card con un motivo, en bash.
 
-## Python
-uv add <paquete> | uv add polars | Agrega una dependencia al proyecto y la fija en `pyproject.toml`. Úsalo para instalar una librería nueva.
-uv sync | uv sync | Instala en el entorno del proyecto exactamente las dependencias de `pyproject.toml`. Úsalo tras cambiar de rama o editar `pyproject.toml` a mano.
-uv run <comando> | uv run python etl.py | Corre un comando dentro del entorno del proyecto, sin activarlo a mano. Úsalo para ejecutar un script o una prueba puntual.
-
 ## Scripts de `devkit/scripts/`
 gen-stack.sh | gen-stack.sh | Genera la tabla Stack y la línea de extensiones del README.
 gen-readme.sh | gen-readme.sh | Genera y verifica `README.md` completo desde la plantilla.

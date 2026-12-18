@@ -11061,6 +11061,36 @@ FIN
   git -C "$ts_dir/ws" rm -q -f .devkit/verify.sh
   git -C "$ts_dir/ws" commit -q -m "quita verify.sh" --no-gpg-sign
 
+  # Proyecto recién instanciado (DEVKIT-447): el arranque deja el
+  # .devkit/verify.sh por defecto con verify-seed.sh y task-submit lo corre,
+  # sin que el proyecto haya escrito nada. Primero con el script tal cual
+  # (pasa), luego con un .sh de sintaxis rota (la entrega se detiene).
+  rm -f "$ts_dir/set-llamadas" "$ts_dir/comentar-llamadas" "$ts_dir/cuerpo-edit"
+  bash "$HERE/verify-seed.sh" "$ts_dir/ws" "$HERE/.." >/dev/null
+  check "task-submit (verify.sh por defecto): el arranque lo deja ejecutable" 1 \
+    "$([ -x "$ts_dir/ws/.devkit/verify.sh" ] && echo 1 || echo 0)"
+  cp "$ts_dir/pr-body-verify.md" "$ts_dir/ws/.devkit/pr-body.md"
+  echo "cambio con el verify.sh por defecto" >>"$ts_dir/ws/archivo.txt"
+  ts_out=$(env "${ts_env[@]}" bash "$HERE/task-submit.sh" --mensaje "feat(DEVKIT-9301): verify.sh por defecto" 2>&1)
+  ts_rc=$?
+  check "task-submit (verify.sh por defecto): sale con 0" 0 "$ts_rc"
+  check "task-submit (verify.sh por defecto): lo corre" 1 \
+    "$(printf '%s' "$ts_out" | grep -c 'verify.sh pasó')"
+  check "task-submit (verify.sh por defecto): no dice que falta" 0 \
+    "$(printf '%s' "$ts_out" | grep -c 'no hay .devkit/verify.sh')"
+  printf '#!/usr/bin/env bash\nif then\n' >"$ts_dir/ws/roto.sh"
+  cp "$ts_dir/pr-body-verify.md" "$ts_dir/ws/.devkit/pr-body.md"
+  cabeza_previa=$(git -C "$ts_dir/ws" rev-parse HEAD)
+  ts_err=$(env "${ts_env[@]}" bash "$HERE/task-submit.sh" --mensaje "feat(DEVKIT-9301): .sh roto" 2>&1 >/dev/null)
+  ts_rc=$?
+  check "task-submit (verify.sh por defecto): un .sh roto detiene la entrega" 1 "$ts_rc"
+  check "task-submit (verify.sh por defecto): nombra el .sh roto" 1 \
+    "$(printf '%s' "$ts_err" | grep -c 'bash -n falló en roto.sh')"
+  check "task-submit (verify.sh por defecto): no comitea" "$cabeza_previa" "$(git -C "$ts_dir/ws" rev-parse HEAD)"
+  rm -f "$ts_dir/ws/roto.sh"
+  git -C "$ts_dir/ws" rm -q -f .devkit/verify.sh
+  git -C "$ts_dir/ws" commit -q -m "quita verify.sh por defecto" --no-gpg-sign
+
   # verify.sh que se cuelga (DEVKIT-449): vence el timeout, la entrega se
   # detiene con un mensaje de timeout (límite y duración), distinto del de una
   # verificación que falló, y no queda ningún proceso huérfano. El script
@@ -11274,10 +11304,17 @@ FIN
   # --- hook-post-edit.sh (DEVKIT-91) -----------------------------------------
   local hpe_dir
   hpe_dir=$(mktemp -d)
+  # ruff ya no viene en la imagen (DEVKIT-447): un doble de ruff hace de la
+  # herramienta que el proyecto instalaría; sin ella, un .py no dice nada.
+  printf '#!/bin/sh\n[ "$1" = check ] && echo "F821 Undefined name undefined_name"\nexit 0\n' >"$hpe_dir/ruff-doble"
+  chmod +x "$hpe_dir/ruff-doble"
   printf 'def f():\n    return undefined_name\n' >"$hpe_dir/malo.py"
   check "hook-post-edit: .py con aviso que ruff no puede arreglar solo" 1 \
     "$(jq -nc --arg f "$hpe_dir/malo.py" '{tool_input:{file_path:$f}}' \
-       | bash "$HERE/hook-post-edit.sh" | grep -c 'F821')"
+       | DEVKIT_RUFF_BIN="$hpe_dir/ruff-doble" bash "$HERE/hook-post-edit.sh" | grep -c 'F821')"
+  check "hook-post-edit: sin ruff instalado, un .py no dice nada" "" \
+    "$(jq -nc --arg f "$hpe_dir/malo.py" '{tool_input:{file_path:$f}}' \
+       | DEVKIT_RUFF_BIN="$hpe_dir/no-existe" bash "$HERE/hook-post-edit.sh")"
   printf '#!/usr/bin/env bash\necho hola\n' >"$hpe_dir/bueno.sh"
   check "hook-post-edit: .sh válido no dice nada" "" \
     "$(jq -nc --arg f "$hpe_dir/bueno.sh" '{tool_input:{file_path:$f}}' | bash "$HERE/hook-post-edit.sh")"
