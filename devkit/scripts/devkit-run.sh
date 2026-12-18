@@ -11054,10 +11054,120 @@ FIN
     "$([ -e "$ts_dir/set-llamadas" ] && echo 0 || echo 1)"
   check "task-submit (verify.sh falla): conserva .devkit/pr-body.md" 1 \
     "$([ -e "$ts_dir/ws/.devkit/pr-body.md" ] && echo 1 || echo 0)"
+  check "task-submit (verify.sh falla): no lo confunde con un timeout" 0 \
+    "$(printf '%s' "$ts_err" | grep -c 'TIMEOUT')"
   # Limpieza: vuelve al último commit (trae el verify.sh que pasa) y lo quita.
   git -C "$ts_dir/ws" reset -q --hard HEAD
   git -C "$ts_dir/ws" rm -q -f .devkit/verify.sh
   git -C "$ts_dir/ws" commit -q -m "quita verify.sh" --no-gpg-sign
+
+  # verify.sh que se cuelga (DEVKIT-449): vence el timeout, la entrega se
+  # detiene con un mensaje de timeout (límite y duración), distinto del de una
+  # verificación que falló, y no queda ningún proceso huérfano. El script
+  # lanza un hijo en segundo plano para probar que muere todo el grupo.
+  rm -f "$ts_dir/set-llamadas" "$ts_dir/comentar-llamadas"
+  cat >"$ts_dir/ws/.devkit/verify.sh" <<'FIN'
+#!/usr/bin/env bash
+echo "paso 1 ok"
+sleep 61 &
+echo $! >"$FAKE_DIR/verify-hijo-pid"
+wait
+FIN
+  printf '[devkit]\nproject = "DEVKIT"\nverify_timeout = 2  # el proyecto declara 2 s\n' >"$ts_dir/ws/.devkit/devkit.toml"
+  cp "$ts_dir/pr-body-verify.md" "$ts_dir/ws/.devkit/pr-body.md"
+  echo "cambio con verify.sh colgado" >>"$ts_dir/ws/archivo.txt"
+  cabeza_previa=$(git -C "$ts_dir/ws" rev-parse HEAD)
+  remoto_previo=$(git -C "$ts_dir/ws" ls-remote origin "feat/DEVKIT-9301-probar-task-submit" | cut -f1)
+  gh_lineas_previas=$(wc -l <"$ts_dir/llamadas-gh")
+  ts_t0=$SECONDS
+  ts_err=$(env "${ts_env[@]}" DEVKIT_VERIFY_KILL_AFTER=1 bash "$HERE/task-submit.sh" --mensaje "feat(DEVKIT-9301): colgado" 2>&1 >/dev/null)
+  ts_rc=$?
+  ts_dur=$((SECONDS - ts_t0))
+  check "task-submit (verify.sh colgado): sale con 1" 1 "$ts_rc"
+  check "task-submit (verify.sh colgado): corta en el límite, no espera al script" 1 \
+    "$([ "$ts_dur" -lt 30 ] && echo 1 || echo 0)"
+  check "task-submit (verify.sh colgado): dice que fue el timeout" 1 \
+    "$(printf '%s' "$ts_err" | grep -c 'TIMEOUT')"
+  check "task-submit (verify.sh colgado): dice el límite declarado" 1 \
+    "$(printf '%s' "$ts_err" | grep -c 'límite de 2 s')"
+  check "task-submit (verify.sh colgado): dice cuánto duró" 1 \
+    "$(printf '%s' "$ts_err" | grep -cE 'se detuvo a los [2-9] s')"
+  check "task-submit (verify.sh colgado): no lo presenta como verificación fallida" 0 \
+    "$(printf '%s' "$ts_err" | grep -c 'verify.sh falló')"
+  check "task-submit (verify.sh colgado): muestra la salida hasta el corte" 1 \
+    "$(printf '%s' "$ts_err" | grep -c 'paso 1 ok')"
+  check "task-submit (verify.sh colgado): no comitea" "$cabeza_previa" "$(git -C "$ts_dir/ws" rev-parse HEAD)"
+  check "task-submit (verify.sh colgado): no sube la rama" "$remoto_previo" \
+    "$(git -C "$ts_dir/ws" ls-remote origin "feat/DEVKIT-9301-probar-task-submit" | cut -f1)"
+  check "task-submit (verify.sh colgado): no llama a gh" "$gh_lineas_previas" "$(wc -l <"$ts_dir/llamadas-gh")"
+  check "task-submit (verify.sh colgado): no toca la card" 1 \
+    "$([ -e "$ts_dir/set-llamadas" ] && echo 0 || echo 1)"
+  check "task-submit (verify.sh colgado): mata también al proceso hijo" 1 \
+    "$(kill -0 "$(cat "$ts_dir/verify-hijo-pid")" 2>/dev/null && echo 0 || echo 1)"
+  kill "$(cat "$ts_dir/verify-hijo-pid")" 2>/dev/null
+
+  # Los demás casos del límite, directo contra verify-run.sh: tope del
+  # template, valor por defecto, valor inválido, script que ignora SIGTERM y
+  # un script que sale con 124 sin haber agotado el tiempo.
+  local vr_dir vr_err vr_rc vr_env
+  vr_dir=$(mktemp -d)
+  mkdir -p "$vr_dir/.devkit"
+  vr_env=(DEVKIT_WS="$vr_dir" DEVKIT_VERIFY_KILL_AFTER=1)
+  printf '#!/usr/bin/env bash\nsleep 61\n' >"$vr_dir/.devkit/verify.sh"
+
+  printf '[devkit]\nverify_timeout = 600\n' >"$vr_dir/.devkit/devkit.toml"
+  vr_err=$(env "${vr_env[@]}" DEVKIT_VERIFY_TIMEOUT_MAX=2 bash "$HERE/verify-run.sh" 2>&1 >/dev/null)
+  vr_rc=$?
+  check "verify-run (declara más que el tope): vence en el tope" 124 "$vr_rc"
+  check "verify-run (declara más que el tope): avisa del tope y de lo declarado" 1 \
+    "$(printf '%s' "$vr_err" | grep -c 'verify_timeout = 600 s supera el tope del template (2 s)')"
+  check "verify-run (declara más que el tope): el límite efectivo es el tope" 1 \
+    "$(printf '%s' "$vr_err" | grep -c 'límite de 2 s')"
+
+  printf '[devkit]\nproject = "X"\n' >"$vr_dir/.devkit/devkit.toml"
+  vr_err=$(env "${vr_env[@]}" DEVKIT_VERIFY_TIMEOUT_DEFAULT=1 bash "$HERE/verify-run.sh" 2>&1 >/dev/null)
+  vr_rc=$?
+  check "verify-run (sin verify_timeout): rige el valor por defecto" 124 "$vr_rc"
+  check "verify-run (sin verify_timeout): el límite es el por defecto" 1 \
+    "$(printf '%s' "$vr_err" | grep -c 'límite de 1 s')"
+
+  for vr_malo in "0" "-5" '"abc"' "1.5" ""; do
+    printf '[devkit]\nverify_timeout = %s\n' "$vr_malo" >"$vr_dir/.devkit/devkit.toml"
+    vr_err=$(env "${vr_env[@]}" DEVKIT_VERIFY_TIMEOUT_DEFAULT=1 bash "$HERE/verify-run.sh" 2>&1 >/dev/null)
+    vr_rc=$?
+    check "verify-run (verify_timeout = '$vr_malo'): nunca es sin límite, usa el por defecto" 124 "$vr_rc"
+    check "verify-run (verify_timeout = '$vr_malo'): avisa que lo ignora" 1 \
+      "$(printf '%s' "$vr_err" | grep -c 'verify_timeout en .devkit/devkit.toml no es un entero positivo')"
+  done
+
+  printf '[devkit]\nverify_timeout = 1\n' >"$vr_dir/.devkit/devkit.toml"
+  printf '#!/usr/bin/env bash\ntrap "" TERM\nwhile :; do sleep 1; done\n' >"$vr_dir/.devkit/verify.sh"
+  vr_t0=$SECONDS
+  vr_err=$(env "${vr_env[@]}" bash "$HERE/verify-run.sh" 2>&1 >/dev/null)
+  vr_rc=$?
+  check "verify-run (ignora SIGTERM): el timeout igual lo detiene (SIGKILL)" 124 "$vr_rc"
+  check "verify-run (ignora SIGTERM): no espera a que el script quiera salir" 1 \
+    "$([ $((SECONDS - vr_t0)) -lt 30 ] && echo 1 || echo 0)"
+
+  # Un `timeout` propio dentro del script, que sale con 124 enseguida, es una
+  # verificación fallida: no agotó el tiempo del proyecto.
+  printf '#!/usr/bin/env bash\necho "mi timeout interno"\nexit 124\n' >"$vr_dir/.devkit/verify.sh"
+  printf '[devkit]\nverify_timeout = 30\n' >"$vr_dir/.devkit/devkit.toml"
+  vr_err=$(env "${vr_env[@]}" bash "$HERE/verify-run.sh" 2>&1 >/dev/null)
+  vr_rc=$?
+  check "verify-run (sale con 124 por su cuenta): es un fallo, no el timeout" 1 "$vr_rc"
+  check "verify-run (sale con 124 por su cuenta): dice que falló, sin TIMEOUT" "1 0" \
+    "$(printf '%s' "$vr_err" | grep -c 'verify.sh falló') $(printf '%s' "$vr_err" | grep -c 'TIMEOUT')"
+
+  # Sin stdin: un script que lee de la entrada no se queda esperando.
+  printf '#!/usr/bin/env bash\nread -r linea || exit 7\n' >"$vr_dir/.devkit/verify.sh"
+  vr_err=$(env "${vr_env[@]}" bash "$HERE/verify-run.sh" 2>&1 >/dev/null </dev/zero)
+  check "verify-run (lee stdin): recibe la entrada cerrada y termina" 1 "$?"
+  rm -rf "$vr_dir"
+
+  # Limpieza de los fixtures de esta sección.
+  git -C "$ts_dir/ws" reset -q --hard HEAD
+  rm -f "$ts_dir/ws/.devkit/verify.sh" "$ts_dir/ws/.devkit/devkit.toml"
 
   # Clave explícita que no coincide con la rama actual (H5): rechaza antes de
   # tocar Notion o hacer push, no solo cuando falta en el nombre de la rama.

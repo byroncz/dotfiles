@@ -54,10 +54,19 @@ que un script no puede: repasar los criterios y redactar el cuerpo del PR.
 
    El mensaje es el del commit de lo pendiente, en Conventional Commits con
    la Clave como ámbito. El script verifica (corre `.devkit/verify.sh` si el
-   proyecto lo trae, DEVKIT-448; si no, lo dice y sigue), comitea, sube la rama, crea o actualiza el PR,
+   proyecto lo trae, DEVKIT-448, bajo el timeout que el proyecto declara con
+   `verify_timeout` y con el tope del template, DEVKIT-449; si no lo trae, lo
+   dice y sigue), comitea, sube la rama, crea o actualiza el PR,
    activa auto-merge, deja `PR` y `Estado=Revisión automática` en la card,
    comenta y avisa a `watch.sh`. Si algo falla, se detiene con salida 1 y el
    error en stderr; corrígelo y vuelve a ejecutarlo.
+
+   Si el error empieza por `TIMEOUT`, `.devkit/verify.sh` no falló: no terminó
+   en el límite (se colgó o es más lento que `verify_timeout`). No reintentes
+   a ciegas: lee el final de la salida que trae el mensaje para ver dónde se
+   detuvo; si es una operación colgada (red, git), bloquea la card con
+   `task-block.sh`; si la verificación tarda de verdad más, súbele
+   `verify_timeout` en `.devkit/devkit.toml` (tope del template: 1800 s).
 
    Si la rama no tiene ni commits sobre `origin/main` ni cambios sin
    comitear (DEVKIT-217), el script no llega a correr nada de lo anterior:
