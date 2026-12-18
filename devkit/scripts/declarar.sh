@@ -141,7 +141,8 @@ main() {
       err "\"$clave\" no se puede declarar: .devkit/verify.sh es código del proyecto y entra por una card, con revisión; dk --declarar solo suma a extensions, domains y apt."
       return 64 ;;
     # DEVKIT-451: igual para el arranque del proyecto, que además corre en
-    # cada arranque del contenedor sin pasar por ninguna revisión.
+    # cada arranque del contenedor sin que nadie lo mire en ese momento: su
+    # única revisión es la del PR.
     setup|setup.sh|*/setup.sh)
       err "\"$clave\" no se puede declarar: .devkit/setup.sh es código del proyecto y entra por una card, con revisión; dk --declarar solo suma a extensions, domains y apt."
       return 64 ;;
