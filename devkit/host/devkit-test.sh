@@ -1808,6 +1808,21 @@ DEVKIT_SETUP_TIMEOUT=0 DEVKIT_WS="$sw" bash "$SETUP_RUN" >/dev/null 2>&1
 check "setup: DEVKIT_SETUP_TIMEOUT=0 se rechaza" 1 "$?"
 unset DEVKIT_SETUP_KILL_AFTER
 
+# H1 (PR 167): tope + gracia por defecto de setup.sh, holgadamente bajo la
+# espera de wait_ready; si no, un setup.sh colgado deja a `devkit shell` fuera.
+set_tope=$(sed -n 's/^limite=\${DEVKIT_SETUP_TIMEOUT:-\([0-9]*\)}.*/\1/p' "$SETUP_RUN")
+set_gracia=$(sed -n 's/^gracia=\${DEVKIT_SETUP_KILL_AFTER:-\([0-9]*\)}.*/\1/p' "$SETUP_RUN")
+espera_max=$(sed -n 's/^[[:space:]]*max="\${DEVKIT_TEST_WAIT_MAX:-\([0-9]*\)}".*/\1/p' "$HERE/devkit.sh")
+check "setup: tope + gracia dejan al menos 120 s al resto del arranque" si \
+  "$([ -n "$set_tope" ] && [ -n "$set_gracia" ] && [ -n "$espera_max" ] && [ $((set_tope + set_gracia + 120)) -le "$espera_max" ] && echo si || echo no)"
+
+# H2 (PR 167): setup.sh no ve los tokens del contenedor, pero sí lo mínimo.
+printf '#!/usr/bin/env bash\nprintf "%%s|%%s|%%s|%%s\\n" "${BWS_ACCESS_TOKEN:-}" "${CLAUDE_CODE_OAUTH_TOKEN:-}" "${GH_TOKEN:-}" "${HTTPS_PROXY:-}" > .devkit/setup.env\n[ -n "${HOME:-}" ] && [ -n "${PATH:-}" ]\n' > "$sw/.devkit/setup.sh"
+BWS_ACCESS_TOKEN=secreto1 CLAUDE_CODE_OAUTH_TOKEN=secreto2 GH_TOKEN=secreto3 HTTPS_PROXY=http://proxy:8888 \
+  DEVKIT_WS="$sw" bash "$SETUP_RUN" >/dev/null 2>&1
+check "setup: sale 0 con el entorno mínimo (HOME y PATH presentes)" 0 "$?"
+check "setup: no ve BWS_ACCESS_TOKEN, CLAUDE_CODE_OAUTH_TOKEN ni GH_TOKEN, pero sí el proxy" "|||http://proxy:8888" "$(cat "$sw/.devkit/setup.env" 2>/dev/null)"
+
 # La plantilla de un proyecto nuevo.
 nuevo2="$TMP/proyecto-nuevo-setup"
 mkdir -p "$nuevo2"

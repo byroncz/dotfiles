@@ -30,9 +30,24 @@
 # SIGTERM al grupo y, si sigue vivo tras DEVKIT_SETUP_KILL_AFTER segundos,
 # SIGKILL.
 #
+# El tope va por debajo de la espera de `wait_ready` en `devkit.sh` (600 s,
+# DEVKIT_TEST_WAIT_MAX), que además cubre bws, clon y plugin: con 300 s más
+# 10 s de gracia queda holgura para que `devkit shell` y `devkit code` entren
+# a arreglar un `setup.sh` colgado en vez de rendirse antes de que exista
+# /run/devkit/ready (H1 de la revisión del PR 167).
+#
+# Entorno (H2 de la revisión del PR 167): `setup.sh` es código del proyecto que
+# corre instaladores de terceros (`uv sync`, `npm ci`), así que NO hereda el
+# entorno del entrypoint, que trae `BWS_ACCESS_TOKEN` (la llave de todos los
+# secretos), `CLAUDE_CODE_OAUTH_TOKEN` y `GH_TOKEN`. Corre con `env -i` y una
+# lista blanca (la idea de ENV_HEREDABLE en devkit-run.sh, sin los dos tokens
+# de Claude y GitHub): lo mínimo para ejecutar y salir por el proxy. `GH_TOKEN`
+# queda fuera a propósito: que un setup.sh baje algo privado de GitHub es una
+# decisión del proyecto que hoy nadie ha pedido.
+#
 # Variables, pensadas para las pruebas (no las usa el flujo normal):
 #   DEVKIT_WS                    raíz del workspace (por defecto /workspace)
-#   DEVKIT_SETUP_TIMEOUT         límite en segundos (600)
+#   DEVKIT_SETUP_TIMEOUT         límite en segundos (300)
 #   DEVKIT_SETUP_KILL_AFTER      gracia entre SIGTERM y SIGKILL (10)
 set -u
 WS="${DEVKIT_WS:-/workspace}"
@@ -43,7 +58,7 @@ say() { printf 'setup-run: %s\n' "$*"; }
 
 entero_positivo() { [[ "${1:-}" =~ ^[1-9][0-9]*$ ]]; }
 
-limite=${DEVKIT_SETUP_TIMEOUT:-600}
+limite=${DEVKIT_SETUP_TIMEOUT:-300}
 gracia=${DEVKIT_SETUP_KILL_AFTER:-10}
 for v in "$limite" "$gracia"; do
   entero_positivo "$v" || { err "configuración interna inválida (\"$v\"): se esperaba un entero positivo de segundos"; exit 1; }
@@ -51,11 +66,17 @@ done
 
 [ -f "$WS/$SETUP_SCRIPT" ] || exit 0
 
+ENV_SETUP="HOME PATH LANG LC_ALL TZ USER LOGNAME HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy"
+entorno=()
+for nombre in $ENV_SETUP; do
+  [ -z "${!nombre:-}" ] || entorno+=("$nombre=${!nombre}")
+done
+
 salida=$(mktemp) || { err "no pude crear un archivo temporal"; exit 1; }
 trap 'rm -f "$salida"' EXIT
 say "corriendo $SETUP_SCRIPT (límite $limite s)"
 inicio=$SECONDS
-(cd "$WS" && exec timeout --kill-after="$gracia" "$limite" bash "$SETUP_SCRIPT" </dev/null >"$salida" 2>&1)
+(cd "$WS" && exec env -i ${entorno[@]+"${entorno[@]}"} timeout --kill-after="$gracia" "$limite" bash "$SETUP_SCRIPT" </dev/null >"$salida" 2>&1)
 rc=$?
 dur=$((SECONDS - inicio))
 

@@ -152,10 +152,14 @@ declara sus paquetes de sistema en `apt`, instala sus herramientas en
 - Si el archivo no existe, el arranque sigue sin imprimir nada.
 - **Debe ser idempotente.** Como corre en cada arranque, repetirlo no puede
   dañar nada: comprueba antes de instalar (`command -v uv`, `[ -d .venv ]`).
-- Va bajo un timeout de 600 s, con el mismo patrón que `verify-run.sh`: sin
+- Va bajo un timeout de 300 s, con el mismo patrón que `verify-run.sh`: sin
   stdin y con todo su grupo de procesos bajo el límite (`SIGTERM` y, 10 s
   después, `SIGKILL`). Un `setup.sh` colgado no puede dejar el contenedor
-  sin arrancar.
+  sin arrancar. El límite queda por debajo de los 600 s que `devkit shell`
+  espera al arranque, para que el humano pueda entrar a arreglarlo.
+- Corre con un entorno mínimo (`HOME`, `PATH`, `LANG`, `TZ` y el proxy): no ve
+  `BWS_ACCESS_TOKEN`, `GH_TOKEN` ni `CLAUDE_CODE_OAUTH_TOKEN`, porque ejecuta
+  instaladores de terceros (`uv sync`, `npm ci`).
 - **Un fallo o un timeout no cortan el arranque**: avisa y sigue, al revés que
   `verify.sh`. Un contenedor que no levanta deja al humano sin forma de entrar
   a arreglarlo; un `verify.sh` en rojo solo detiene una entrega, que es
@@ -165,9 +169,9 @@ declara sus paquetes de sistema en `apt`, instala sus herramientas en
   (`devkit/agents/setup.template.sh`) junto con su `verify.sh`, y
   `project-init` la commitea con el resto. Un proyecto que ya existía no la
   recibe solo: debe escribirla antes de pasar a 2.0.0 si necesita instalar algo.
-- Es código del proyecto: se revisa en el diff del PR. `dk --declarar` no lo
-  acepta, por la misma razón que `verify.sh`, y aquí pesa más: corre en cada
-  arranque sin pasar por ninguna revisión.
+- Es código del proyecto: su única revisión es la del diff del PR. `dk
+  --declarar` no lo acepta, por la misma razón que `verify.sh`, y aquí pesa
+  más: corre en cada arranque sin que nadie lo mire en ese momento.
 - Los dominios de descarga (`pypi.org`, `astral.sh`...) deben estar en
   `domains`, o el proxy los rechaza.
 

@@ -14,7 +14,9 @@
 #      `.devkit/devkit.toml` (`dk --declarar apt <paquete>`) y entran en el
 #      build de la imagen.
 #    - Sin stdin: no pidas nada por teclado.
-#    - Corre bajo un tiempo máximo (600 s). Si vence, el contenedor arranca
+#    - Entorno mínimo: HOME, PATH, LANG, TZ y el proxy. No ve los tokens del
+#      contenedor (BWS_ACCESS_TOKEN, GH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN).
+#    - Corre bajo un tiempo máximo (300 s). Si vence, el contenedor arranca
 #      igual y el aviso queda en la salida del arranque.
 #    - Si falla, el contenedor también arranca: un contenedor que no levanta
 #      deja al humano sin forma de entrar a arreglarlo. Si te faltan
