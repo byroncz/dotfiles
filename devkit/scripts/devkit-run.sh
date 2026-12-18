@@ -10918,8 +10918,11 @@ bash -n devkit/scripts/task-submit.sh
 Ninguno.
 FIN
   echo "algo nuevo" >"$ts_dir/ws/archivo.txt"
-  env "${ts_env[@]}" bash "$HERE/task-submit.sh" --mensaje "feat(DEVKIT-9301): probar task-submit" >/dev/null 2>&1
+  ts_out=$(env "${ts_env[@]}" bash "$HERE/task-submit.sh" --mensaje "feat(DEVKIT-9301): probar task-submit" 2>/dev/null)
   check "task-submit (PR nuevo): sale con 0" 0 "$?"
+  # DEVKIT-448: sin .devkit/verify.sh no se verifica nada del proyecto, y lo dice.
+  check "task-submit (sin verify.sh): lo dice en su salida" 1 \
+    "$(printf '%s' "$ts_out" | grep -c 'no hay .devkit/verify.sh; no se verifica nada del proyecto')"
   check "task-submit (PR nuevo): comitea con el mensaje recibido" "feat(DEVKIT-9301): probar task-submit" \
     "$(git -C "$ts_dir/ws" log -1 --format=%s)"
   check "task-submit (PR nuevo): el commit no incluye .devkit/pr-body.md" 0 \
@@ -10987,13 +10990,12 @@ FIN
   check "task-submit (diff grande): \"Cambios requeridos\" no lo incluye" "Ninguno." \
     "$(awk '/^## Cambios requeridos/{c=1;next} /^## /{c=0} c && NF' "$ts_dir/cuerpo-edit")"
 
-  # Verificación que falla (bash -n sobre un .sh tocado): no comitea, no
-  # sube, no toca el PR ni la card, y deja el error en stderr.
-  rm -f "$ts_dir/set-llamadas" "$ts_dir/comentar-llamadas"
-  printf 'if [ true ]; then echo hi\n' >"$ts_dir/ws/roto.sh"
-  cat >"$ts_dir/ws/.devkit/pr-body.md" <<'FIN'
+  # .devkit/verify.sh (DEVKIT-448): la verificación local es un contrato del
+  # proyecto. El script registra el directorio desde el que corrió, para
+  # probar que arranca en la raíz del workspace.
+  cat >"$ts_dir/pr-body-verify.md" <<'FIN'
 ## Qué cambia
-No debería llegar a entregarse.
+Prueba de verify.sh.
 
 ## Cómo probarlo
 N/A
@@ -11001,21 +11003,65 @@ N/A
 ## Cambios requeridos
 Ninguno.
 FIN
+  # Script que pasa: se ejecuta desde la raíz, y la entrega sigue.
+  rm -f "$ts_dir/set-llamadas" "$ts_dir/comentar-llamadas" "$ts_dir/cuerpo-edit"
+  cat >"$ts_dir/ws/.devkit/verify.sh" <<'FIN'
+#!/usr/bin/env bash
+pwd >>"$FAKE_DIR/verify-pwd"
+exit 0
+FIN
+  cp "$ts_dir/pr-body-verify.md" "$ts_dir/ws/.devkit/pr-body.md"
+  echo "cambio con verify.sh que pasa" >>"$ts_dir/ws/archivo.txt"
+  ts_out=$(env "${ts_env[@]}" bash "$HERE/task-submit.sh" --mensaje "feat(DEVKIT-9301): verify.sh pasa" 2>&1)
+  ts_rc=$?
+  check "task-submit (verify.sh pasa): sale con 0" 0 "$ts_rc"
+  check "task-submit (verify.sh pasa): lo dice en su salida" 1 \
+    "$(printf '%s' "$ts_out" | grep -c 'verify.sh pasó')"
+  check "task-submit (verify.sh pasa): no dice que falta" 0 \
+    "$(printf '%s' "$ts_out" | grep -c 'no hay .devkit/verify.sh')"
+  check "task-submit (verify.sh pasa): corre desde la raíz del workspace" "$(cd "$ts_dir/ws" && pwd -P)" \
+    "$(cd "$(cat "$ts_dir/verify-pwd")" && pwd -P)"
+  check "task-submit (verify.sh pasa): comitea y entrega" "feat(DEVKIT-9301): verify.sh pasa" \
+    "$(git -C "$ts_dir/ws" log -1 --format=%s)"
+  check "task-submit (verify.sh pasa): deja la card en Revisión automática" 1 \
+    "$(grep -c 'Estado=Revisión automática' "$ts_dir/set-llamadas")"
+
+  # Script que falla: no comitea, no sube, no toca el PR ni la card, y deja
+  # su salida en stderr.
+  rm -f "$ts_dir/set-llamadas" "$ts_dir/comentar-llamadas" "$ts_dir/verify-pwd"
+  cat >"$ts_dir/ws/.devkit/verify.sh" <<'FIN'
+#!/usr/bin/env bash
+echo "pytest en rojo simulado" >&2
+exit 3
+FIN
+  cp "$ts_dir/pr-body-verify.md" "$ts_dir/ws/.devkit/pr-body.md"
+  echo "cambio que no debería subirse" >>"$ts_dir/ws/archivo.txt"
+  cabeza_previa=$(git -C "$ts_dir/ws" rev-parse HEAD)
+  remoto_previo=$(git -C "$ts_dir/ws" ls-remote origin "feat/DEVKIT-9301-probar-task-submit" | cut -f1)
+  gh_lineas_previas=$(wc -l <"$ts_dir/llamadas-gh")
   ts_err=$(env "${ts_env[@]}" bash "$HERE/task-submit.sh" --mensaje "feat(DEVKIT-9301): no debería pasar" 2>&1 >/dev/null)
   ts_rc=$?
-  check "task-submit (verificación falla): sale con 1" 1 "$ts_rc"
-  check "task-submit (verificación falla): el error nombra el script roto" 2 \
-    "$(printf '%s' "$ts_err" | grep -c 'roto.sh')"
-  check "task-submit (verificación falla): no comitea lo pendiente" 1 \
-    "$(git -C "$ts_dir/ws" status --porcelain | grep -c roto.sh)"
-  check "task-submit (verificación falla): no toca la card" 1 \
+  check "task-submit (verify.sh falla): sale con 1" 1 "$ts_rc"
+  check "task-submit (verify.sh falla): el error nombra el script y trae su salida" 2 \
+    "$(printf '%s' "$ts_err" | grep -cE 'verify.sh falló|pytest en rojo simulado')"
+  check "task-submit (verify.sh falla): no comitea" "$cabeza_previa" "$(git -C "$ts_dir/ws" rev-parse HEAD)"
+  check "task-submit (verify.sh falla): lo pendiente sigue sin comitear" 1 \
+    "$(git -C "$ts_dir/ws" status --porcelain | grep -c archivo.txt)"
+  check "task-submit (verify.sh falla): no sube la rama" "$remoto_previo" \
+    "$(git -C "$ts_dir/ws" ls-remote origin "feat/DEVKIT-9301-probar-task-submit" | cut -f1)"
+  check "task-submit (verify.sh falla): no llama a gh" "$gh_lineas_previas" "$(wc -l <"$ts_dir/llamadas-gh")"
+  check "task-submit (verify.sh falla): no toca la card" 1 \
     "$([ -e "$ts_dir/set-llamadas" ] && echo 0 || echo 1)"
-  check "task-submit (verificación falla): conserva .devkit/pr-body.md" 1 \
+  check "task-submit (verify.sh falla): conserva .devkit/pr-body.md" 1 \
     "$([ -e "$ts_dir/ws/.devkit/pr-body.md" ] && echo 1 || echo 0)"
+  # Limpieza: vuelve al último commit (trae el verify.sh que pasa) y lo quita.
+  git -C "$ts_dir/ws" reset -q --hard HEAD
+  git -C "$ts_dir/ws" rm -q -f .devkit/verify.sh
+  git -C "$ts_dir/ws" commit -q -m "quita verify.sh" --no-gpg-sign
 
   # Clave explícita que no coincide con la rama actual (H5): rechaza antes de
   # tocar Notion o hacer push, no solo cuando falta en el nombre de la rama.
-  rm -f "$ts_dir/ws/roto.sh" "$ts_dir/set-llamadas"
+  rm -f "$ts_dir/set-llamadas"
   ts_err=$(env "${ts_env[@]}" bash "$HERE/task-submit.sh" DEVKIT-9999 --mensaje "feat(DEVKIT-9999): no debería pasar" 2>&1 >/dev/null)
   check "task-submit (Clave no coincide con la rama): sale con 1" 1 "$?"
   check "task-submit (Clave no coincide con la rama): lo dice en el error" 1 \
@@ -11034,27 +11080,25 @@ FIN
   # Rama sin commits ni cambios (DEVKIT-217): antes moría más tarde y peor,
   # en "falta pr-body.md" (o, si ese archivo existiera, en un push que no
   # sube nada y un gh pr create sin diff). Ahora sale apenas pasa el paso 1,
-  # sin correr ruff/pytest/bash -n ni tocar Notion. Para que la prueba lo
-  # distinga de verdad (H2, informe sobre el PR #137: el fixture anterior no
-  # tenía pyproject.toml, así que pasaba igual con la guarda puesta después
-  # de ruff/pytest/bash -n), main comitea un pyproject.toml antes de crear la
-  # rama y un doble de ruff registra cada llamada.
+  # sin verificar ni tocar Notion. Para que la prueba lo distinga de verdad
+  # (H2, informe sobre el PR #137: un fixture sin nada que verificar pasaba
+  # igual con la guarda puesta después de la verificación), main comitea un
+  # .devkit/verify.sh (DEVKIT-448) que registra cada llamada, antes de crear
+  # la rama.
   git -C "$ts_dir/ws" switch -q main
-  printf '[project]\nname = "fixture"\nversion = "0.0.0"\n' >"$ts_dir/ws/pyproject.toml"
-  git -C "$ts_dir/ws" add pyproject.toml
-  git -C "$ts_dir/ws" commit -q -m "fixture: pyproject.toml" --no-gpg-sign
-  git -C "$ts_dir/ws" push -q origin main
-  cat >"$ts_dir/ruff-doble" <<'FIN'
+  cat >"$ts_dir/ws/.devkit/verify.sh" <<'FIN'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >>"$FAKE_DIR/llamadas-ruff"
+echo llamado >>"$FAKE_DIR/llamadas-verify"
 FIN
-  chmod +x "$ts_dir/ruff-doble"
+  git -C "$ts_dir/ws" add .devkit/verify.sh
+  git -C "$ts_dir/ws" commit -q -m "fixture: verify.sh" --no-gpg-sign
+  git -C "$ts_dir/ws" push -q origin main
   git -C "$ts_dir/ws" fetch -q origin main
   git -C "$ts_dir/ws" switch -q -c feat/DEVKIT-9302-probar-rama-vacia origin/main
   git -C "$ts_dir/ws" push -q -u origin feat/DEVKIT-9302-probar-rama-vacia
   local gh_lineas_previas
   gh_lineas_previas=$(wc -l <"$ts_dir/llamadas-gh")
-  ts_err=$(env "${ts_env[@]}" DEVKIT_RUFF_BIN="$ts_dir/ruff-doble" \
+  ts_err=$(env "${ts_env[@]}" \
     bash "$HERE/task-submit.sh" --mensaje "feat(DEVKIT-9302): no debería pasar" 2>&1 >/dev/null)
   check "task-submit (rama vacía): sale con 1" 1 "$?"
   check "task-submit (rama vacía): remite a dk task-start" 1 \
@@ -11065,8 +11109,8 @@ FIN
     "$([ -e "$ts_dir/set-llamadas" ] && echo 0 || echo 1)"
   check "task-submit (rama vacía): no llama a gh" "$gh_lineas_previas" \
     "$(wc -l <"$ts_dir/llamadas-gh")"
-  check "task-submit (rama vacía): no llama a ruff" 1 \
-    "$([ -e "$ts_dir/llamadas-ruff" ] && echo 0 || echo 1)"
+  check "task-submit (rama vacía): no corre verify.sh" 1 \
+    "$([ -e "$ts_dir/llamadas-verify" ] && echo 0 || echo 1)"
   git -C "$ts_dir/ws" switch -q feat/DEVKIT-9301-probar-task-submit
 
   # Sin .devkit/pr-body.md (H7): falla antes de comitear y subir, no después.

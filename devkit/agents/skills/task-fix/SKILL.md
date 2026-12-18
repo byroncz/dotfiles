@@ -125,10 +125,11 @@ trabajo de `pr-review`.
      tiene prohibido leerlos), no lo retires: cita la fuente exacta en el
      commit (URL o fecha del comentario) y responde `atendido` con esa cita.
      Retirarlo sin más perdió información real en DEVKIT-41.
-6. Verificación local antes de subir, igual que en `task-submit`: `ruff
-   check .` y `ruff format --check .` si hay Python, `uv run pytest` si hay
-   pruebas, `bash -n` sobre cada script de shell tocado. Si algo falla,
-   corrígelo dentro del commit del hallazgo correspondiente.
+6. Verificación local antes de subir, igual que en `task-submit`: si existe
+   `.devkit/verify.sh`, córrelo con `bash .devkit/verify.sh` desde la raíz
+   del workspace (DEVKIT-448); si no existe, el proyecto no define
+   verificación local y no hay nada que correr. Si falla, corrígelo dentro
+   del commit del hallazgo correspondiente.
 7. `git push origin <headRefName>`. Nunca `--force`: el revisor compara
    heads, y reescribir la historia lo dejaría sin referencia.
 8. Escribe la respuesta en `.devkit/fix-<N>.md`. Solo esto, sin saludos ni
@@ -229,9 +230,8 @@ igual; sigue esta sección entera en vez del resto del paso 3 y de los pasos
    ```
 
    Termina ahí, sin publicar ningún `devkit-fix`.
-5. Verificación local, igual que el paso 6: `ruff check .` y `ruff format
-   --check .` si hay Python, `uv run pytest` si hay pruebas, `bash -n` sobre
-   cada script de shell tocado. Si algo falla, corrígelo dentro del commit
+5. Verificación local, igual que el paso 6: `bash .devkit/verify.sh` desde
+   la raíz del workspace si existe. Si falla, corrígelo dentro del commit
    de merge.
 6. `git push origin <headRefName>`. Nunca `--force`.
 7. Escribe la respuesta en `.devkit/fix-<N>.md`, con `review=` igual al

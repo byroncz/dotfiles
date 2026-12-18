@@ -135,6 +135,11 @@ main() {
   fi
   case "$clave" in
     extensions|domains|apt) ;;
+    # DEVKIT-448: la verificación local es código del proyecto y se revisa en
+    # el diff de una card; este camino no pasa por revisión de agentes.
+    verify|verify.sh|*/verify.sh)
+      err "\"$clave\" no se puede declarar: .devkit/verify.sh es código del proyecto y entra por una card, con revisión; dk --declarar solo suma a extensions, domains y apt."
+      return 64 ;;
     *) err "clave desconocida \"$clave\": las que se pueden declarar son extensions, domains y apt."; return 64 ;;
   esac
 
@@ -376,6 +381,12 @@ FIN
   correr extensions 'ms-python.python@' >/dev/null; check "extensión con @ sin versión: 64" 64 "$?"
   correr apt 'Jq' >/dev/null; check "paquete con mayúscula: 64" 64 "$?"
   correr apt 'jq","x' >/dev/null; check "valor con comillas y coma: 64" 64 "$?"
+  # DEVKIT-448: .devkit/verify.sh no se declara, ni como clave ni como contenido.
+  salida=$(correr verify 'rm -rf /'); check "clave verify: 64" 64 "$?"
+  check "clave verify: dice que entra por una card" 1 "$(printf '%s' "$salida" | grep -c 'entra por una card')"
+  correr .devkit/verify.sh 'echo hola' >/dev/null; check "clave .devkit/verify.sh: 64" 64 "$?"
+  correr verify.sh x >/dev/null; check "clave verify.sh: 64" 64 "$?"
+  correr apt '.devkit/verify.sh' >/dev/null; check "apt con la ruta del script como valor: 64" 64 "$?"
   correr apt >/dev/null; check "sin valores: 64" 64 "$?"
   correr >/dev/null; check "sin argumentos: 64" 64 "$?"
   ramas_despues=$(git -C "$tmp/origin.git" for-each-ref refs/heads | wc -l | tr -d ' ')
