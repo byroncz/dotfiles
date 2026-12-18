@@ -96,6 +96,12 @@ sin límite, así que el timeout no es opcional (DEVKIT-449):
   dice `verify.sh falló (salida N tras X s)` y nunca menciona `TIMEOUT`: son
   problemas opuestos (un script que no terminó contra uno que terminó en rojo)
   y se arreglan distinto.
+- La herramienta Bash de Claude Code tiene su propio corte (120 s por defecto)
+  y daría un error genérico antes que `verify_timeout`. Por eso
+  `devkit/agents/settings.json` fija `BASH_DEFAULT_TIMEOUT_MS` y
+  `BASH_MAX_TIMEOUT_MS` en 2100000 ms (35 min): el tope de 1800 s, la gracia de
+  10 s y margen para el `push` y el PR. `devkit-run.sh --test` comprueba que
+  ese valor siga por encima del tope de `verify-run.sh`.
 
 ```toml
 [devkit]

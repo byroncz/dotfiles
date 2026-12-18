@@ -11180,6 +11180,18 @@ FIN
     "$(printf '%s' "$vr_out" | grep -c 'límite 30 s: por defecto del template')"
   rm -rf "$vr_dir"
 
+  # El corte de la herramienta Bash de Claude Code (H1 de DEVKIT-449) debe
+  # quedar por encima del tope de verify-run.sh más la gracia, o el agente
+  # recibiría un error genérico en vez de TIMEOUT.
+  local vr_tope vr_gracia vr_cfg
+  vr_tope=$(sed -n 's/.*DEVKIT_VERIFY_TIMEOUT_MAX:-\([0-9]*\)}.*/\1/p' "$HERE/verify-run.sh" | head -1)
+  vr_gracia=$(sed -n 's/.*DEVKIT_VERIFY_KILL_AFTER:-\([0-9]*\)}.*/\1/p' "$HERE/verify-run.sh" | head -1)
+  for vr_cfg in BASH_DEFAULT_TIMEOUT_MS BASH_MAX_TIMEOUT_MS; do
+    check "settings.json: $vr_cfg supera el tope de verify-run más la gracia" 1 \
+      "$(jq -r --arg k "$vr_cfg" --argjson m "$(( (vr_tope + vr_gracia) * 1000 ))" \
+        '(.env[$k] // "0" | tonumber) > $m | if . then 1 else 0 end' "$HERE/../agents/settings.json")"
+  done
+
   # Limpieza de los fixtures de esta sección.
   git -C "$ts_dir/ws" reset -q --hard HEAD
   rm -f "$ts_dir/ws/.devkit/verify.sh" "$ts_dir/ws/.devkit/devkit.toml"
