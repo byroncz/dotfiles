@@ -126,10 +126,18 @@ trabajo de `pr-review`.
      commit (URL o fecha del comentario) y responde `atendido` con esa cita.
      Retirarlo sin más perdió información real en DEVKIT-41.
 6. Verificación local antes de subir, igual que en `task-submit`: si existe
-   `.devkit/verify.sh`, córrelo con `bash .devkit/verify.sh` desde la raíz
-   del workspace (DEVKIT-448); si no existe, el proyecto no define
-   verificación local y no hay nada que correr. Si falla, corrígelo dentro
-   del commit del hallazgo correspondiente.
+   `.devkit/verify.sh`, córrelo con
+   `"${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/verify-run.sh"` (DEVKIT-448,
+   DEVKIT-449): lo ejecuta desde la raíz del workspace bajo el timeout que
+   declara el proyecto (`verify_timeout`); si no existe, el proyecto no define
+   verificación local y no hay nada que correr. Pide en esa llamada de Bash
+   `timeout: 2100000` (35 min): el corte por defecto (120 s) es más corto que
+   `verify_timeout`, y solo esta llamada lleva el límite largo (DEVKIT-449).
+   Si falla (salida 1), corrígelo
+   dentro del commit del hallazgo correspondiente. Si vence el timeout (salida
+   124, mensaje `TIMEOUT`), el script se colgó o es más lento que el límite: no
+   lo reintentes en bucle; si no lo resuelves en un intento, bloquea la card con
+   `task-block.sh` y el motivo del mensaje.
 7. `git push origin <headRefName>`. Nunca `--force`: el revisor compara
    heads, y reescribir la historia lo dejaría sin referencia.
 8. Escribe la respuesta en `.devkit/fix-<N>.md`. Solo esto, sin saludos ni
@@ -230,9 +238,11 @@ igual; sigue esta sección entera en vez del resto del paso 3 y de los pasos
    ```
 
    Termina ahí, sin publicar ningún `devkit-fix`.
-5. Verificación local, igual que el paso 6: `bash .devkit/verify.sh` desde
-   la raíz del workspace si existe. Si falla, corrígelo dentro del commit
-   de merge.
+5. Verificación local, igual que el paso 6:
+   `"${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/verify-run.sh"` (corre
+   `.devkit/verify.sh` bajo timeout si existe; la llamada de Bash lleva
+   `timeout: 2100000`, igual que en el paso 6). Si falla o vence el timeout,
+   resuélvelo como allí, dentro del commit de merge.
 6. `git push origin <headRefName>`. Nunca `--force`.
 7. Escribe la respuesta en `.devkit/fix-<N>.md`, con `review=` igual al
    `headRefOid` que leíste en el paso 2 -el head en conflicto, no el nuevo

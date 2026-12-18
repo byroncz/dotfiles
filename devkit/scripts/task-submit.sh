@@ -25,8 +25,11 @@
 #      "falta pr-body.md".
 #   3. Verificación local (DEVKIT-448): la decide el proyecto, no el núcleo.
 #      Si existe `.devkit/verify.sh`, lo ejecuta con bash desde la raíz del
-#      workspace; una salida distinta de cero detiene la entrega antes de
-#      comitear. Si no existe, no verifica nada del proyecto y lo dice en su
+#      workspace bajo un timeout obligatorio (DEVKIT-449, `verify-run.sh`:
+#      el proyecto declara `verify_timeout` en devkit.toml y el template
+#      impone un tope). Una salida distinta de cero, o vencer el timeout,
+#      detiene la entrega antes de comitear, con un mensaje distinto para
+#      cada caso. Si no existe, no verifica nada del proyecto y lo dice en su
 #      salida. El script es código del proyecto: se revisa en el diff del PR y
 #      `dk --declarar` no lo toca.
 #   4. Comitea lo pendiente con `--mensaje` y hace push.
@@ -53,6 +56,7 @@ RUN_DIR="${DEVKIT_RUN_DIR:-/run/devkit}"
 NOTION="${DEVKIT_NOTION_BIN:-$HERE/notion.sh}"
 GH="${DEVKIT_GH_BIN:-gh}"
 VERIFY_SCRIPT=.devkit/verify.sh
+VERIFY_RUN="$HERE/verify-run.sh"
 PR_BODY_FILE="$WS/.devkit/pr-body.md"
 
 err() { printf 'task-submit: %s\n' "$*" >&2; }
@@ -117,14 +121,13 @@ fi
 # decide cada proyecto con un script en su repo. Una ruta fija, no una clave de
 # devkit.toml: se revisa en el diff del PR y no hay discusión sobre si se lee
 # del checkout vivo o de origin/<rama> (DEVKIT-270, DEVKIT-182).
-if [ -f "$WS/$VERIFY_SCRIPT" ]; then
-  if ! salida=$(cd "$WS" && bash "$VERIFY_SCRIPT" 2>&1); then
-    err "$VERIFY_SCRIPT falló:"; printf '%s\n' "$salida" >&2
-    exit 1
-  fi
-  echo "task-submit: $VERIFY_SCRIPT pasó"
-else
-  echo "task-submit: no hay $VERIFY_SCRIPT; no se verifica nada del proyecto antes de entregar"
+#
+# Bajo timeout obligatorio (DEVKIT-449): verify-run.sh impone el límite que
+# declara el proyecto (`verify_timeout`, con el tope del template) y distingue
+# un timeout de una verificación que falló; su mensaje ya sale por stderr.
+if ! DEVKIT_WS="$WS" "$VERIFY_RUN"; then
+  err "entrega detenida: la verificación local no pasó (el motivo, arriba); no se comitea ni se sube nada"
+  exit 1
 fi
 
 # El cuerpo del PR, antes de comitear y subir nada: si falta o le faltan

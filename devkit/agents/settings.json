@@ -40,6 +40,7 @@
       "Bash(devkit-net-denied:*)",
       "Bash(touch /run/devkit/poke)",
       "Bash(\"${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/task-submit.sh\":*)",
+      "Bash(\"${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/verify-run.sh\":*)",
       "Bash(\"${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/review-prep.sh\":*)",
       "Bash(\"${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/review-publish.sh\":*)",
       "mcp__plugin_Notion_notion",
@@ -105,6 +106,7 @@
   },
   "env": {
     "DISABLE_TELEMETRY": "1",
-    "DISABLE_ERROR_REPORTING": "1"
+    "DISABLE_ERROR_REPORTING": "1",
+    "BASH_MAX_TIMEOUT_MS": "2100000"
   }
 }

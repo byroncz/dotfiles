@@ -82,7 +82,10 @@ echo $((bloqueos + 1)) > "$contador" 2>/dev/null
 if [ "${DEVKIT_SKILL:-}" = task-fix ]; then
   instruccion="Comitea lo pendiente y haz \"git push origin $rama\""
 else
-  instruccion="Ejecuta \"$SCRIPTS_DIR/task-submit.sh\" --mensaje \"<tipo>($clave): <resumen>\""
+  # task-submit.sh corre .devkit/verify.sh bajo verify-run.sh (tope 1800 s): sin
+  # el timeout largo, la herramienta Bash corta a los 120 s con un error
+  # genérico antes de que verify-run.sh diga TIMEOUT (H7 de DEVKIT-449).
+  instruccion="Ejecuta \"$SCRIPTS_DIR/task-submit.sh\" --mensaje \"<tipo>($clave): <resumen>\" pidiendo en esa llamada de Bash timeout: 2100000 (35 min; corre la verificación local)"
 fi
 razon="La sesión termina sin entregar $clave: $motivo. $instruccion para entregarlo; si no puedes terminarlo, bloquéalo con \"$SCRIPTS_DIR/task-block.sh\" $clave \"<motivo>\"."
 jq -nc --arg r "$razon" '{decision: "block", reason: $r}'

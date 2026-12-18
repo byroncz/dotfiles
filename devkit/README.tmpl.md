@@ -62,8 +62,9 @@ GitHub Actions, lo decide cada proyecto, no el devkit. La decisión es un
 script en el repo del proyecto: `.devkit/verify.sh`.
 
 - `task-submit.sh` lo ejecuta con `bash`, desde la raíz de `/workspace`, antes
-  de comitear. Una salida distinta de cero detiene la entrega: no comitea, no
-  sube la rama ni abre el PR, y muestra la salida del script.
+  de comitear, a través de `verify-run.sh` y bajo un timeout (ver abajo). Una
+  salida distinta de cero detiene la entrega: no comitea, no sube la rama ni
+  abre el PR, y muestra la salida del script.
 - Si el archivo no existe, no se verifica nada del proyecto y `task-submit.sh`
   lo dice en su salida.
 - Es código del proyecto: se revisa en el diff del PR como cualquier otro.
@@ -71,6 +72,49 @@ script en el repo del proyecto: `.devkit/verify.sh`.
   así que no se puede colar por un PR `<CÓDIGO>-0` sin revisión.
 - Va en una ruta fija y no en una clave de `devkit.toml`, para no depender de
   si ese archivo se lee del checkout vivo o de `origin/<rama>`.
+
+### Timeout obligatorio
+
+Un `verify.sh` mal escrito o una red lenta no pueden dejar al agente esperando
+sin límite, así que el timeout no es opcional (DEVKIT-449):
+
+- El proyecto declara cuánto tarda su verificación con `verify_timeout =
+  <segundos>` en `.devkit/devkit.toml` (un entero positivo; un comentario `#`
+  al final de la línea se ignora). Ese número reemplaza el presupuesto de
+  tiempo que antes se escribía a mano en cada card.
+- Sin la clave rige el valor por defecto del template: 600 s. El template
+  también impone un tope, 1800 s, que el proyecto no puede superar: si declara
+  más, se usa el tope y la salida lo avisa. Un valor inválido (`0`, negativo,
+  decimal, texto) se ignora con aviso y rige el valor por defecto; nunca
+  equivale a "sin límite".
+- El script corre sin stdin (un prompt no puede quedarse esperando) y todo su
+  grupo de procesos bajo el timeout: al vencer, `SIGTERM` y, 10 s después,
+  `SIGKILL`. No quedan hijos huérfanos.
+- Al vencer, la entrega se detiene (salida 1, sin comitear ni subir nada) con
+  una línea `verify-run: TIMEOUT:` que dice el límite, cuánto duró y muestra
+  el final de la salida hasta el corte. Una verificación que falló de verdad
+  dice `verify.sh falló (salida N tras X s)` y nunca menciona `TIMEOUT`: son
+  problemas opuestos (un script que no terminó contra uno que terminó en rojo)
+  y se arreglan distinto.
+- La herramienta Bash de Claude Code tiene su propio corte (120 s por defecto)
+  y daría un error genérico antes que `verify_timeout`. Por eso
+  `devkit/agents/settings.json` fija `BASH_MAX_TIMEOUT_MS` en 2100000 ms
+  (35 min): el tope de 1800 s, la gracia de 10 s y margen para el `push` y el
+  PR. Es solo el techo de lo que el agente puede pedir; las skills
+  `task-submit` y `task-fix` piden `timeout: 2100000` únicamente en la llamada
+  que corre la verificación. `BASH_DEFAULT_TIMEOUT_MS` no se fija: el resto de
+  los comandos conserva el corte de 120 s, para que una operación colgada
+  (un `git push`, por ejemplo) muera pronto. `devkit-run.sh --test` comprueba
+  que el techo siga por encima del tope de `verify-run.sh` y que no se defina
+  un corte por defecto largo.
+
+```toml
+[devkit]
+verify_timeout = 900   # esta verificación tarda ~12 min; tope del template: 1800
+```
+
+`verify-run.sh` es también lo que corre la skill `task-fix`, para que el
+mismo límite aplique al corregir un PR.
 
 Ejemplo mínimo, para un proyecto Python con `ruff` y `pytest`:
 
