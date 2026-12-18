@@ -52,6 +52,12 @@ que un script no puede: repasar los criterios y redactar el cuerpo del PR.
    "${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/task-submit.sh" --mensaje "<tipo>(<Clave>): <resumen>"
    ```
 
+   Pide en esa llamada de Bash `timeout: 2100000` (35 min): el corte por
+   defecto de la herramienta (120 s) es más corto que `verify_timeout` y
+   mataría la entrega antes de que `verify-run.sh` pueda decir `TIMEOUT`
+   (DEVKIT-449). Solo esta llamada lleva el límite largo; el resto de los
+   comandos conserva el corte corto.
+
    El mensaje es el del commit de lo pendiente, en Conventional Commits con
    la Clave como ámbito. El script verifica (corre `.devkit/verify.sh` si el
    proyecto lo trae, DEVKIT-448, bajo el timeout que el proyecto declara con

@@ -130,7 +130,10 @@ trabajo de `pr-review`.
    `"${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/verify-run.sh"` (DEVKIT-448,
    DEVKIT-449): lo ejecuta desde la raíz del workspace bajo el timeout que
    declara el proyecto (`verify_timeout`); si no existe, el proyecto no define
-   verificación local y no hay nada que correr. Si falla (salida 1), corrígelo
+   verificación local y no hay nada que correr. Pide en esa llamada de Bash
+   `timeout: 2100000` (35 min): el corte por defecto (120 s) es más corto que
+   `verify_timeout`, y solo esta llamada lleva el límite largo (DEVKIT-449).
+   Si falla (salida 1), corrígelo
    dentro del commit del hallazgo correspondiente. Si vence el timeout (salida
    124, mensaje `TIMEOUT`), el script se colgó o es más lento que el límite: no
    lo reintentes en bucle; si no lo resuelves en un intento, bloquea la card con
@@ -237,7 +240,8 @@ igual; sigue esta sección entera en vez del resto del paso 3 y de los pasos
    Termina ahí, sin publicar ningún `devkit-fix`.
 5. Verificación local, igual que el paso 6:
    `"${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/verify-run.sh"` (corre
-   `.devkit/verify.sh` bajo timeout si existe). Si falla o vence el timeout,
+   `.devkit/verify.sh` bajo timeout si existe; la llamada de Bash lleva
+   `timeout: 2100000`, igual que en el paso 6). Si falla o vence el timeout,
    resuélvelo como allí, dentro del commit de merge.
 6. `git push origin <headRefName>`. Nunca `--force`.
 7. Escribe la respuesta en `.devkit/fix-<N>.md`, con `review=` igual al

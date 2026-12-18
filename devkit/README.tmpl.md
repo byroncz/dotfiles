@@ -98,10 +98,15 @@ sin límite, así que el timeout no es opcional (DEVKIT-449):
   y se arreglan distinto.
 - La herramienta Bash de Claude Code tiene su propio corte (120 s por defecto)
   y daría un error genérico antes que `verify_timeout`. Por eso
-  `devkit/agents/settings.json` fija `BASH_DEFAULT_TIMEOUT_MS` y
-  `BASH_MAX_TIMEOUT_MS` en 2100000 ms (35 min): el tope de 1800 s, la gracia de
-  10 s y margen para el `push` y el PR. `devkit-run.sh --test` comprueba que
-  ese valor siga por encima del tope de `verify-run.sh`.
+  `devkit/agents/settings.json` fija `BASH_MAX_TIMEOUT_MS` en 2100000 ms
+  (35 min): el tope de 1800 s, la gracia de 10 s y margen para el `push` y el
+  PR. Es solo el techo de lo que el agente puede pedir; las skills
+  `task-submit` y `task-fix` piden `timeout: 2100000` únicamente en la llamada
+  que corre la verificación. `BASH_DEFAULT_TIMEOUT_MS` no se fija: el resto de
+  los comandos conserva el corte de 120 s, para que una operación colgada
+  (un `git push`, por ejemplo) muera pronto. `devkit-run.sh --test` comprueba
+  que el techo siga por encima del tope de `verify-run.sh` y que no se defina
+  un corte por defecto largo.
 
 ```toml
 [devkit]

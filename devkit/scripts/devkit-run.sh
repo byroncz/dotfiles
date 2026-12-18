@@ -11186,11 +11186,14 @@ FIN
   local vr_tope vr_gracia vr_cfg
   vr_tope=$(sed -n 's/.*DEVKIT_VERIFY_TIMEOUT_MAX:-\([0-9]*\)}.*/\1/p' "$HERE/verify-run.sh" | head -1)
   vr_gracia=$(sed -n 's/.*DEVKIT_VERIFY_KILL_AFTER:-\([0-9]*\)}.*/\1/p' "$HERE/verify-run.sh" | head -1)
-  for vr_cfg in BASH_DEFAULT_TIMEOUT_MS BASH_MAX_TIMEOUT_MS; do
-    check "settings.json: $vr_cfg supera el tope de verify-run más la gracia" 1 \
-      "$(jq -r --arg k "$vr_cfg" --argjson m "$(( (vr_tope + vr_gracia) * 1000 ))" \
-        '(.env[$k] // "0" | tonumber) > $m | if . then 1 else 0 end' "$HERE/../agents/settings.json")"
-  done
+  vr_cfg=BASH_MAX_TIMEOUT_MS
+  check "settings.json: $vr_cfg supera el tope de verify-run más la gracia" 1 \
+    "$(jq -r --arg k "$vr_cfg" --argjson m "$(( (vr_tope + vr_gracia) * 1000 ))" \
+      '(.env[$k] // "0" | tonumber) > $m | if . then 1 else 0 end' "$HERE/../agents/settings.json")"
+  # El corte por defecto no se alarga: aplica a todos los comandos, y un
+  # `git push` colgado debe morir pronto (120 s de Claude Code, o menos).
+  check "settings.json: BASH_DEFAULT_TIMEOUT_MS no supera 120 s" 1 \
+    "$(jq -r '(.env.BASH_DEFAULT_TIMEOUT_MS // "120000" | tonumber) <= 120000 | if . then 1 else 0 end' "$HERE/../agents/settings.json")"
 
   # Limpieza de los fixtures de esta sección.
   git -C "$ts_dir/ws" reset -q --hard HEAD
