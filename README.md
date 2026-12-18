@@ -124,8 +124,8 @@ verify_timeout = 900   # esta verificación tarda ~12 min; tope del template: 18
 mismo límite aplique al corregir un PR.
 
 Ejemplo mínimo, para un proyecto Python con `ruff` y `pytest` (el devkit no
-trae Python ni `uv`: el proyecto los instala en su propio arranque o los
-declara en `apt`):
+trae Python ni `uv`: el proyecto los instala en `.devkit/setup.sh`, ver la
+sección siguiente, o los declara en `apt`):
 
 ```sh
 #!/usr/bin/env bash
@@ -133,6 +133,53 @@ set -e
 ruff check .
 ruff format --check .
 pytest -q
+```
+
+## Arranque del proyecto: `.devkit/setup.sh`
+
+El núcleo no sabe de ningún lenguaje. La secuencia completa de un proyecto es:
+declara sus paquetes de sistema en `apt`, instala sus herramientas en
+`.devkit/setup.sh` y decide qué verifica en `.devkit/verify.sh` (DEVKIT-451).
+
+- `entrypoint.sh` lo ejecuta con `bash` en **cada** arranque del contenedor,
+  a través de `setup-run.sh`: después de clonar el workspace y antes de
+  lanzar los bucles. Corre como el usuario `dev`, sin `sudo`, desde la raíz de
+  `/workspace` y sin stdin.
+- No puede instalar paquetes de sistema. Para eso está `apt` de
+  `.devkit/devkit.toml`, que necesita root y por eso entra en el build de la
+  imagen. `apt` y `setup.sh` conviven: uno pone el sistema, el otro lo que el
+  proyecto instala sin privilegios (por ejemplo `uv` y un Python fijado).
+- Si el archivo no existe, el arranque sigue sin imprimir nada.
+- **Debe ser idempotente.** Como corre en cada arranque, repetirlo no puede
+  dañar nada: comprueba antes de instalar (`command -v uv`, `[ -d .venv ]`).
+- Va bajo un timeout de 600 s, con el mismo patrón que `verify-run.sh`: sin
+  stdin y con todo su grupo de procesos bajo el límite (`SIGTERM` y, 10 s
+  después, `SIGKILL`). Un `setup.sh` colgado no puede dejar el contenedor
+  sin arrancar.
+- **Un fallo o un timeout no cortan el arranque**: avisa y sigue, al revés que
+  `verify.sh`. Un contenedor que no levanta deja al humano sin forma de entrar
+  a arreglarlo; un `verify.sh` en rojo solo detiene una entrega, que es
+  recuperable. Si el proyecto queda sin sus herramientas, su `verify.sh` lo
+  caza en la primera entrega.
+- Un proyecto nuevo recibe una plantilla comentada
+  (`devkit/agents/setup.template.sh`) junto con su `verify.sh`, y
+  `project-init` la commitea con el resto. Un proyecto que ya existía no la
+  recibe solo: debe escribirla antes de pasar a 2.0.0 si necesita instalar algo.
+- Es código del proyecto: se revisa en el diff del PR. `dk --declarar` no lo
+  acepta, por la misma razón que `verify.sh`, y aquí pesa más: corre en cada
+  arranque sin pasar por ninguna revisión.
+- Los dominios de descarga (`pypi.org`, `astral.sh`...) deben estar en
+  `domains`, o el proxy los rechaza.
+
+Ejemplo, para Python con `uv`:
+
+```sh
+#!/usr/bin/env bash
+set -eu
+command -v uv >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+uv python install 3.14.7
+uv sync
 ```
 
 ## Stack

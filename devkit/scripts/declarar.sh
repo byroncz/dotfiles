@@ -140,6 +140,11 @@ main() {
     verify|verify.sh|*/verify.sh)
       err "\"$clave\" no se puede declarar: .devkit/verify.sh es código del proyecto y entra por una card, con revisión; dk --declarar solo suma a extensions, domains y apt."
       return 64 ;;
+    # DEVKIT-451: igual para el arranque del proyecto, que además corre en
+    # cada arranque del contenedor sin pasar por ninguna revisión.
+    setup|setup.sh|*/setup.sh)
+      err "\"$clave\" no se puede declarar: .devkit/setup.sh es código del proyecto y entra por una card, con revisión; dk --declarar solo suma a extensions, domains y apt."
+      return 64 ;;
     *) err "clave desconocida \"$clave\": las que se pueden declarar son extensions, domains y apt."; return 64 ;;
   esac
 
@@ -387,6 +392,12 @@ FIN
   correr .devkit/verify.sh 'echo hola' >/dev/null; check "clave .devkit/verify.sh: 64" 64 "$?"
   correr verify.sh x >/dev/null; check "clave verify.sh: 64" 64 "$?"
   correr apt '.devkit/verify.sh' >/dev/null; check "apt con la ruta del script como valor: 64" 64 "$?"
+  # DEVKIT-451: lo mismo con .devkit/setup.sh.
+  salida=$(correr setup 'rm -rf /'); check "clave setup: 64" 64 "$?"
+  check "clave setup: dice que entra por una card" 1 "$(printf '%s' "$salida" | grep -c 'entra por una card')"
+  correr .devkit/setup.sh 'echo hola' >/dev/null; check "clave .devkit/setup.sh: 64" 64 "$?"
+  correr setup.sh x >/dev/null; check "clave setup.sh: 64" 64 "$?"
+  correr apt '.devkit/setup.sh' >/dev/null; check "apt con la ruta de setup.sh como valor: 64" 64 "$?"
   correr apt >/dev/null; check "sin valores: 64" 64 "$?"
   correr >/dev/null; check "sin argumentos: 64" 64 "$?"
   ramas_despues=$(git -C "$tmp/origin.git" for-each-ref refs/heads | wc -l | tr -d ' ')

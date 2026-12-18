@@ -1743,4 +1743,107 @@ check "task-submit.sh corre .devkit/verify.sh con verify-run.sh" 1 \
   "$(grep -c '^VERIFY_RUN="\$HERE/verify-run.sh"' "$HERE/../scripts/task-submit.sh")"
 check "el núcleo ya no lee la clave python" 0 \
   "$(cat "$HERE/../entrypoint.sh" "$HERE/devkit.sh" | grep -cE "toml_(field|list) python|toml_python|UV_PYTHON")"
+
+# --- .devkit/setup.sh: el arranque del proyecto (DEVKIT-451) --------------------
+# entrypoint.sh llama a setup-run.sh en cada arranque, tras clonar el workspace y
+# antes de los bucles. Aquí se ejecuta setup-run.sh directamente sobre un
+# workspace temporal. El entrypoint traduce cualquier salida distinta de cero a
+# un aviso y sigue: que el script salga 0, 1 o 124 es lo que se prueba, no el
+# contenedor entero.
+SETUP_SEED="$HERE/../scripts/setup-seed.sh"
+SETUP_RUN="$HERE/../scripts/setup-run.sh"
+sw="$TMP/proyecto-setup"
+mkdir -p "$sw/.devkit"
+export DEVKIT_SETUP_KILL_AFTER=1
+
+# Sin script: no imprime nada y sale 0 (el arranque sigue sin ruido).
+salida=$(DEVKIT_WS="$sw" bash "$SETUP_RUN" 2>&1); rc=$?
+check "setup: sin script sale 0" 0 "$rc"
+check "setup: sin script no imprime nada" "" "$salida"
+
+# Script que pasa: corre desde la raíz del workspace, sin stdin, y lo dice.
+cat > "$sw/.devkit/setup.sh" <<'EOF'
+#!/usr/bin/env bash
+pwd > .devkit/setup.pwd
+if read -r -t 1 _; then echo hay-stdin > .devkit/setup.stdin; else echo sin-stdin > .devkit/setup.stdin; fi
+echo instalado
+EOF
+salida=$(echo ruido | DEVKIT_WS="$sw" bash "$SETUP_RUN" 2>&1); rc=$?
+check "setup: script que pasa sale 0" 0 "$rc"
+check "setup: script que pasa lo dice" 1 "$(printf '%s' "$salida" | grep -c 'setup.sh pasó')"
+check "setup: corre desde la raíz del workspace" "$(cd "$sw" && pwd -P)" "$(cat "$sw/.devkit/setup.pwd" 2>/dev/null)"
+check "setup: corre sin stdin" "sin-stdin" "$(cat "$sw/.devkit/setup.stdin" 2>/dev/null)"
+
+# Idempotente por contrato: dos corridas seguidas del mismo script, mismo resultado.
+DEVKIT_WS="$sw" bash "$SETUP_RUN" >/dev/null 2>&1
+check "setup: repetirlo sigue pasando" 0 "$?"
+
+# Script que falla: sale 1 y muestra el final de su salida, sin decir TIMEOUT.
+printf '#!/usr/bin/env bash\necho "pip roto" >&2\nexit 3\n' > "$sw/.devkit/setup.sh"
+salida=$(DEVKIT_WS="$sw" bash "$SETUP_RUN" 2>&1); rc=$?
+check "setup: script que falla sale 1" 1 "$rc"
+check "setup: script que falla dice la salida del script" 1 "$(printf '%s' "$salida" | grep -c 'salida 3')"
+check "setup: script que falla muestra su salida" 1 "$(printf '%s' "$salida" | grep -c 'pip roto')"
+check "setup: script que falla no dice TIMEOUT" 0 "$(printf '%s' "$salida" | grep -c 'TIMEOUT')"
+
+# Script que se cuelga: lo corta el timeout (124), incluidos los hijos del grupo,
+# y avisa sin retener el arranque.
+printf '#!/usr/bin/env bash\necho "empiezo"\nsleep 300 &\nsleep 300\n' > "$sw/.devkit/setup.sh"
+inicio=$SECONDS
+salida=$(DEVKIT_SETUP_TIMEOUT=2 DEVKIT_WS="$sw" bash "$SETUP_RUN" 2>&1); rc=$?
+dur=$((SECONDS - inicio))
+check "setup: script colgado sale 124" 124 "$rc"
+check "setup: script colgado dice TIMEOUT" 1 "$(printf '%s' "$salida" | grep -c 'setup-run: TIMEOUT')"
+check "setup: script colgado muestra lo que alcanzó a escribir" 1 "$(printf '%s' "$salida" | grep -c 'empiezo')"
+check "setup: script colgado termina rápido (no espera al sleep)" si "$([ "$dur" -lt 20 ] && echo si || echo no)"
+# Un script que ignora SIGTERM lo remata SIGKILL tras la gracia.
+printf '#!/usr/bin/env bash\ntrap "" TERM\nwhile :; do sleep 1; done\n' > "$sw/.devkit/setup.sh"
+inicio=$SECONDS
+DEVKIT_SETUP_TIMEOUT=2 DEVKIT_WS="$sw" bash "$SETUP_RUN" >/dev/null 2>&1; rc=$?
+dur=$((SECONDS - inicio))
+check "setup: script que ignora SIGTERM también se detiene (124)" 124 "$rc"
+check "setup: script que ignora SIGTERM termina rápido" si "$([ "$dur" -lt 20 ] && echo si || echo no)"
+# Una variable inválida se rechaza, nunca equivale a "sin límite".
+DEVKIT_SETUP_TIMEOUT=0 DEVKIT_WS="$sw" bash "$SETUP_RUN" >/dev/null 2>&1
+check "setup: DEVKIT_SETUP_TIMEOUT=0 se rechaza" 1 "$?"
+unset DEVKIT_SETUP_KILL_AFTER
+
+# La plantilla de un proyecto nuevo.
+nuevo2="$TMP/proyecto-nuevo-setup"
+mkdir -p "$nuevo2"
+bash "$SETUP_SEED" "$nuevo2" "$HERE/.." >/dev/null 2>&1
+check "proyecto nuevo: setup-seed termina bien" 0 "$?"
+check "proyecto nuevo: trae .devkit/setup.sh ejecutable" si "$([ -x "$nuevo2/.devkit/setup.sh" ] && echo si || echo no)"
+check "proyecto nuevo: setup.sh es bash válido" 0 "$(bash -n "$nuevo2/.devkit/setup.sh" >/dev/null 2>&1; echo $?)"
+check "proyecto nuevo: setup.sh avisa que es del proyecto" si \
+  "$(grep -q 'Este archivo es TUYO' "$nuevo2/.devkit/setup.sh" && echo si || echo no)"
+check "proyecto nuevo: setup.sh declara el contrato de idempotencia" si \
+  "$(grep -q 'IDEMPOTENTE' "$nuevo2/.devkit/setup.sh" && echo si || echo no)"
+check "proyecto nuevo: setup.sh deja las instalaciones comentadas" 0 \
+  "$(grep -cE '^[[:space:]]*(uv|curl|npm|pip) ' "$nuevo2/.devkit/setup.sh")"
+salida=$(DEVKIT_WS="$nuevo2" bash "$SETUP_RUN" 2>&1); rc=$?
+check "proyecto nuevo: setup-run corre la plantilla y pasa" 0 "$rc"
+printf '#!/usr/bin/env bash\n# del proyecto\nexit 0\n' > "$nuevo2/.devkit/setup.sh"
+bash "$SETUP_SEED" "$nuevo2" "$HERE/.." >/dev/null 2>&1
+check "proyecto con setup.sh propio: setup-seed no lo pisa" "# del proyecto" "$(sed -n 2p "$nuevo2/.devkit/setup.sh")"
+check "entrypoint.sh deja el setup.sh comentado al crear devkit.toml" 1 \
+  "$(grep -c 'setup-seed.sh' "$HERE/../entrypoint.sh")"
+
+# El orden en el arranque: después de clonar el workspace (cd "$WS") y antes de
+# los bucles (watch.sh); y un fallo no corta (va tras `||` con warn).
+ep="$HERE/../entrypoint.sh"
+l_clon=$(grep -n '^cd "\$WS"$' "$ep" | head -1 | cut -d: -f1)
+l_setup=$(grep -n 'bash "\$SCRIPTS_DIR/setup-run.sh"' "$ep" | head -1 | cut -d: -f1)
+l_bucles=$(grep -n 'nohup bash "\$SCRIPTS_DIR/watch.sh"' "$ep" | head -1 | cut -d: -f1)
+check "entrypoint.sh corre setup-run.sh" si "$([ -n "$l_setup" ] && echo si || echo no)"
+check "entrypoint.sh: setup-run.sh va después de clonar el workspace" si \
+  "$([ -n "$l_setup" ] && [ -n "$l_clon" ] && [ "$l_setup" -gt "$l_clon" ] && echo si || echo no)"
+check "entrypoint.sh: setup-run.sh va antes de los bucles" si \
+  "$([ -n "$l_setup" ] && [ -n "$l_bucles" ] && [ "$l_setup" -lt "$l_bucles" ] && echo si || echo no)"
+check "entrypoint.sh: un fallo de setup-run.sh avisa y no corta" 1 \
+  "$(sed -n "$((l_setup)),$((l_setup + 1))p" "$ep" | grep -c '|| warn')"
+
+# dk --declarar no acepta el script ni una clave que apunte a él.
+DECLARAR="$HERE/../scripts/declarar.sh"
+check "declarar.sh rechaza la clave setup" 1 "$(grep -c 'setup|setup.sh|\*/setup.sh)' "$DECLARAR")"
 exit $fail

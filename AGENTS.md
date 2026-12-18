@@ -30,8 +30,10 @@ Diseño y decisiones en la base Documentación de Notion (proyecto `DEVKIT`).
   git. Cualquier otro directorio `*.local` no se respalda y muere en el
   rebuild: no guardes ahí nada que importe.
 - Lenguajes y sus herramientas (Python, `uv`, Node...) no vienen en la imagen
-  (devkit 2.0.0): el proyecto las declara en `apt` de `.devkit/devkit.toml` o
-  las instala en su propio arranque. La verificación local es
+  (devkit 2.0.0): el proyecto declara sus paquetes de sistema en `apt` de
+  `.devkit/devkit.toml` e instala el resto en `.devkit/setup.sh`, que corre en
+  cada arranque del contenedor, sin `sudo`, bajo timeout y sin cortar el
+  arranque si falla; por eso debe ser idempotente. La verificación local es
   `.devkit/verify.sh`: `task-submit` lo corre antes de abrir el PR. Es código
   del proyecto, con sus linters y pruebas; lo creó el devkit con un `bash -n`
   de base.
