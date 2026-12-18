@@ -11109,7 +11109,7 @@ FIN
   # Los demás casos del límite, directo contra verify-run.sh: tope del
   # template, valor por defecto, valor inválido, script que ignora SIGTERM y
   # un script que sale con 124 sin haber agotado el tiempo.
-  local vr_dir vr_err vr_rc vr_env
+  local vr_dir vr_err vr_rc vr_env vr_out
   vr_dir=$(mktemp -d)
   mkdir -p "$vr_dir/.devkit"
   vr_env=(DEVKIT_WS="$vr_dir" DEVKIT_VERIFY_KILL_AFTER=1)
@@ -11163,6 +11163,21 @@ FIN
   printf '#!/usr/bin/env bash\nread -r linea || exit 7\n' >"$vr_dir/.devkit/verify.sh"
   vr_err=$(env "${vr_env[@]}" bash "$HERE/verify-run.sh" 2>&1 >/dev/null </dev/zero)
   check "verify-run (lee stdin): recibe la entrada cerrada y termina" 1 "$?"
+
+  # Clave indentada y clave bajo otra tabla (H2 de DEVKIT-449): la indentada
+  # rige; la de otra tabla no es del proyecto y cae al valor por defecto.
+  printf '#!/usr/bin/env bash\nsleep 61\n' >"$vr_dir/.devkit/verify.sh"
+  printf '[devkit]\n  verify_timeout = 2\n' >"$vr_dir/.devkit/devkit.toml"
+  vr_err=$(env "${vr_env[@]}" DEVKIT_VERIFY_TIMEOUT_DEFAULT=30 bash "$HERE/verify-run.sh" 2>&1 >/dev/null)
+  vr_rc=$?
+  check "verify-run (clave indentada): rige el límite declarado" 124 "$vr_rc"
+  check "verify-run (clave indentada): el límite es el declarado" 1 \
+    "$(printf '%s' "$vr_err" | grep -c 'límite de 2 s')"
+  printf '[otra]\nverify_timeout = 2\n[devkit]\nproject = "X"\n' >"$vr_dir/.devkit/devkit.toml"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$vr_dir/.devkit/verify.sh"
+  vr_out=$(env "${vr_env[@]}" DEVKIT_VERIFY_TIMEOUT_DEFAULT=30 bash "$HERE/verify-run.sh" 2>&1)
+  check "verify-run (clave en otra tabla): se ignora y rige el por defecto" 1 \
+    "$(printf '%s' "$vr_out" | grep -c 'límite 30 s: por defecto del template')"
   rm -rf "$vr_dir"
 
   # Limpieza de los fixtures de esta sección.

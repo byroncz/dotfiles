@@ -61,7 +61,14 @@ fi
 # --- El límite: declarado, por defecto o acotado al tope ---------------------
 limite=$por_defecto origen="por defecto del template"
 if [ -f "$TOML" ]; then
-  linea=$(grep -m1 -E '^verify_timeout[[:space:]]*=' "$TOML")
+  # Solo la tabla [devkit] (o claves de primer nivel) y con sangría permitida:
+  # TOML válido no exige la clave pegada al margen, y una clave de otra tabla
+  # no es del proyecto (H2 de DEVKIT-449).
+  linea=$(awk '
+    BEGIN { en = 1 }
+    /^[[:space:]]*\[/ { t = $0; gsub(/[[:space:]]/, "", t); en = (t == "[devkit]"); next }
+    en && /^[[:space:]]*verify_timeout[[:space:]]*=/ { print; exit }
+  ' "$TOML")
   if [ -n "$linea" ]; then
     declarado=${linea#*=}
     # Quita un comentario al final de la línea y los espacios sobrantes.
