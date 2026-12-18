@@ -63,10 +63,11 @@ limite=$por_defecto origen="por defecto del template"
 if [ -f "$TOML" ]; then
   # Solo la tabla [devkit] (o claves de primer nivel) y con sangría permitida:
   # TOML válido no exige la clave pegada al margen, y una clave de otra tabla
-  # no es del proyecto (H2 de DEVKIT-449).
+  # no es del proyecto (H2 de DEVKIT-449). Un comentario al final del
+  # encabezado (`[devkit] # config`) se quita antes de comparar (H4).
   linea=$(awk '
     BEGIN { en = 1 }
-    /^[[:space:]]*\[/ { t = $0; gsub(/[[:space:]]/, "", t); en = (t == "[devkit]"); next }
+    /^[[:space:]]*\[/ { t = $0; sub(/#.*/, "", t); gsub(/[[:space:]]/, "", t); en = (t == "[devkit]"); next }
     en && /^[[:space:]]*verify_timeout[[:space:]]*=/ { print; exit }
   ' "$TOML")
   if [ -n "$linea" ]; then

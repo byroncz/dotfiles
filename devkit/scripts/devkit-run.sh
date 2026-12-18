@@ -11178,6 +11178,12 @@ FIN
   vr_out=$(env "${vr_env[@]}" DEVKIT_VERIFY_TIMEOUT_DEFAULT=30 bash "$HERE/verify-run.sh" 2>&1)
   check "verify-run (clave en otra tabla): se ignora y rige el por defecto" 1 \
     "$(printf '%s' "$vr_out" | grep -c 'límite 30 s: por defecto del template')"
+  # Encabezado con comentario al final, TOML válido (H4 de DEVKIT-449): la
+  # tabla sigue siendo [devkit] y su verify_timeout rige.
+  printf '[devkit] # config del proyecto\nverify_timeout = 2\n' >"$vr_dir/.devkit/devkit.toml"
+  vr_out=$(env "${vr_env[@]}" DEVKIT_VERIFY_TIMEOUT_DEFAULT=30 bash "$HERE/verify-run.sh" 2>&1)
+  check "verify-run (encabezado con comentario): rige el límite declarado" 1 \
+    "$(printf '%s' "$vr_out" | grep -c 'límite 2 s: verify_timeout de .devkit/devkit.toml')"
   rm -rf "$vr_dir"
 
   # El corte de la herramienta Bash de Claude Code (H1 de DEVKIT-449) debe
