@@ -11307,7 +11307,7 @@ FIN
   # de "misma sesión" que se prueba aquí depende de compartirlo.
   check "hook-stop: rama sin push, bloquea con la instrucción concreta" true \
     "$(echo '{}' | DEVKIT_SKILL=task-start DEVKIT_STOP_ID=9302 DEVKIT_WS="$hs_dir/ws" DEVKIT_RUN_DIR="$hs_dir/run" bash "$HERE/hook-stop.sh" \
-       | jq -r '.decision == "block" and (.reason | contains("task-submit.sh"))')"
+       | jq -r '.decision == "block" and (.reason | contains("task-submit.sh")) and (.reason | contains("timeout: 2100000"))')"
   check "hook-stop: segundo bloqueo seguido, todavía bloquea" 'block' \
     "$(echo '{}' | DEVKIT_SKILL=task-start DEVKIT_STOP_ID=9302 DEVKIT_WS="$hs_dir/ws" DEVKIT_RUN_DIR="$hs_dir/run" bash "$HERE/hook-stop.sh" | jq -r .decision)"
   check "hook-stop: tercer intento, ya no bloquea (tope de dos por sesión)" "" \
