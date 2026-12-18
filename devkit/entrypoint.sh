@@ -229,6 +229,9 @@ fi
 # que no levanta deja al humano sin forma de arreglarlo. Sin el archivo,
 # `setup-run.sh` no imprime nada.
 if [ -f "$SCRIPTS_DIR/setup-run.sh" ]; then
+  # Una línea [devkit] para que `devkit shell` muestre en qué va mientras corre
+  # (H3, PR 167); solo si el proyecto tiene el archivo, sin ruido si no.
+  [ ! -f "$WS/.devkit/setup.sh" ] || log "corriendo .devkit/setup.sh del proyecto (límite ${DEVKIT_SETUP_TIMEOUT:-300} s)"
   DEVKIT_WS="$WS" bash "$SCRIPTS_DIR/setup-run.sh" \
     || warn "el arranque del proyecto (.devkit/setup.sh) no terminó bien; el contenedor sigue sin sus herramientas"
 fi
