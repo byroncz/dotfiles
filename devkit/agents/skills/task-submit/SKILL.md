@@ -53,8 +53,8 @@ que un script no puede: repasar los criterios y redactar el cuerpo del PR.
    ```
 
    El mensaje es el del commit de lo pendiente, en Conventional Commits con
-   la Clave como ámbito. El script verifica (`ruff`, `pytest`, `bash -n`
-   sobre los `.sh` tocados), comitea, sube la rama, crea o actualiza el PR,
+   la Clave como ámbito. El script verifica (corre `.devkit/verify.sh` si el
+   proyecto lo trae, DEVKIT-448; si no, lo dice y sigue), comitea, sube la rama, crea o actualiza el PR,
    activa auto-merge, deja `PR` y `Estado=Revisión automática` en la card,
    comenta y avisa a `watch.sh`. Si algo falla, se detiene con salida 1 y el
    error en stderr; corrígelo y vuelve a ejecutarlo.

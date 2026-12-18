@@ -23,10 +23,12 @@
 #      antes de escribir una línea, el humano la devolvió a `En progreso` y
 #      se lanzó `task-submit` igual; el fallo llegaba tarde y confuso, en
 #      "falta pr-body.md".
-#   3. Verificación local: `ruff check .` y `ruff format --check .` si hay
-#      Python (pyproject.toml en la raíz); `uv run pytest` si hay `tests/` o
-#      `pytest` mencionado en pyproject.toml; `bash -n` sobre cada `.sh`
-#      tocado en esta rama (diff contra `main` más los cambios sin commit).
+#   3. Verificación local (DEVKIT-448): la decide el proyecto, no el núcleo.
+#      Si existe `.devkit/verify.sh`, lo ejecuta con bash desde la raíz del
+#      workspace; una salida distinta de cero detiene la entrega antes de
+#      comitear. Si no existe, no verifica nada del proyecto y lo dice en su
+#      salida. El script es código del proyecto: se revisa en el diff del PR y
+#      `dk --declarar` no lo toca.
 #   4. Comitea lo pendiente con `--mensaje` y hace push.
 #   5. Lee `.devkit/pr-body.md` (las secciones `## Qué cambia`, `## Cómo
 #      probarlo` y `## Cambios requeridos`, que escribió la skill), le agrega
@@ -50,8 +52,7 @@ WS="${DEVKIT_WS:-/workspace}"
 RUN_DIR="${DEVKIT_RUN_DIR:-/run/devkit}"
 NOTION="${DEVKIT_NOTION_BIN:-$HERE/notion.sh}"
 GH="${DEVKIT_GH_BIN:-gh}"
-RUFF="${DEVKIT_RUFF_BIN:-ruff}"
-UV="${DEVKIT_UV_BIN:-uv}"
+VERIFY_SCRIPT=.devkit/verify.sh
 PR_BODY_FILE="$WS/.devkit/pr-body.md"
 
 err() { printf 'task-submit: %s\n' "$*" >&2; }
@@ -111,43 +112,20 @@ if [ "$(git -C "$WS" rev-list --count origin/main..HEAD 2>/dev/null)" = "0" ] \
   exit 1
 fi
 
-# --- 3. Verificación local ---------------------------------------------------
-if [ -f "$WS/pyproject.toml" ]; then
-  if ! salida=$(cd "$WS" && "$RUFF" check . 2>&1); then
-    err "ruff check . falló:"; printf '%s\n' "$salida" >&2
+# --- 3. Verificación local (DEVKIT-448) --------------------------------------
+# Qué se verifica dentro del contenedor, y qué se deja a GitHub Actions, lo
+# decide cada proyecto con un script en su repo. Una ruta fija, no una clave de
+# devkit.toml: se revisa en el diff del PR y no hay discusión sobre si se lee
+# del checkout vivo o de origin/<rama> (DEVKIT-270, DEVKIT-182).
+if [ -f "$WS/$VERIFY_SCRIPT" ]; then
+  if ! salida=$(cd "$WS" && bash "$VERIFY_SCRIPT" 2>&1); then
+    err "$VERIFY_SCRIPT falló:"; printf '%s\n' "$salida" >&2
     exit 1
   fi
-  if ! salida=$(cd "$WS" && "$RUFF" format --check . 2>&1); then
-    err "ruff format --check . falló:"; printf '%s\n' "$salida" >&2
-    exit 1
-  fi
+  echo "task-submit: $VERIFY_SCRIPT pasó"
+else
+  echo "task-submit: no hay $VERIFY_SCRIPT; no se verifica nada del proyecto antes de entregar"
 fi
-if [ -d "$WS/tests" ] || { [ -f "$WS/pyproject.toml" ] && grep -qi pytest "$WS/pyproject.toml"; }; then
-  if ! salida=$(cd "$WS" && "$UV" run pytest 2>&1); then
-    err "uv run pytest falló:"; printf '%s\n' "$salida" >&2
-    exit 1
-  fi
-fi
-# .sh tocados en esta rama: el diff contra main (lo ya comiteado) más lo que
-# el árbol de trabajo todavía no comiteó, unido y sin duplicados. Sin la
-# segunda mitad, un script recién editado y sin commitear todavía pasaría sin
-# revisar.
-sh_tocados() {
-  local base
-  base=$(git -C "$WS" merge-base main HEAD 2>/dev/null)
-  {
-    [ -z "$base" ] || git -C "$WS" diff --name-only --diff-filter=ACMR "$base"...HEAD -- '*.sh' 2>/dev/null
-    git -C "$WS" status --porcelain --untracked-files=all -- '*.sh' 2>/dev/null | sed -E 's/^...//'
-  } | sort -u
-}
-while IFS= read -r f; do
-  [ -n "$f" ] || continue
-  [ -f "$WS/$f" ] || continue
-  if ! salida=$(bash -n "$WS/$f" 2>&1); then
-    err "bash -n falló en $f:"; printf '%s\n' "$salida" >&2
-    exit 1
-  fi
-done < <(sh_tocados)
 
 # El cuerpo del PR, antes de comitear y subir nada: si falta o le faltan
 # secciones, mejor fallar aquí que dejar la rama subida sin PR (H7).

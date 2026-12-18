@@ -55,6 +55,33 @@ mergee, porque la lista blanca es lo que contiene al agente y no puede
 ampliarla él mismo. Si una card quedó bloqueada por ese dominio, `devkit proxy
 <proyecto> --ref <rama>` en el host lo aplica ya, sin esperar el merge.
 
+## Verificación local: `.devkit/verify.sh`
+
+Qué se verifica dentro del contenedor antes de abrir el PR, y qué se deja a
+GitHub Actions, lo decide cada proyecto, no el devkit. La decisión es un
+script en el repo del proyecto: `.devkit/verify.sh`.
+
+- `task-submit.sh` lo ejecuta con `bash`, desde la raíz de `/workspace`, antes
+  de comitear. Una salida distinta de cero detiene la entrega: no comitea, no
+  sube la rama ni abre el PR, y muestra la salida del script.
+- Si el archivo no existe, no se verifica nada del proyecto y `task-submit.sh`
+  lo dice en su salida.
+- Es código del proyecto: se revisa en el diff del PR como cualquier otro.
+  `dk --declarar` no lo acepta (solo suma a `extensions`, `domains` y `apt`),
+  así que no se puede colar por un PR `<CÓDIGO>-0` sin revisión.
+- Va en una ruta fija y no en una clave de `devkit.toml`, para no depender de
+  si ese archivo se lee del checkout vivo o de `origin/<rama>`.
+
+Ejemplo mínimo, para un proyecto Python con `ruff` y `pytest`:
+
+```sh
+#!/usr/bin/env bash
+set -e
+ruff check .
+ruff format --check .
+uv run pytest -q
+```
+
 ## Stack
 
 {{STACK}}
