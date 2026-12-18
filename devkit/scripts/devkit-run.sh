@@ -80,9 +80,10 @@
 #     origen o "(sin Épica)") y título, en el mismo orden que decide "la
 #     siguiente card" (`cola.sh`). No acepta `--foto` ni `--seguir`.
 #   devkit-run --declarar <extensions|domains|apt> <valor>...
-#     Abre el PR `<CÓDIGO>-0 declarar <clave>: <valores>` con auto-merge que
-#     suma esos valores a `.devkit/devkit.toml` (DEVKIT-268), sin card ni
-#     agentes, desde un worktree temporal: no toca /workspace ni el candado.
+#     Abre el PR `<CÓDIGO>-0 declarar <clave>: <valores>` que suma esos
+#     valores a `.devkit/devkit.toml` (DEVKIT-268), sin card ni agentes,
+#     desde un worktree temporal: no toca /workspace ni el candado. Con
+#     auto-merge, salvo `domains` (DEVKIT-450): ese espera aprobación humana.
 #     Delega en `declarar.sh`, que trae su propia autoprueba (`--test`, corrida
 #     también por la de este script).
 #   devkit-run --agentes-vivos

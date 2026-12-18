@@ -132,7 +132,7 @@
 <div class="tarjeta">
   <div class="comando">dk --declarar &lt;clave&gt; &lt;valor&gt;...</div>
   <div class="ejemplo">$ dk --declarar extensions ms-python.python charliermarsh.ruff</div>
-  <p class="descripcion">Formas: <code>dk --declarar extensions ms-python.python</code>, <code>dk --declarar domains pypi.org files.pythonhosted.org</code>, <code>dk --declarar apt jq</code>. Abre el PR <code>&lt;CÓDIGO&gt;-0</code> con auto-merge, sin card ni agentes, que suma el valor a <code>.devkit/devkit.toml</code>; tras el merge, <code>devkit recreate &lt;proyecto&gt;</code> en el host.</p>
+  <p class="descripcion">Formas: <code>dk --declarar extensions ms-python.python</code>, <code>dk --declarar domains pypi.org files.pythonhosted.org</code>, <code>dk --declarar apt jq</code>. Abre el PR <code>&lt;CÓDIGO&gt;-0</code>, sin card ni agentes, que suma el valor a <code>.devkit/devkit.toml</code>; <code>extensions</code> y <code>apt</code> llevan auto-merge, <code>domains</code> no: espera a que un humano lo apruebe y lo mergee. Tras el merge, <code>devkit recreate &lt;proyecto&gt;</code> en el host; si una card quedó bloqueada por el dominio, <code>devkit proxy &lt;proyecto&gt; --ref &lt;rama&gt;</code> lo aplica sin esperar.</p>
 </div>
 <div class="tarjeta">
   <div class="comando">devkit-net-denied</div>
