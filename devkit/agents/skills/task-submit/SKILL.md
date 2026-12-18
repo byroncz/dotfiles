@@ -61,7 +61,7 @@ que un script no puede: repasar los criterios y redactar el cuerpo del PR.
    comenta y avisa a `watch.sh`. Si algo falla, se detiene con salida 1 y el
    error en stderr; corrígelo y vuelve a ejecutarlo.
 
-   Si el error empieza por `TIMEOUT`, `.devkit/verify.sh` no falló: no terminó
+   Si el error trae una línea `verify-run: TIMEOUT:`, `.devkit/verify.sh` no falló: no terminó
    en el límite (se colgó o es más lento que `verify_timeout`). No reintentes
    a ciegas: lee el final de la salida que trae el mensaje para ver dónde se
    detuvo; si es una operación colgada (red, git), bloquea la card con

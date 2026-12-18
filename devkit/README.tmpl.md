@@ -91,7 +91,7 @@ sin límite, así que el timeout no es opcional (DEVKIT-449):
   grupo de procesos bajo el timeout: al vencer, `SIGTERM` y, 10 s después,
   `SIGKILL`. No quedan hijos huérfanos.
 - Al vencer, la entrega se detiene (salida 1, sin comitear ni subir nada) con
-  un mensaje que empieza por `TIMEOUT`, dice el límite, cuánto duró y muestra
+  una línea `verify-run: TIMEOUT:` que dice el límite, cuánto duró y muestra
   el final de la salida hasta el corte. Una verificación que falló de verdad
   dice `verify.sh falló (salida N tras X s)` y nunca menciona `TIMEOUT`: son
   problemas opuestos (un script que no terminó contra uno que terminó en rojo)
