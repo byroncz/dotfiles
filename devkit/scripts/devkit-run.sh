@@ -465,12 +465,8 @@ NOTION_CHECK="${DEVKIT_NOTION_CHECK:-1}"
 # internet desde `dev`) y `MCP_OAUTH_CALLBACK_PORT` (compose.yaml: vale
 # `DEVKIT_OAUTH_PORT`, por defecto 54545; el plugin de Notion vuelve a ese
 # puerto tras el OAuth, distinto por proyecto desde DEVKIT-155; sin la
-# variable usa uno al azar que el proxy no espera). `TERM` y
-# `UV_PYTHON_INSTALL_DIR`/`UV_TOOL_DIR`/`UV_TOOL_BIN_DIR` quedan fuera a
-# propósito: `claude -p` no
-# es interactivo y no consulta `TERM`, y los tres `UV_*` del Dockerfile ya
-# apuntan a rutas bajo `$HOME`, que sí viaja en la lista; sin la variable,
-# `uv` cae al mismo valor por defecto. `DEVKIT_PROJECT` y `DEVKIT_VERSION`
+# variable usa uno al azar que el proxy no espera). `TERM` queda fuera a propósito:
+# `claude -p` no es interactivo y no consulta `TERM`. `DEVKIT_PROJECT` y `DEVKIT_VERSION`
 # (compose.yaml) también quedan fuera: ninguna skill ni este script las lee.
 ENV_HEREDABLE="HOME PATH LANG LC_ALL TZ CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN GH_TOKEN HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy DISABLE_AUTOUPDATER MCP_OAUTH_CALLBACK_PORT"
 # En 0, `run_claude` vuelve al `claude -p` con el entorno completo heredado
@@ -5543,6 +5539,10 @@ if [ -n "$sigign" ] && [ $(( 0x$sigign & 2 )) -ne 0 ]; then
 fi
 exit 0
 FIN
+  # pyproject.toml sin ruff ni uv: review-prep.sh debe avisarlo (H2, DEVKIT-447).
+  printf '[project]\nname = "probe"\n' >"$rp_dir/ws/pyproject.toml"
+  mkdir -p "$rp_dir/ws/tests"
+  : >"$rp_dir/ws/tests/.keep"
   git -C "$rp_dir/ws" add -A
   git -C "$rp_dir/ws" commit -q -m 'feat(DEVKIT-9302): probar review-prep.sh' --no-gpg-sign
   git -C "$rp_dir/ws" push -q -u origin feat/DEVKIT-9302-probar-review-prep
@@ -5582,6 +5582,17 @@ FIN
     bash "$HERE/review-prep.sh" 9302 >"$rp_dir/salida-3.out" 2>"$rp_dir/salida-3.err"
   check "review-prep.sh de verdad: DEVKIT_RONDA=- no se filtra a devkit-run.sh --test (H2)" 1 \
     "$(grep -c '\*\*devkit-run.sh --test\*\*: Verificado' "$rp_dir/salida-3.out")"
+
+  # H2 (DEVKIT-447): con pyproject.toml y sin ruff ni uv, la fila no se omite
+  # en silencio: dice "No verificado" y no cuenta como Falla.
+  env "${rp_env[@]}" DEVKIT_RUFF_BIN="$rp_dir/no-existe-ruff" DEVKIT_UV_BIN="$rp_dir/no-existe-uv" \
+    bash "$HERE/review-prep.sh" 9302 >"$rp_dir/salida-5.out" 2>"$rp_dir/salida-5.err"
+  check "review-prep.sh de verdad: sin ruff avisa No verificado, no Falla (H2)" 1 \
+    "$(grep -c '\*\*ruff\*\*: No verificado' "$rp_dir/salida-5.out")"
+  check "review-prep.sh de verdad: sin uv avisa No verificado en pytest (H2)" 1 \
+    "$(grep -c '\*\*uv run pytest\*\*: No verificado' "$rp_dir/salida-5.out")"
+  check "review-prep.sh de verdad: las filas No verificado no suman Falla (H2)" 0 \
+    "$(grep -c '\*\*ruff\*\*: Falla\|\*\*uv run pytest\*\*: Falla' "$rp_dir/salida-5.out")"
 
   # `watch.sh:496` lanza su `--sync` con `&` desde un shell no interactivo:
   # SIGINT le llega ignorado a ese job y a todo lo que corre debajo. `trap ''
@@ -6963,6 +6974,12 @@ FIN
   printf '[devkit]\ntemplate = "dev"\nproject  = "DEVKIT"\n' >"$tb_dir/ws/.devkit/devkit.toml"
   printf 'AGENTS.md de prueba\n' >"$tb_dir/ws/AGENTS.md"
   printf '@AGENTS.md\n' >"$tb_dir/ws/CLAUDE.md"
+  # DEVKIT-447 (H1): el arranque también deja .devkit/verify.sh; si el registro
+  # no lo commitea, task-begin.sh rechaza la primera card.
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$tb_dir/ws/.devkit/verify.sh"
+  chmod +x "$tb_dir/ws/.devkit/verify.sh"
+  check "DEVKIT-447: project-init manda commitear .devkit/verify.sh en el registro (paso 4)" si \
+    "$(sed -n '/Commitea todo/,/Mensaje/p' "$HERE/../agents/skills/project-init/SKILL.md" | grep -q '\.devkit/verify\.sh' && echo si || echo no)"
   check "DEVKIT-160: workspace recién arrancado, sin el registro, está sucio" 1 \
     "$([ -n "$(git -C "$tb_dir/ws" status --porcelain --untracked-files=all)" ] && echo 1 || echo 0)"
   # H2 de pr-review (PR #123): antes solo se comprobaba `git status`, sin
@@ -6978,7 +6995,7 @@ FIN
     "$(git -C "$tb_dir/ws" ls-remote --heads origin 2>/dev/null | grep -c 'DEVKIT-9299')"
   printf '%s\n' '/.claude/' '*.local' '.devkit/costos.log' '.devkit/pr-body.md' '.devkit/review-*.md' \
     >"$tb_dir/ws/.gitignore"
-  git -C "$tb_dir/ws" add AGENTS.md CLAUDE.md .gitignore .devkit/devkit.toml
+  git -C "$tb_dir/ws" add AGENTS.md CLAUDE.md .gitignore .devkit/devkit.toml .devkit/verify.sh
   git -C "$tb_dir/ws" commit -q -m "chore(DEVKIT-0): registrar proyecto" --no-gpg-sign
   git -C "$tb_dir/ws" push -q origin main
   check "DEVKIT-160: tras el commit de registro, el workspace queda limpio" "" \
