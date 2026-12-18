@@ -7,6 +7,8 @@
 #    2. Identidad git  -> antes de clonar.
 #    3. Template       -> las skills y AGENTS.md salen de aquí.
 #    4. Workspace      -> clonar el proyecto si no existe.
+#       Arranque       -> `.devkit/setup.sh` del proyecto, si existe (DEVKIT-451).
+#                         Bajo timeout; un fallo avisa y el arranque sigue.
 #    5. Template       -> avisa si el repo pide otra versión que la de la imagen.
 #    6. Sandbox        -> restaurar desde Dropbox ANTES de sincronizar hacia
 #                         Dropbox. Un sync desde un directorio vacío borraría
@@ -206,6 +208,10 @@ if [ -d "$TEMPLATE_DIR/agents" ]; then
       # workspace sucio.
       bash "$SCRIPTS_DIR/verify-seed.sh" "$WS" "$TEMPLATE_DIR" \
         || warn "no se pudo dejar .devkit/verify.sh por defecto"
+      # Y su arranque comentado (DEVKIT-451), por el mismo camino y por la
+      # misma razón: solo en un proyecto nuevo.
+      bash "$SCRIPTS_DIR/setup-seed.sh" "$WS" "$TEMPLATE_DIR" \
+        || warn "no se pudo dejar .devkit/setup.sh comentado"
     fi
   fi
   [ -f "$WS/AGENTS.md" ] || sed "s/{{PROJECT}}/${DEVKIT_PROJECT:-proyecto}/g" "$TEMPLATE_DIR/agents/AGENTS.template.md" > "$WS/AGENTS.md"
@@ -214,6 +220,20 @@ if [ -d "$TEMPLATE_DIR/agents" ]; then
   else
     printf '@AGENTS.md\n' > "$WS/CLAUDE.md"
   fi
+fi
+
+# Arranque del proyecto (DEVKIT-451): `.devkit/setup.sh` instala su lenguaje y
+# herramientas. Corre aquí, con el workspace ya clonado y antes de los bucles
+# (que lanzan `claude -p` y necesitan las herramientas), como el usuario dev y
+# bajo timeout. Un fallo o un timeout avisa y el arranque sigue: un contenedor
+# que no levanta deja al humano sin forma de arreglarlo. Sin el archivo,
+# `setup-run.sh` no imprime nada.
+if [ -f "$SCRIPTS_DIR/setup-run.sh" ]; then
+  # Una línea [devkit] para que `devkit shell` muestre en qué va mientras corre
+  # (H3, PR 167); solo si el proyecto tiene el archivo, sin ruido si no.
+  [ ! -f "$WS/.devkit/setup.sh" ] || log "corriendo .devkit/setup.sh del proyecto"
+  DEVKIT_WS="$WS" bash "$SCRIPTS_DIR/setup-run.sh" \
+    || warn "el arranque del proyecto (.devkit/setup.sh) no terminó bien; el contenedor sigue sin sus herramientas"
 fi
 
 # --- 5. Versión del template -------------------------------------------------
