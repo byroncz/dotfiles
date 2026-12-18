@@ -48,8 +48,12 @@ sin botón "Instalar". Para sumar una, corre dentro del contenedor `dk
 suma a `extensions` de `.devkit/devkit.toml` (se suma a las del template),
 sin card ni revisión de agentes. Tras aprobarlo y mergearlo, corre `devkit
 recreate <proyecto>` en el host: reconstruye con caché solo la capa de
-extensiones, `rebuild` no hace falta. Es el mismo camino para `domains` y `apt`
-(`dk --declarar domains pypi.org`, `dk --declarar apt jq`).
+extensiones, `rebuild` no hace falta. `apt` sigue el mismo camino (`dk
+--declarar apt jq`). `domains` (`dk --declarar domains pypi.org`) es la
+excepción: el PR sale sin auto-merge y espera a que un humano lo apruebe y lo
+mergee, porque la lista blanca es lo que contiene al agente y no puede
+ampliarla él mismo. Si una card quedó bloqueada por ese dominio, `devkit proxy
+<proyecto> --ref <rama>` en el host lo aplica ya, sin esperar el merge.
 
 ## Stack
 

@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 # Suma valores a `extensions`, `domains` o `apt` de .devkit/devkit.toml sin
 # card, sin revisión de agentes y sin editar a mano (DEVKIT-268): abre el PR
-# `<CÓDIGO>-0 declarar <clave>: <valores>` con auto-merge y lo deja listo
-# para que el humano lo apruebe.
+# `<CÓDIGO>-0 declarar <clave>: <valores>` y lo deja listo para que el humano
+# lo apruebe.
+#
+# `extensions` y `apt` salen con auto-merge: son aditivos y de bajo riesgo.
+# `domains` sale SIN auto-merge (DEVKIT-450): la lista blanca del proxy es lo
+# que contiene al agente, y con auto-merge quien está contenido ampliaría su
+# propia salida de red sin que nadie lo revise. El PR espera a que un humano
+# lo apruebe y lo mergee.
 #
 # Uso:
 #   declarar.sh <extensions|domains|apt> <valor>...
@@ -109,7 +115,9 @@ agregar_valores() {
 paso_siguiente() {  # paso_siguiente <clave> <rama> <proyecto>
   case "$1" in
     domains)
-      echo "Paso siguiente, en el host: \`devkit proxy <proyecto> --ref $2\` aplica los dominios ya, sin esperar el merge; tras el merge, \`devkit recreate <proyecto>\`."
+      echo "Queda a la espera de aprobación humana: este PR no tiene auto-merge, porque un dominio amplía la salida de red del contenedor y solo un humano la autoriza."
+      echo "Qué hace el humano: revisa los dominios, aprueba y mergea el PR en GitHub; después, en el host, \`devkit recreate <proyecto>\`."
+      echo "Si una card está bloqueada por este dominio, en el host \`devkit proxy <proyecto> --ref $2\` lo aplica ya, sin esperar el merge."
       ;;
     *)
       echo "Paso siguiente, en el host y tras el merge: \`devkit recreate <proyecto>\` (basta recreate: reconstruye con caché la capa de $1)."
@@ -239,7 +247,8 @@ $(paso_siguiente "$clave" "$rama")"
     || { err "gh pr create falló; la rama $rama quedó en origin."; return 1; }
   url=$(printf '%s\n' "$url" | tail -1)
   [ -n "$url" ] || { err "gh pr create no devolvió la URL; la rama $rama quedó en origin."; return 1; }
-  if ! "$GH" pr merge "$url" --auto --squash >/dev/null 2>&1; then
+  # domains no lleva auto-merge (DEVKIT-450): lo aprueba un humano.
+  if [ "$clave" != domains ] && ! "$GH" pr merge "$url" --auto --squash >/dev/null 2>&1; then
     err "aviso: no pude activar el auto-merge de $url; actívalo a mano o aprueba y mergea."
   fi
 
@@ -317,7 +326,11 @@ FIN
     "$(git -C "$tmp/origin.git" log -1 --format=%s "$rama")"
   check "gh pr create: título con -0" 1 \
     "$(grep -c -F 'pr create --base main --head '"$rama"' --title DEVKIT-0 declarar domains: pypi.org files.pythonhosted.org --body' "$tmp/gh.log")"
-  check "gh pr merge: --auto --squash" 1 "$(grep -c 'pr merge https://github.com/o/r/pull/77 --auto --squash' "$tmp/gh.log")"
+  check "domains: gh pr create sí se llama" 1 "$(grep -c '^pr create' "$tmp/gh.log")"
+  check "domains: sin auto-merge (DEVKIT-450)" 0 "$(grep -c 'pr merge' "$tmp/gh.log")"
+  check "domains: dice que queda a la espera de aprobación humana" 1 "$(printf '%s' "$salida" | grep -c 'a la espera de aprobación humana')"
+  check "domains: dice qué hace el humano (aprobar y mergear)" 1 "$(printf '%s' "$salida" | grep -c 'Qué hace el humano: revisa los dominios, aprueba y mergea')"
+  check "domains: el PR también dice que espera aprobación" 1 "$(grep -c 'a la espera de aprobación humana' "$tmp/gh.log")"
   check "PR: cuerpo con Qué cambia y Cómo aplicarlo" 2 \
     "$(grep -oE 'Qué cambia|Cómo aplicarlo' "$tmp/gh.log" | wc -l | tr -d ' ')"
   check "domains: paso siguiente es devkit proxy --ref" 1 "$(printf '%s' "$salida" | grep -c "devkit proxy <proyecto> --ref $rama")"
@@ -338,6 +351,8 @@ FIN
   check "extensions: creada tras la última línea de [devkit]" 'extensions = ["ms-python.python"]' \
     "$(git -C "$tmp/origin.git" show chore/DEVKIT-0-extensions-ms-python-python:$TOML | tail -1)"
   check "extensions: paso siguiente es recreate" 1 "$(printf '%s' "$salida" | grep -c 'devkit recreate <proyecto>')"
+  check "extensions: conserva el auto-merge" 1 "$(grep -c 'pr merge https://github.com/o/r/pull/77 --auto --squash' "$tmp/gh.log")"
+  check "extensions: no habla de aprobación humana" 0 "$(printf '%s' "$salida" | grep -c 'aprobación humana')"
   check "extensions: ya no avisa de correr recreate dos veces (DEVKIT-270)" 0 \
     "$(printf '%s' "$salida" | grep -c "segunda vez")"
   check "extensions: título de la spec" 1 \
@@ -391,6 +406,13 @@ FIN
   check "otro directorio: abre el PR" 1 "$(printf '%s' "$salida" | grep -c 'pull/77')"
   check "otro directorio: gh se llamó 3 veces (list, create, merge)" 3 "$(wc -l <"$tmp/gh.pwd" | tr -d ' ')"
   check "otro directorio: todas las llamadas de gh desde el workspace" "$tmp/ws" "$(sort -u "$tmp/gh.pwd")"
+  check "apt: conserva el auto-merge" 1 "$(grep -c 'pr merge https://github.com/o/r/pull/77 --auto --squash' "$tmp/gh.log")"
+  # domains desde otro directorio: solo list y create, nunca merge.
+  : >"$tmp/gh.pwd"; : >"$tmp/gh.log"
+  salida=$(cd "$tmp/otro/repo-anidado" && env "${entorno[@]}" bash "$HERE/declarar.sh" domains cdn.example.org 2>&1); rc=$?
+  check "domains otro directorio: sale 0" 0 "$rc"
+  check "domains otro directorio: gh se llamó 2 veces (list, create)" 2 "$(wc -l <"$tmp/gh.pwd" | tr -d ' ')"
+  check "domains otro directorio: ni un pr merge" 0 "$(grep -c 'pr merge' "$tmp/gh.log")"
 
   # 9. Una extensión ya declarada se reconoce por su id, con o sin versión (H3).
   # Un clon aparte suma la extensión a main; $WS trae ese main con su fetch.
