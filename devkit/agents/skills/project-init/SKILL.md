@@ -45,13 +45,18 @@ repo en GitHub.
      mínimo: `/.claude/`, `*.local`, `.devkit/costos.log`,
      `.devkit/pr-body.md`, `.devkit/review-*.md`.
    - Commitea todo lo que generó el arranque y que aún no está en git:
-     `.devkit/devkit.toml`, `AGENTS.md`, `CLAUDE.md` y el `.gitignore` si lo
-     creaste. Mensaje `chore(<CÓDIGO>-0): registrar proyecto`; usa `-0`
+     `.devkit/devkit.toml`, `.devkit/verify.sh` (el script de verificación por
+     defecto que deja el arranque, DEVKIT-447), `AGENTS.md`, `CLAUDE.md` y el
+     `.gitignore` si lo creaste. Sin `.devkit/verify.sh` en git, `task-begin.sh`
+     rechaza la primera card por archivos sin seguimiento, y un recreate del
+     contenedor lo pierde: el arranque no lo regenera si `devkit.toml` ya
+     existe. Mensaje `chore(<CÓDIGO>-0): registrar proyecto`; usa `-0`
      porque todavía no hay card.
    - Sube la rama, `gh pr create` y `gh pr merge --auto --squash`. Dile al
      humano que apruebe ese PR. Hasta que se mergee, `.devkit/devkit.toml`,
-     `AGENTS.md`, `CLAUDE.md` y el `.gitignore` solo existen en la rama
-     `chore/<CÓDIGO>-0-registrar-proyecto`: `main` sigue sin ellos. Ninguna
+     `.devkit/verify.sh`, `AGENTS.md`, `CLAUDE.md` y el `.gitignore` solo
+     existen en la rama `chore/<CÓDIGO>-0-registrar-proyecto`: `main` sigue sin
+     ellos. Ninguna
      card debe pasar a Lista antes del merge: `task-begin.sh` solo revisa que
      el workspace esté limpio, no que `main` traiga estos archivos, así que
      arrancaría la card sobre una rama creada desde ese `main` incompleto.
