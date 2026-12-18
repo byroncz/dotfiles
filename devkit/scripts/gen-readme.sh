@@ -149,15 +149,15 @@ if [ "${1:-}" = "--test" ]; then
   check "skills desde SKILL.md" "$esperado" "$obtenido"
 
   printf '"Anthropic.claude-code" = "latest"\n' > "$tmp/extensions.toml"
-  printf 'ARG BASE_IMAGE=debian:trixie-slim\nARG UV_VERSION=1.0.0\nARG GH_VERSION=2.0.0\nARG RCLONE_VERSION=3.0.0\nARG BWS_VERSION=4.0.0\nARG STARSHIP_VERSION=5.0.0\nARG OPENVSCODE_VERSION=6.0.0\n' > "$tmp/Dockerfile"
+  printf 'ARG BASE_IMAGE=debian:trixie-slim\nARG GH_VERSION=2.0.0\nARG RCLONE_VERSION=3.0.0\nARG BWS_VERSION=4.0.0\nARG STARSHIP_VERSION=5.0.0\nARG OPENVSCODE_VERSION=6.0.0\n' > "$tmp/Dockerfile"
   printf 'FROM alpine:9.9\n' > "$tmp/proxy-Dockerfile"
-  printf 'uv | uv | Gestiona Python.\n' > "$tmp/stack.tsv"
+  printf 'bws | bws | Gestiona secretos.\n' > "$tmp/stack.tsv"
   printf '# t\n{{STACK}}\n' > "$tmp/tmpl-stack.md"
   obtenido="$(DEVKIT_GEN_README_TMPL="$tmp/tmpl-stack.md" DEVKIT_GEN_STACK_TOML="$tmp/extensions.toml" \
     DEVKIT_GEN_STACK_DOCKERFILE="$tmp/Dockerfile" DEVKIT_GEN_STACK_TSV="$tmp/stack.tsv" \
     DEVKIT_GEN_STACK_PROXY_DOCKERFILE="$tmp/proxy-Dockerfile" sh "$HERE/scripts/gen-readme.sh" --imprimir)"
   case "$obtenido" in
-    *"| uv | Gestiona Python. | 1.0.0 |"*"Anthropic.claude-code latest"*) check "stack trae tabla con versión y extensiones" si si ;;
+    *"| bws | Gestiona secretos. | bws 4.0.0 |"*"Anthropic.claude-code latest"*) check "stack trae tabla con versión y extensiones" si si ;;
     *) check "stack trae tabla con versión y extensiones" si no ;;
   esac
 

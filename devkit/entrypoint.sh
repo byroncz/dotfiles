@@ -7,7 +7,7 @@
 #    2. Identidad git  -> antes de clonar.
 #    3. Template       -> las skills y AGENTS.md salen de aquí.
 #    4. Workspace      -> clonar el proyecto si no existe.
-#    5. Python         -> lo que declare .devkit/devkit.toml (clave `python`).
+#    5. Template       -> avisa si el repo pide otra versión que la de la imagen.
 #    6. Sandbox        -> restaurar desde Dropbox ANTES de sincronizar hacia
 #                         Dropbox. Un sync desde un directorio vacío borraría
 #                         el respaldo. El marcador .restored lo impide.
@@ -27,7 +27,7 @@
 #    DEVKIT_SANDBOX_REMOTE ruta en Dropbox (ej. dropbox:devkit/sandbox.local)
 #
 #  .devkit/devkit.toml (en el repo del proyecto, no en devkit.env): declara
-#  `template`, `project` (código de Notion), y opcionalmente `python`, `apt`,
+#  `template`, `project` (código de Notion), y opcionalmente `apt`,
 #  `domains`, `extensions` (extensiones del editor, id de Open VSX con
 #  @versión opcional, ej. `extensions = ["GitHub.vscode-github-actions"]`; se
 #  suman a las del template) y `reviewer` (usuario de GitHub que aprueba los
@@ -199,6 +199,13 @@ if [ -d "$TEMPLATE_DIR/agents" ]; then
         printf 'template = "%s"\n' "${DEVKIT_VERSION:-dev}"
         echo 'project  = "PROJ"'
       } > "$WS/.devkit/devkit.toml"
+      # Y su verificación por defecto (DEVKIT-447): un proyecto nuevo nace con
+      # un piso (`bash -n`) que desde aquí es del proyecto. Solo en este
+      # camino, nunca en un repo que ya existía: ahí `.devkit/verify.sh` es
+      # decisión del proyecto, y crearlo sin que nadie lo pida dejaría el
+      # workspace sucio.
+      bash "$SCRIPTS_DIR/verify-seed.sh" "$WS" "$TEMPLATE_DIR" \
+        || warn "no se pudo dejar .devkit/verify.sh por defecto"
     fi
   fi
   [ -f "$WS/AGENTS.md" ] || sed "s/{{PROJECT}}/${DEVKIT_PROJECT:-proyecto}/g" "$TEMPLATE_DIR/agents/AGENTS.template.md" > "$WS/AGENTS.md"
@@ -209,23 +216,14 @@ if [ -d "$TEMPLATE_DIR/agents" ]; then
   fi
 fi
 
-# --- 5. Python -----------------------------------------------------------------
+# --- 5. Versión del template -------------------------------------------------
 # devkit.toml es plano (una tabla [devkit], valores de una línea): se lee con
 # expresiones regulares, no con un parser de TOML.
 TOML="$WS/.devkit/devkit.toml"
 if [ -f "$TOML" ]; then
-  toml_python="$(sed -n 's/^python[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$TOML" | head -1)"
   toml_template="$(sed -n 's/^template[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$TOML" | head -1)"
   if [ -n "$toml_template" ] && [ "$toml_template" != "${DEVKIT_VERSION:-dev}" ]; then
     warn "el repo pide template ${toml_template}; ejecuta \`devkit update ${DEVKIT_PROJECT:-<proyecto>}\`"
-  fi
-  if [ -n "$toml_python" ]; then
-    export UV_PYTHON="$toml_python"
-    log "python $toml_python vía uv"
-    uv python install --quiet || warn "uv python install falló (¿sin red?)"
-    [ -f "$WS/.python-version" ] && warn "sobra $WS/.python-version; manda 'python' de .devkit/devkit.toml, bórralo"
-  elif [ -f "$WS/.python-version" ]; then
-    warn "$WS/.python-version ya no se lee; declara 'python' en .devkit/devkit.toml y bórralo"
   fi
 fi
 

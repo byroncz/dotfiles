@@ -55,6 +55,86 @@ mergee, porque la lista blanca es lo que contiene al agente y no puede
 ampliarla él mismo. Si una card quedó bloqueada por ese dominio, `devkit proxy
 <proyecto> --ref <rama>` en el host lo aplica ya, sin esperar el merge.
 
+## Verificación local: `.devkit/verify.sh`
+
+Qué se verifica dentro del contenedor antes de abrir el PR, y qué se deja a
+GitHub Actions, lo decide cada proyecto, no el devkit. La decisión es un
+script en el repo del proyecto: `.devkit/verify.sh`.
+
+- `task-submit.sh` lo ejecuta con `bash`, desde la raíz de `/workspace`, antes
+  de comitear, a través de `verify-run.sh` y bajo un timeout (ver abajo). Una
+  salida distinta de cero detiene la entrega: no comitea, no sube la rama ni
+  abre el PR, y muestra la salida del script.
+- Si el archivo no existe, no se verifica nada del proyecto y `task-submit.sh`
+  lo dice en su salida.
+- Un proyecto nuevo no nace sin verificación (DEVKIT-447): al crear su
+  `.devkit/devkit.toml`, el arranque deja un `.devkit/verify.sh` por defecto,
+  ejecutable y comentado (plantilla `devkit/agents/verify.template.sh`), con
+  un `bash -n` sobre los `.sh` del repo y ejemplos comentados de linters y
+  pruebas. Desde ese momento es del proyecto: nunca se vuelve a pisar. Un
+  proyecto que ya existía no lo recibe solo; debe escribirlo antes de pasar a
+  2.0.0.
+- Es código del proyecto: se revisa en el diff del PR como cualquier otro.
+  `dk --declarar` no lo acepta (solo suma a `extensions`, `domains` y `apt`),
+  así que no se puede colar por un PR `<CÓDIGO>-0` sin revisión.
+- Va en una ruta fija y no en una clave de `devkit.toml`, para no depender de
+  si ese archivo se lee del checkout vivo o de `origin/<rama>`.
+
+### Timeout obligatorio
+
+Un `verify.sh` mal escrito o una red lenta no pueden dejar al agente esperando
+sin límite, así que el timeout no es opcional (DEVKIT-449):
+
+- El proyecto declara cuánto tarda su verificación con `verify_timeout =
+  <segundos>` en `.devkit/devkit.toml` (un entero positivo; un comentario `#`
+  al final de la línea se ignora). Ese número reemplaza el presupuesto de
+  tiempo que antes se escribía a mano en cada card.
+- Sin la clave rige el valor por defecto del template: 600 s. El template
+  también impone un tope, 1800 s, que el proyecto no puede superar: si declara
+  más, se usa el tope y la salida lo avisa. Un valor inválido (`0`, negativo,
+  decimal, texto) se ignora con aviso y rige el valor por defecto; nunca
+  equivale a "sin límite".
+- El script corre sin stdin (un prompt no puede quedarse esperando) y todo su
+  grupo de procesos bajo el timeout: al vencer, `SIGTERM` y, 10 s después,
+  `SIGKILL`. No quedan hijos huérfanos.
+- Al vencer, la entrega se detiene (salida 1, sin comitear ni subir nada) con
+  una línea `verify-run: TIMEOUT:` que dice el límite, cuánto duró y muestra
+  el final de la salida hasta el corte. Una verificación que falló de verdad
+  dice `verify.sh falló (salida N tras X s)` y nunca menciona `TIMEOUT`: son
+  problemas opuestos (un script que no terminó contra uno que terminó en rojo)
+  y se arreglan distinto.
+- La herramienta Bash de Claude Code tiene su propio corte (120 s por defecto)
+  y daría un error genérico antes que `verify_timeout`. Por eso
+  `devkit/agents/settings.json` fija `BASH_MAX_TIMEOUT_MS` en 2100000 ms
+  (35 min): el tope de 1800 s, la gracia de 10 s y margen para el `push` y el
+  PR. Es solo el techo de lo que el agente puede pedir; las skills
+  `task-submit` y `task-fix` piden `timeout: 2100000` únicamente en la llamada
+  que corre la verificación. `BASH_DEFAULT_TIMEOUT_MS` no se fija: el resto de
+  los comandos conserva el corte de 120 s, para que una operación colgada
+  (un `git push`, por ejemplo) muera pronto. `devkit-run.sh --test` comprueba
+  que el techo siga por encima del tope de `verify-run.sh` y que no se defina
+  un corte por defecto largo.
+
+```toml
+[devkit]
+verify_timeout = 900   # esta verificación tarda ~12 min; tope del template: 1800
+```
+
+`verify-run.sh` es también lo que corre la skill `task-fix`, para que el
+mismo límite aplique al corregir un PR.
+
+Ejemplo mínimo, para un proyecto Python con `ruff` y `pytest` (el devkit no
+trae Python ni `uv`: el proyecto los instala en su propio arranque o los
+declara en `apt`):
+
+```sh
+#!/usr/bin/env bash
+set -e
+ruff check .
+ruff format --check .
+pytest -q
+```
+
 ## Stack
 
 | Herramienta | Para qué se usa aquí | Versión |
@@ -62,8 +142,6 @@ ampliarla él mismo. Si una card quedó bloqueada por ese dominio, `devkit proxy
 | Docker + Compose | Única dependencia del host. Dos contenedores por proyecto: `dev` (trabajo, sin salida directa) y `proxy` (única salida, con lista blanca). | — |
 | Debian | Imagen base sin lenguaje. Usuario `dev` sin `sudo`. | debian:trixie-slim |
 | tinyproxy | Proxy de salida con lista blanca de dominios (`allowlist.base` más `domains` de `.devkit/devkit.toml`). | alpine 3.22 |
-| uv | Instala la versión de Python de `.devkit/devkit.toml` y gestiona dependencias y entornos. | 0.12.7 |
-| Python | Lenguaje de los proyectos de datos. No viene en la imagen: cada proyecto fija su versión. | — |
 | openvscode-server | Único editor del devkit: `devkit code <proyecto>` abre la URL con token. Extensiones del template más `extensions` de `.devkit/devkit.toml`; sin tienda en vivo, la vista de Extensiones solo lista lo instalado. | 1.109.5 |
 | devkit: enlaces del monitor | Extensión local del editor (sin Open VSX): un `TerminalLinkProvider` que abre el PR de la columna PR de `dk --estado`/`dk --tablero` en el webview de GitHub Pull Requests, sin pestaña nueva, en la terminal integrada. | 0.1.0 |
 | zsh + starship | Shell y prompt de una sola línea: proyecto, rama, cambios, agentes vivos y alarmas. | starship 1.24.2 |
@@ -125,14 +203,6 @@ Extensiones del editor, versionadas en `devkit/vscode/extensions.toml`: Anthropi
 | `dk --otros-agentes` | Dice si otro agente ya ocupa el workspace. |
 | `dk task-close <Clave> [PR]` | Cierra una card con el PR mergeado, en bash. |
 | `dk task-block <Clave> <motivo>` | Bloquea una card con un motivo, en bash. |
-
-### Python
-
-| Comando | Qué hace |
-|---|---|
-| `uv add <paquete>` | Agrega una dependencia al proyecto y la fija en `pyproject.toml`. Úsalo para instalar una librería nueva. |
-| `uv sync` | Instala en el entorno del proyecto exactamente las dependencias de `pyproject.toml`. Úsalo tras cambiar de rama o editar `pyproject.toml` a mano. |
-| `uv run <comando>` | Corre un comando dentro del entorno del proyecto, sin activarlo a mano. Úsalo para ejecutar un script o una prueba puntual. |
 
 ### Scripts de `devkit/scripts/`
 

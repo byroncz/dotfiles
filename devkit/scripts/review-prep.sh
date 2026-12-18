@@ -184,9 +184,15 @@ if [ "$clasificacion" = codigo ]; then
   check_ok=0
   check_fail=0
   filas=""
-  agregar_fila() {  # agregar_fila <comprobación> <Verificado|Falla> [salida]
+  agregar_fila() {  # agregar_fila <comprobación> <Verificado|Falla|No verificado> [salida]
     local nombre=$1 resultado=$2 salida=${3:-}
-    if [ "$resultado" = Verificado ]; then check_ok=$((check_ok + 1)); else check_fail=$((check_fail + 1)); fi
+    # "No verificado" no cuenta ni como Verificado ni como Falla: la
+    # comprobación no pudo correr, y el revisor debe saberlo (H2, DEVKIT-447).
+    case "$resultado" in
+      Verificado) check_ok=$((check_ok + 1)) ;;
+      "No verificado") ;;
+      *) check_fail=$((check_fail + 1)) ;;
+    esac
     filas="$filas
 - **$nombre**: $resultado${salida:+
 \`\`\`
@@ -216,24 +222,34 @@ $salida
     esac
   done <<<"$archivos"
 
-  # ruff y pytest, solo si el worktree trae Python.
+  # ruff y pytest, solo si el worktree trae Python Y la herramienta existe:
+  # ni ruff ni uv vienen ya en la imagen (DEVKIT-447), así que un proyecto sin
+  # ellos no recibe un "Falla" por una herramienta que no instaló.
   if [ -f "$worktree/pyproject.toml" ]; then
-    if salida=$(cd "$worktree" && "$RUFF" check . 2>&1); then
-      agregar_fila "ruff check ." Verificado
+    if command -v "$RUFF" >/dev/null 2>&1; then
+      if salida=$(cd "$worktree" && "$RUFF" check . 2>&1); then
+        agregar_fila "ruff check ." Verificado
+      else
+        agregar_fila "ruff check ." Falla "$salida"
+      fi
+      if salida=$(cd "$worktree" && "$RUFF" format --check . 2>&1); then
+        agregar_fila "ruff format --check ." Verificado
+      else
+        agregar_fila "ruff format --check ." Falla "$salida"
+      fi
     else
-      agregar_fila "ruff check ." Falla "$salida"
+      agregar_fila "ruff" "No verificado" "ruff no está instalado ($RUFF): el worktree trae pyproject.toml y no se pudo correr ruff check ni ruff format --check."
     fi
-    if salida=$(cd "$worktree" && "$RUFF" format --check . 2>&1); then
-      agregar_fila "ruff format --check ." Verificado
-    else
-      agregar_fila "ruff format --check ." Falla "$salida"
-    fi
-    if [ -d "$worktree/tests" ] || grep -qi pytest "$worktree/pyproject.toml" 2>/dev/null; then
+    if command -v "$UV" >/dev/null 2>&1 \
+       && { [ -d "$worktree/tests" ] || grep -qi pytest "$worktree/pyproject.toml" 2>/dev/null; }; then
       if salida=$(cd "$worktree" && "$UV" run pytest 2>&1); then
         agregar_fila "uv run pytest" Verificado
       else
         agregar_fila "uv run pytest" Falla "$salida"
       fi
+    elif ! command -v "$UV" >/dev/null 2>&1 \
+         && { [ -d "$worktree/tests" ] || grep -qi pytest "$worktree/pyproject.toml" 2>/dev/null; }; then
+      agregar_fila "uv run pytest" "No verificado" "uv no está instalado ($UV): el worktree trae pruebas de Python y no se pudo correr pytest."
     fi
   fi
 

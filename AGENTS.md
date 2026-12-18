@@ -29,8 +29,12 @@ Diseño y decisiones en la base Documentación de Notion (proyecto `DEVKIT`).
 - `sandbox.local/` es un espacio de pruebas respaldado en Dropbox y fuera de
   git. Cualquier otro directorio `*.local` no se respalda y muere en el
   rebuild: no guardes ahí nada que importe.
-- Python lo gestiona `uv`. Versión en `.devkit/devkit.toml` (clave `python`).
-  Dependencias con `uv add`, entorno con `uv sync`, ejecutar con `uv run`.
+- Lenguajes y sus herramientas (Python, `uv`, Node...) no vienen en la imagen
+  (devkit 2.0.0): el proyecto las declara en `apt` de `.devkit/devkit.toml` o
+  las instala en su propio arranque. La verificación local es
+  `.devkit/verify.sh`: `task-submit` lo corre antes de abrir el PR. Es código
+  del proyecto, con sus linters y pruebas; lo creó el devkit con un `bash -n`
+  de base.
 - Sin `sudo`. Si falta un paquete de sistema, se declara en
   `.devkit/devkit.toml` (`apt`) y se reconstruye la imagen con
   `devkit rebuild`.

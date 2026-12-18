@@ -9,7 +9,7 @@
 #  trae tres columnas por fila: `comando | ejemplo | descripción`.
 #
 #  La chuleta no muestra el manifiesto completo, solo los comandos que un
-#  ingeniero nuevo necesita el primer día, agrupados en cinco bloques fijos
+#  ingeniero nuevo necesita el primer día, agrupados en cuatro bloques fijos
 #  (BLOQUES, abajo). Un comando que no calce exacto con la primera columna de
 #  comandos.txt corta la generación (mismo criterio que SKILLS_ORDEN en
 #  gen-readme.sh): un typo no debe desaparecer la tarjeta en silencio.
@@ -26,7 +26,7 @@ SALIDA="${DEVKIT_GEN_CHEATSHEET_SALIDA:-$HERE/vscode/cheatsheet/cheatsheet.html}
 SALIDA_SVG_CLARO="${DEVKIT_GEN_CHEATSHEET_SALIDA_SVG_CLARO:-$HERE/vscode/cheatsheet/cheatsheet-light.svg}"
 SALIDA_SVG_OSCURO="${DEVKIT_GEN_CHEATSHEET_SALIDA_SVG_OSCURO:-$HERE/vscode/cheatsheet/cheatsheet-dark.svg}"
 
-BLOQUES_ORDEN="contenedor agentes cards Python Proyecto"
+BLOQUES_ORDEN="contenedor agentes cards Proyecto"
 # BLOQUES_ORDEN son claves de una sola palabra (se recorren con `for bloque in
 # $BLOQUES_ORDEN`, que separa por espacio); el rótulo visible de cada bloque
 # vive en BLOQUES_TITULO y sí puede llevar espacios. Un bloque sin entrada
@@ -49,9 +49,6 @@ dk pr-review <N>
 dk task-fix <N>"
 BLOQUES[cards]="task-close.sh <Clave> [PR]
 task-block.sh <Clave> <motivo>"
-BLOQUES[Python]="uv add <paquete>
-uv sync
-uv run <comando>"
 BLOQUES[Proyecto]="dk --declarar <clave> <valor>...
 devkit-net-denied"
 
@@ -519,7 +516,7 @@ bar" )
   check "SVG oscuro real: título de bloque Agentes" 1 "$(grep -c 'class="g">Agentes<' "$tmp/cheatsheet-dark.svg")"
   check "SVG oscuro real: título de bloque Cards" 1 "$(grep -c 'class="g">Cards<' "$tmp/cheatsheet-dark.svg")"
 
-  # Los cinco títulos de bloque (contenedor, agentes, cards, Python, Proyecto)
+  # Los cuatro títulos de bloque (contenedor, agentes, cards, Proyecto)
   # van con mayúscula inicial en el HTML y en los dos SVG (DEVKIT-157).
   check "HTML real: título de bloque Proyecto" 1 "$(grep -c '<h2>Proyecto</h2>' "$tmp/cheatsheet.html")"
   check "SVG claro real: título de bloque Proyecto" 1 "$(grep -c 'class="g">Proyecto<' "$tmp/cheatsheet-light.svg")"
@@ -531,7 +528,7 @@ bar" )
   check "HTML real: dk --declarar dentro de Proyecto" 1 "$(printf '%s' "$proyecto_html" | grep -c 'dk --declarar &lt;clave&gt; &lt;valor&gt;...')"
   check "HTML real: devkit-net-denied dentro de Proyecto" 1 "$(printf '%s' "$proyecto_html" | grep -c '<div class="comando">devkit-net-denied</div>')"
   cards_html="${html_real#*<h2>Cards</h2>}"
-  cards_html="${cards_html%%<h2>Python</h2>*}"
+  cards_html="${cards_html%%<h2>Proyecto</h2>*}"
   check "HTML real: devkit-net-denied ya no está en Cards" 0 "$(printf '%s' "$cards_html" | grep -c 'devkit-net-denied')"
 
   for tema in light dark; do
