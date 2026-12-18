@@ -14,8 +14,11 @@
 #      `.devkit/devkit.toml` (`dk --declarar apt <paquete>`) y entran en el
 #      build de la imagen.
 #    - Sin stdin: no pidas nada por teclado.
-#    - Entorno mínimo: HOME, PATH, LANG, TZ y el proxy. No ve los tokens del
-#      contenedor (BWS_ACCESS_TOKEN, GH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN).
+#    - Entorno mínimo: HOME, PATH, LANG, TZ y el proxy. No hereda los tokens
+#      del contenedor (BWS_ACCESS_TOKEN, GH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN),
+#      pero NO está aislado: corre con el mismo usuario que el arranque y
+#      puede leer /run/devkit, /run/secrets y el entorno de sus procesos
+#      padre. Instala solo dependencias fijadas en un lockfile con hash.
 #    - Corre bajo un tiempo máximo (300 s). Si vence, el contenedor arranca
 #      igual y el aviso queda en la salida del arranque.
 #    - Si falla, el contenedor también arranca: un contenedor que no levanta

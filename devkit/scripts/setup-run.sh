@@ -45,6 +45,13 @@
 # queda fuera a propósito: que un setup.sh baje algo privado de GitHub es una
 # decisión del proyecto que hoy nadie ha pedido.
 #
+# Alcance real (H5 de la revisión del PR 167): esto es higiene, NO aislamiento.
+# `setup.sh` corre con el mismo uid que el entrypoint, así que puede leer
+# /run/devkit (tokens y rclone.conf), /run/secrets/bws_token y el
+# /proc/<pid>/environ de sus procesos padre, que sí heredaron los tokens. Lo
+# que lo mitiga hoy es la revisión del PR y usar solo dependencias fijadas en
+# un lockfile con hash; el aislamiento real (otro uid) queda en una card aparte.
+#
 # Variables, pensadas para las pruebas (no las usa el flujo normal):
 #   DEVKIT_WS                    raíz del workspace (por defecto /workspace)
 #   DEVKIT_SETUP_TIMEOUT         límite en segundos (300)

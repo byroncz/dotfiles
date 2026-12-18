@@ -157,9 +157,13 @@ declara sus paquetes de sistema en `apt`, instala sus herramientas en
   después, `SIGKILL`). Un `setup.sh` colgado no puede dejar el contenedor
   sin arrancar. El límite queda por debajo de los 600 s que `devkit shell`
   espera al arranque, para que el humano pueda entrar a arreglarlo.
-- Corre con un entorno mínimo (`HOME`, `PATH`, `LANG`, `TZ` y el proxy): no ve
-  `BWS_ACCESS_TOKEN`, `GH_TOKEN` ni `CLAUDE_CODE_OAUTH_TOKEN`, porque ejecuta
-  instaladores de terceros (`uv sync`, `npm ci`).
+- Corre con un entorno mínimo (`HOME`, `PATH`, `LANG`, `TZ` y el proxy): no
+  hereda `BWS_ACCESS_TOKEN`, `GH_TOKEN` ni `CLAUDE_CODE_OAUTH_TOKEN` en su
+  entorno. **Esto es higiene, no aislamiento**: corre con el mismo usuario que
+  el arranque, así que puede leer `/run/devkit`, `/run/secrets` y el entorno de
+  sus procesos padre (`/proc/<pid>/environ`). Instala solo dependencias fijadas
+  en un lockfile con hash: un `postinstall` de `npm ci` o un build de `uv sync`
+  de un paquete comprometido vería esos secretos.
 - **Un fallo o un timeout no cortan el arranque**: avisa y sigue, al revés que
   `verify.sh`. Un contenedor que no levanta deja al humano sin forma de entrar
   a arreglarlo; un `verify.sh` en rojo solo detiene una entrega, que es
