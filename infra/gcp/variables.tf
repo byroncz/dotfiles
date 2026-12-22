@@ -75,3 +75,24 @@ variable "boot_disk_type" {
   type        = string
   default     = "hyperdisk-balanced"
 }
+
+variable "devkit_user" {
+  description = "Usuario de la VM dueño de ~/.devkit (`id -un` dentro de la VM). Sin valor por defecto: depende de la cuenta que instaló devkit."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[a-z_][a-z0-9_.-]*$", var.devkit_user))
+    error_message = "devkit_user debe ser un nombre de usuario de Linux."
+  }
+}
+
+variable "devkit_project" {
+  description = "Proyecto devkit que el arranque de la VM levanta (ver `devkit ls`)."
+  type        = string
+  default     = "devkit"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_-]+$", var.devkit_project))
+    error_message = "devkit_project solo admite letras, números, guion y guion bajo."
+  }
+}

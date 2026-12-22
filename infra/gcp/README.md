@@ -6,7 +6,15 @@ regla de firewall para IAP y una VM ARM64 (`c4a-standard-2`, Debian 13, disco
 `variables.tf`; por defecto describen el proyecto `devkit-dcz`.
 
 Los comandos se corren en Cloud Shell (trae `terraform` y `gcloud`), desde
-`infra/gcp/`.
+`infra/gcp/`. Antes de cualquier `plan`, `apply` o `destroy`, define el usuario
+de la VM dueño de `~/.devkit` (lo dice `id -un` dentro de la VM):
+
+```sh
+export TF_VAR_devkit_user=<usuario>
+```
+
+El proyecto devkit que se levanta al arrancar es `devkit`; otro se indica con
+`TF_VAR_devkit_project`.
 
 Fuera de este Terraform, porque deben sobrevivir a `terraform destroy`: el
 proyecto, su vínculo de facturación y la alerta de presupuesto (vive en la
@@ -66,6 +74,39 @@ gcloud compute ssh devkit --project=devkit-dcz \
   --zone=northamerica-south1-a --tunnel-through-iap
 ```
 
+## Ciclo de ahorro: apagar y encender
+
+Apagada, la VM no cobra cómputo; el disco sigue cobrando y conserva todo.
+
+```sh
+# Apagar
+gcloud compute instances stop devkit --project=devkit-dcz \
+  --zone=northamerica-south1-a
+
+# Encender
+gcloud compute instances start devkit --project=devkit-dcz \
+  --zone=northamerica-south1-a
+```
+
+No hace falta nada más: el script de arranque (`startup.sh`) espera a Docker y
+corre `devkit up` como el dueño de `~/.devkit`. Si los contenedores ya están
+arriba, no los toca.
+
+**Guarda tu trabajo antes de apagar** (commit y push). `devkit up` reconstruye
+la imagen si algo cambió, por ejemplo una versión nueva de una extensión
+declarada `latest`; en ese caso recrea el contenedor `dev` y se pierde lo no
+commiteado fuera de `sandbox.local/`.
+
+Si tras unos minutos los contenedores no aparecen, mira el log desde la VM:
+
+```sh
+sudo journalctl -u google-startup-scripts.service
+```
+
+Para repetir el arranque sin reiniciar: `sudo google_metadata_script_runner startup`.
+En una VM recién creada el script falla con un aviso en ese log hasta que
+existan Docker y el proyecto devkit.
+
 ## Desmontar
 
 El orden importa. Antes, copia fuera de la VM lo que quieras conservar: el
@@ -122,13 +163,17 @@ cp ~/devkit-infra/terraform.tfstate .
 # Reemplaza el backend "gcs" por uno local, solo en este clon.
 printf 'terraform {\n  backend "local" {}\n}\n' > backend_override.tf
 terraform init
-terraform plan   # debe decir: No changes
+terraform plan   # ver abajo qué debe decir
 cd ~ && rm -rf "$tmp"
 ```
 
+`plan` debe decir `No changes` o, si la VM aún no tiene el script de arranque,
+`0 to add, 1 to change, 0 to destroy` con `metadata.startup-script` como único
+cambio.
+
 Si `plan` propone crear y destruir los mismos recursos, sus direcciones no
 coinciden: compara `terraform state list` con los `resource` de `main.tf`. Con
-cualquier cambio en el plan, no sigas.
+cualquier otro cambio en el plan, no sigas.
 
 La restricción del proveedor (`~> 8.0`) no se copió del despliegue original:
 este paso es el que confirma que sirve para ese estado.
@@ -146,7 +191,7 @@ gcloud storage buckets update "gs://$PROJECT-tfstate" --versioning
 
 cp ~/devkit-infra/terraform.tfstate .
 terraform init -migrate-state -backend-config="bucket=$PROJECT-tfstate"
-terraform plan   # debe decir: No changes
+terraform plan   # lo mismo que en el paso 1
 ```
 
 Responde `yes` a la pregunta de copiar el estado. Después borra la copia local

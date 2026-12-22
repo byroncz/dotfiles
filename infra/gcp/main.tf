@@ -61,6 +61,18 @@ resource "google_compute_instance" "devkit" {
   zone         = var.zone
   tags         = [var.network_tag]
 
+  # Levanta devkit en cada arranque (startup.sh). Se usa la clave de metadatos
+  # y no `metadata_startup_script`: con ese atributo, el proveedor recrea la VM
+  # (y borra su disco) al agregarlo o cambiarlo.
+  metadata = {
+    startup-script = join("\n", [
+      "#!/bin/bash",
+      "DEVKIT_USER='${var.devkit_user}'",
+      "DEVKIT_PROJECT='${var.devkit_project}'",
+      file("${path.module}/startup.sh"),
+    ])
+  }
+
   boot_disk {
     initialize_params {
       image = var.boot_image
