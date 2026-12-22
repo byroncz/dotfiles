@@ -39,12 +39,13 @@
 # toca la card. Al dejar de ser draft (`gh pr ready`), la siguiente pasada lo
 # toma como un head cualquiera sin informe. Ver `atender_draft`, más abajo.
 #
-# cola.sh arranca la siguiente card de la cola del proyecto en cuanto una
-# card entra en `Lista para merge`, sin esperar el approve humano ni el
-# merge (DEVKIT-56). Desde DEVKIT-120 también se llama en cada pasada del
-# sondeo sin nada en curso, así que cualquier card libre en Lista arranca
-# sola, no solo las hijas de una Épica en curso: `lanzar_cola`, más abajo, es
-# el único punto que lo hace. Es idempotente (la guarda de "algo en curso"
+# cola.sh no entrega ninguna card mientras otra esté en `Lista para merge`
+# (DEVKIT-469): la siguiente arranca cuando esa queda `Hecha`, para que su
+# rama nazca de un `main` que ya la contiene. Se llama al merge
+# (`task-close.sh`), tras el OK del revisor y, desde DEVKIT-120, en cada
+# pasada del sondeo sin nada en curso, así que cualquier card libre en Lista
+# arranca sola, no solo las hijas de una Épica en curso: `lanzar_cola`, más
+# abajo, es el punto del bucle que lo hace. Es idempotente (la guarda de "algo en curso"
 # vive dentro de cola.sh), así que repetirlo tras un rebuild, o dos pasadas
 # seguidas, no lanza nada dos veces.
 #
@@ -1400,9 +1401,9 @@ arrastrar_hijas() {  # arrastrar_hijas <n>
 # medio.
 #
 # Idempotente: `cola.sh` (sin argumento) no devuelve nada si ya hay una card
-# `En progreso` o `Revisión automática` en el proyecto, o un `task-start`
-# vivo para una card en `Lista` -la guarda vive en cola.sh, no aquí-, así
-# que dos llamadas seguidas no lanzan dos veces.
+# `En progreso`, `Revisión automática` o `Lista para merge` en el proyecto, o
+# un `task-start` vivo para una card en `Lista` -la guarda vive en cola.sh, no
+# aquí-, así que dos llamadas seguidas no lanzan dos veces.
 #
 # Persiste entre pasadas del bucle principal, que vive en este mismo proceso
 # (DEVKIT-120, H1): guarda el último motivo por el que no se lanzó, para
