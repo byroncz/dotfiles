@@ -134,6 +134,15 @@
 # (origen=bucle): ..." que `devkit-run --estado` usa para mostrarlo en curso
 # aunque su `claude -p` todavía no exista.
 #
+# Sexta alarma y aviso al humano (DEVKIT-470): con una card en `Lista para
+# merge` la cola no entrega ninguna otra (DEVKIT-469), así que sin una persona
+# no avanza. En cada pasada en modo trabajo, `avisar_espera_aprobacion` comenta
+# en el PR mencionando al revisor -GitHub lo notifica fuera de la VM- una sola
+# vez por episodio, y pasados `DEVKIT_WATCH_APPROVAL_AGE` segundos (1800 por
+# defecto) deja "ALARMA: cola detenida N min esperando aprobación de <Clave>".
+# Un episodio es un informe `devkit-review` sin aprobar: el marcador
+# `devkit-espera` posterior a él dice que ya se avisó.
+#
 # Tope duro de tiempo (DEVKIT-185): a diferencia de SKILL_TIMEOUT, que solo
 # avisa, `DEVKIT_WATCH_SKILL_KILL` (3600s por defecto, 3x SKILL_TIMEOUT) sí
 # corta -matar tarde es mejor que no matar-. `watch_long_running` mata el
@@ -221,6 +230,8 @@ SKILL_POLL="${DEVKIT_WATCH_SKILL_POLL:-5}"
 # patrón que SKILL_TIMEOUT/SKILL_POLL: los dos scripts no se importan entre sí.
 SKILL_KILL="${DEVKIT_WATCH_SKILL_KILL:-$((SKILL_TIMEOUT * 3))}"
 ORPHAN_MAX_AGE="${DEVKIT_WATCH_ORPHAN_AGE:-1800}"
+# Espera continua de una aprobación antes de la sexta alarma (DEVKIT-470).
+APPROVAL_MAX_AGE="${DEVKIT_WATCH_APPROVAL_AGE:-1800}"
 # Cierre y bloqueo en bash (DEVKIT-55). MERGED_INTERVAL es el tick del bucle de
 # PRs mergeados: una consulta liviana a GitHub (una lista de PRs) cada 30 s
 # cabe de sobra en el límite de 5000 peticiones por hora del token.
@@ -1105,6 +1116,95 @@ check_orphan_branch() {
   fi
 }
 
+# --- Aviso de cola detenida esperando aprobación (DEVKIT-470) ----------------
+
+# A quién mencionar: `reviewer` de .devkit/devkit.toml o el dueño del repo si
+# es una persona, la misma regla con la que review-publish.sh pide el review.
+# Vacío si no hay ninguno o si es la propia cuenta máquina.
+revisor_humano() {
+  local revisor
+  revisor=$(sed -n 's/^reviewer[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$WS/.devkit/devkit.toml" 2>/dev/null | head -1)
+  if [ -z "$revisor" ] && [ "$(gh api "repos/{owner}/{repo}" --jq .owner.type 2>/dev/null)" = User ]; then
+    revisor=$(gh api "repos/{owner}/{repo}" --jq .owner.login 2>/dev/null)
+  fi
+  [ "$revisor" = "$BOT" ] || printf '%s' "$revisor"
+}
+
+# Entrada: `gh pr view` del PR de una card en Lista para merge. Salida: si
+# todavía espera al humano (si|no), la fecha del último informe devkit-review
+# -identifica el episodio- y la del aviso ya publicado para él, o "-". No
+# espera nada quien ya está aprobado o mergeado, ni un draft o un PR en
+# conflicto: aprobarlos no destrabaría la cola.
+ESPERA_APROBACION='
+([ .reviews[]? | select((.body // "") | test("<!-- devkit-review sha=")) | .submittedAt ] | max // "") as $informe
+| (.state != "OPEN" or .isDraft == true or .mergeable == "CONFLICTING"
+   or .reviewDecision == "APPROVED"
+   or ((.reviewDecision // "") == ""
+       and any(.reviews[]?; .state == "APPROVED" and .author.login != $bot))) as $resuelto
+| ([ .comments[]? | select(((.body // "") | contains("<!-- devkit-espera -->")) and .createdAt >= $informe)
+     | .createdAt ] | first // "-") as $aviso
+| [ (if $resuelto then "no" else "si" end), (if $informe == "" then "-" else $informe end), $aviso ]
+| @tsv
+'
+
+# Una card en Lista para merge con PR sin aprobar: comenta una vez por
+# episodio y, pasado APPROVAL_MAX_AGE, deja la alarma. El aviso vive en el PR,
+# así sobrevive a un `devkit recreate`; la espera se mide desde el informe, o
+# desde el aviso si la card llegó sin informe.
+atender_espera() {  # atender_espera <Clave> <url del PR>
+  local clave=$1 url=$2 espera informe aviso revisor cuerpo desde edad lkey
+  IFS=$'\t' read -r espera informe aviso < <(
+    gh pr view "$url" --json state,isDraft,mergeable,reviewDecision,reviews,comments 2>/dev/null \
+      | jq -r --arg bot "$BOT" "$ESPERA_APROBACION" 2>/dev/null
+  )
+  # Sin respuesta de gh no se sabe nada: se reintenta en la pasada siguiente.
+  [ "${espera:-}" = si ] || return 0
+
+  if [ "$aviso" = - ]; then
+    revisor=$(revisor_humano)
+    cuerpo="${revisor:+@$revisor }La cola del devkit está detenida: **$clave** espera tu aprobación.
+
+Aprueba el PR: $url
+Ninguna otra card arranca hasta que se mergee.
+
+<!-- devkit-espera -->"
+    if gh pr comment "$url" --body "$cuerpo" >/dev/null 2>&1; then
+      log "espera: $clave espera aprobación, avisado en $url${revisor:+ a $revisor}"
+      [ -n "$revisor" ] || log "ALARMA: aviso de $clave sin revisor a quién mencionar; declara reviewer en .devkit/devkit.toml"
+    else
+      lkey="espera-fallo:$url:$informe"
+      launched "$lkey" || { mark "$lkey"; log "ALARMA: no pude comentar en $url que $clave espera aprobación; reintento en cada pasada"; }
+    fi
+  fi
+
+  desde=$informe
+  [ "$desde" != - ] || desde=$aviso
+  [ "$desde" != - ] || return 0
+  desde=$(date -d "$desde" +%s 2>/dev/null) || return 0
+  edad=$(( $(date +%s) - desde ))
+  [ "$edad" -ge "$APPROVAL_MAX_AGE" ] || return 0
+  lkey="espera-alarma:$url:$informe"
+  launched "$lkey" && return 0
+  mark "$lkey"
+  log "ALARMA: cola detenida $((edad / 60)) min esperando aprobación de $clave"
+}
+
+# Cada card en Lista para merge del proyecto, el mismo corte que aplica
+# cola.sh (DEVKIT-469). Solo en modo trabajo: en pausa o en alto la cola está
+# detenida por decisión del humano. Sin Notion no avisa; cola.sh ya deja su
+# alarma por lo mismo en esta pasada.
+avisar_espera_aprobacion() {
+  local codigo activas clave url
+  [ "$(modo_actual)" = trabajo ] && [ -n "$BOT" ] || return 0
+  codigo=$(project_code)
+  [ -n "$codigo" ] || return 0
+  activas=$("$NOTION_BIN" activas "$codigo" 2>/dev/null) || return 0
+  while IFS=$'\t' read -r -u 3 clave url; do
+    atender_espera "$clave" "$url"
+  done 3< <(jq -r '.[] | select(.nivel == "Tarea" and .estado == "Lista para merge" and (.pr // "") != "")
+                   | [.clave, .pr] | @tsv' <<<"$activas" 2>/dev/null)
+}
+
 # Comando que lista los agentes vivos con su Clave y su paso (DEVKIT-46,
 # contenido de DEVKIT-19). Un agente vivo es un `devkit-run.sh --worker` o
 # `--sync` en curso: su línea de proceso trae "--worker /<skill> <Clave> ..."
@@ -1749,6 +1849,10 @@ pasada() {
         procesar_pr "$num" "$url" "$title" "$draft"
     done 3< <(gh pr list --state open --limit 30 --json number,title,url,isDraft \
       --jq '.[] | "\(.number)\t\(.url)\t\(.title)\t\(.isDraft)"' 2>/dev/null)
+
+    # Al final (DEVKIT-470): una card que quedó en Lista para merge en esta
+    # misma pasada se avisa sin esperar el intervalo siguiente.
+    avisar_espera_aprobacion
   fi
 }
 
@@ -1809,6 +1913,8 @@ pasada() {
 #   --pasada-n <n>          <n> pasadas seguidas en el mismo proceso, para
 #                           probar que el aviso de modo pausa sale una sola
 #                           vez y no en cada una (DEVKIT-137)
+#   --espera-aprobacion     el aviso y la alarma de cola detenida esperando una
+#                           aprobación (DEVKIT-470), sin el resto de la pasada
 # Los tres primeros se apoyan en DEVKIT_CLAUDE_BIN y DEVKIT_RUN_DIR; los
 # siguientes, en un `gh` de mentira en PATH y DEVKIT_TASK_CLOSE_BIN,
 # DEVKIT_TASK_BLOCK_BIN o dobles de notion.sh y devkit-run.sh; `--fix`, en
@@ -1897,6 +2003,11 @@ case "${1:-}" in
     # el bucle real, un solo proceso- y prueba que el aviso de modo pausa
     # sale una sola vez, no en cada una.
     for ((_pasada_n_i = 0; _pasada_n_i < ${2:-1}; _pasada_n_i++)); do pasada; done
+    exit 0
+    ;;
+  --espera-aprobacion)
+    BOT="${DEVKIT_WATCH_BOT:-$(gh api user --jq .login 2>/dev/null)}"
+    avisar_espera_aprobacion
     exit 0
     ;;
   --arrastrar-hijas)
