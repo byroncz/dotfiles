@@ -28,9 +28,16 @@ lenguaje natural de una o varias tareas, o una Épica.
    día. Una Tarea suelta sin Épica es válida.
 3. Crea la página con estas propiedades: Título, Estado `Por refinar`,
    Nivel, Proyecto, Tipo (`feature`, `bug` o `chore`), Prioridad (`alta`,
-   `media` o `baja`), Agente `humano` si la creó un humano o el agente
-   actual (`claude` o `codex`) si nace de tu trabajo. Si es hija de una
-   Épica, relaciona `Padre` y asigna `Orden`.
+   `media` o `baja`) y Agente. Si es hija de una Épica, relaciona `Padre` y
+   asigna `Orden`.
+   **`Agente` dice quién ejecuta la card, no quién la creó ni la pidió.**
+   - `claude` o `codex` (el agente en curso): toda card que vaya a ejecutar
+     un agente, aunque la haya pedido un humano. Es el caso normal.
+   - `humano`: solo lo que únicamente una persona puede hacer, por ejemplo
+     correr un comando en el host o activar una cuenta.
+   - Si te equivocas y pones `humano`, `cola.sh` excluye la card y el bucle
+     nunca la toma, sin ningún error.
+
    Excepción a `Por refinar`: si te invoca `epic-plan` (hijas de una Épica
    ya aprobada) o `template-update` (a petición del humano), la card nace en
    `Lista`; la aprobación ya la dio el humano.
