@@ -50,6 +50,18 @@
 # `--lista` sigue siendo una foto pura: muestra los cuatro grupos pero nunca
 # muta nada, la mutación solo ocurre al elegir "la" siguiente card.
 #
+# Dependencias (DEVKIT-468). Cada página se lee una sola vez por pasada: la
+# caché es un directorio temporal que nace y muere con la invocación, porque un
+# Estado viejo haría tomar una card cuya dependencia aún no cerró. Si una
+# dependencia no se puede leer pero Notion responde, se retiene solo esa card
+# ("no pude verificar la dependencia") y la cola sigue; si Notion no responde,
+# la pasada corta. `--lista` además nombra los ciclos de `Depende de`: no los
+# rompe, es un dato que corrige el humano.
+#
+# En el modo sin argumento, una pasada que sale con 0 no escribe nada en
+# stderr: `watch.sh` y `task-close.sh` lo llaman con `2>&1` y toman toda la
+# salida como la Clave.
+#
 # `cola.sh` (sin argumento) no imprime nada si hay una Tarea `En progreso`,
 # `Revisión automática` o `Lista para merge` en el proyecto, o un `task-start`
 # vivo para una card en `Lista` (misma detección de `ps` que task-next.sh).
@@ -100,45 +112,126 @@ criterios_definidos() {  # criterios_definidos <page_id>
   [ -n "$criterios" ] && ! printf '%s' "$criterios" | grep -qiE 'pendientes? de definir'
 }
 
+# Caché de la pasada (DEVKIT-468). En disco y no en un arreglo porque
+# `armar_cola` y compañía corren dentro de `$(...)`, y un subshell no devuelve
+# variables. Guarda <id>.json (leída), <id>.ilegible (no se pudo) y `raices`,
+# las cards cuyas dependencias se miraron (de ahí parte la busca de ciclos).
+CACHE=""
+iniciar_cache() {
+  CACHE=$(mktemp -d) || { err "no pude crear la caché temporal"; exit 1; }
+  trap 'rm -rf "$CACHE"' EXIT
+}
+
+# Página de la que depende una card. 0 = JSON en stdout; 1 = esa página no se
+# puede leer, pero Notion responde; 2 = Notion no responde. Para separar 1 de 2
+# se relee la card que la pide: acaba de salir de una consulta, así que si
+# tampoco se puede leer, el problema es el servicio y no la página.
+leer_pagina() {  # leer_pagina <page_id> <page_id de quien la pide>
+  local id=$1 pide=$2 salida
+  if [ -f "$CACHE/$id.json" ]; then cat "$CACHE/$id.json"; return 0; fi
+  [ ! -f "$CACHE/$id.ilegible" ] || return 1
+  if salida=$("$NOTION" pagina "$id" 2>"$CACHE/error"); then
+    printf '%s\n' "$salida" | tee "$CACHE/$id.json"
+    return 0
+  fi
+  if "$NOTION" pagina "$pide" >/dev/null 2>&1; then
+    : >"$CACHE/$id.ilegible"
+    return 1
+  fi
+  err "no pude leer Notion (pagina $id): $(cat "$CACHE/error")"
+  return 2
+}
+
 # Ningún `Depende de` de la card sigue sin `Hecha` (mismo criterio que
-# task-next.sh). Una llamada a `pagina` por dependencia: en la práctica una
-# card trae cero o una, así que no vale la pena una consulta batida aparte.
-# 0 = hecha, 1 = no hecha (dependencia legítima sin cerrar), 2 = no se pudo
-# leer Notion (DEVKIT-119, H1 de pr-review): un fallo de red no puede
-# confundirse con una dependencia pendiente, o `cola.sh` sugiere otra card
-# en vez de cortar.
+# task-next.sh). 0 = hechas, 1 = retenida (dependencia sin cerrar o ilegible),
+# 2 = Notion no responde (DEVKIT-119, H1 de pr-review): un servicio caído no
+# puede confundirse con una dependencia pendiente, o `cola.sh` sugiere otra
+# card en vez de cortar.
 dependencias_hechas() {  # dependencias_hechas <card JSON>
-  local item=$1 dep estado
+  local item=$1 id dep pagina rc
+  printf '%s\n' "$item" >>"$CACHE/raices"
+  id=$(jq -r '.id' <<<"$item")
   while IFS= read -r dep; do
     [ -n "$dep" ] || continue
-    if ! estado=$("$NOTION" pagina "$dep" 2>&1); then
-      err "no pude leer Notion (pagina $dep): $estado"
-      return 2
-    fi
-    estado=$(jq -r '.estado // empty' <<<"$estado")
-    [ "$estado" = "Hecha" ] || return 1
+    pagina=$(leer_pagina "$dep" "$id"); rc=$?
+    [ "$rc" -eq 0 ] || return "$rc"
+    [ "$(jq -r '.estado // empty' <<<"$pagina")" = "Hecha" ] || return 1
   done < <(jq -r '.depende[]? // empty' <<<"$item")
   return 0
 }
 
-# Todas las dependencias sin `Hecha` de la card, con su Estado:
-# "DEVKIT-40 (En progreso), DEVKIT-41 (Lista)". A diferencia de
-# `dependencias_hechas`, que corta en la primera porque solo decide si la card
-# entra, esta las recorre todas: es lo que el humano necesita ver
-# (DEVKIT-467). Devuelve 2 si no se pudo leer Notion.
+# Todo lo que retiene a la card: "depende de DEVKIT-40 (En progreso),
+# DEVKIT-41 (Lista)" y, si alguna no se pudo leer, "no pude verificar la
+# dependencia <id>". A diferencia de `dependencias_hechas`, que corta en la
+# primera porque solo decide si la card entra, esta las recorre todas: es lo que
+# el humano necesita ver (DEVKIT-467). Devuelve 2 si Notion no responde.
 dependencias_pendientes() {  # dependencias_pendientes <card JSON>
-  local item=$1 dep pagina linea pendientes=()
+  local item=$1 id dep pagina rc linea pendientes=() ilegibles=() motivos=()
+  id=$(jq -r '.id' <<<"$item")
   while IFS= read -r dep; do
     [ -n "$dep" ] || continue
-    if ! pagina=$("$NOTION" pagina "$dep" 2>&1); then
-      err "no pude leer Notion (pagina $dep): $pagina"
-      return 2
-    fi
+    pagina=$(leer_pagina "$dep" "$id"); rc=$?
+    case $rc in
+      1) ilegibles+=("$dep"); continue ;;
+      2) return 2 ;;
+    esac
     linea=$(jq -r --arg id "$dep" 'select(.estado != "Hecha")
       | "\(.clave // $id) (\(.estado // "sin Estado"))"' <<<"$pagina")
     [ -z "$linea" ] || pendientes+=("$linea")
   done < <(jq -r '.depende[]? // empty' <<<"$item")
-  [ "${#pendientes[@]}" -eq 0 ] || join_coma "${pendientes[@]}"
+  [ "${#pendientes[@]}" -eq 0 ] || motivos+=("depende de $(join_coma "${pendientes[@]}")")
+  [ "${#ilegibles[@]}" -eq 0 ] || motivos+=("no pude verificar la dependencia $(join_coma "${ilegibles[@]}")")
+  [ "${#motivos[@]}" -gt 0 ] || return 0
+  printf '%s' "${motivos[0]}"
+  [ "${#motivos[@]}" -eq 1 ] || printf '; %s' "${motivos[@]:1}"
+}
+
+# Una línea por ciclo de `Depende de`, con sus Claves (DEVKIT-468). Parte de las
+# cards miradas en esta pasada y sigue las dependencias que no están `Hecha`
+# -una Hecha no frena a nadie, así que no cierra ciclo-, aunque no estén en
+# Lista ni en Backlog. Devuelve 2 si Notion no responde.
+ciclos_de_dependencias() {
+  local item id dep pagina rc i=0 nodos=()
+  local -A visto=()
+  [ -f "$CACHE/raices" ] || return 0
+  while IFS= read -r item; do
+    id=$(jq -r '.id' <<<"$item")
+    [ -z "${visto[$id]:-}" ] || continue
+    visto[$id]=1
+    nodos+=("$(jq -c '{id, clave, dep: (.depende // [])}' <<<"$item")")
+  done <"$CACHE/raices"
+  while [ "$i" -lt "${#nodos[@]}" ]; do
+    id=$(jq -r '.id' <<<"${nodos[i]}")
+    while IFS= read -r dep; do
+      [ -n "$dep" ] && [ -z "${visto[$dep]:-}" ] || continue
+      visto[$dep]=1
+      pagina=$(leer_pagina "$dep" "$id"); rc=$?
+      [ "$rc" -ne 2 ] || return 2
+      [ "$rc" -eq 0 ] || continue
+      [ "$(jq -r '.estado // empty' <<<"$pagina")" != "Hecha" ] || continue
+      nodos+=("$(jq -c --arg id "$dep" '{id: $id, clave, dep: (.depende // [])}' <<<"$pagina")")
+    done < <(jq -r '.dep[]' <<<"${nodos[i]}")
+    i=$((i + 1))
+  done
+  [ "${#nodos[@]}" -gt 0 ] || return 0
+  # Una card está en un ciclo si se alcanza a sí misma; su ciclo son las que
+  # alcanza y la alcanzan de vuelta.
+  printf '%s\n' "${nodos[@]}" | jq -s -r '
+    (map({key: .id, value: .}) | from_entries) as $g
+    | def alcanza($n):
+        {vistos: {}, cola: $g[$n].dep}
+        | until(.cola == [];
+            .cola[0] as $x | .cola |= .[1:]
+            | if .vistos[$x] then . else .vistos[$x] = true | .cola += ($g[$x].dep // []) end)
+        | .vistos;
+      def numero: split("-") | last | tonumber? // 0;
+      ($g | with_entries(.key as $k | .value = alcanza($k))) as $r
+    | [ $g | keys[] as $n | select($r[$n][$n])
+        | [ $r[$n] | keys[] | select($r[.][$n]) ] ]
+    | unique
+    | map(map($g[.].clave // .) | sort_by(numero))
+    | sort_by(.[0] | numero)[]
+    | join(", ")'
 }
 
 # Por qué los filtros de la cola dejan fuera a una card en Lista, o vacío si
@@ -146,7 +239,7 @@ dependencias_pendientes() {  # dependencias_pendientes <card JSON>
 # Agente distinto de humano y, si tiene Padre, que sea una Épica en Lista o En
 # progreso (<abiertas>, sus ids). Una Épica nunca se ejecuta: corren sus hijas.
 motivos_exclusion() {  # motivos_exclusion <card JSON> <abiertas JSON>
-  local item=$1 abiertas=$2 nivel padre pagina motivo motivos=()
+  local item=$1 abiertas=$2 nivel padre pagina rc motivo motivos=()
   nivel=$(jq -r '.nivel // empty' <<<"$item")
   case "$nivel" in
     Tarea) ;;
@@ -158,14 +251,15 @@ motivos_exclusion() {  # motivos_exclusion <card JSON> <abiertas JSON>
   padre=$(jq -r --argjson a "$abiertas" \
     'if any(.padre[]?; . as $p | $a | index($p)) then empty else .padre[0] // empty end' <<<"$item")
   if [ -n "$padre" ] && [ "$nivel" != Épica ]; then
-    if ! pagina=$("$NOTION" pagina "$padre" 2>&1); then
-      err "no pude leer Notion (pagina $padre): $pagina"
-      return 2
-    fi
-    motivo=$(jq -r --arg id "$padre" '"Padre \(.clave // $id) "
-      + if .nivel != "Épica" then "no es una Épica"
-        elif .estado == "Lista" or .estado == "En progreso" then "es una Épica de otro proyecto"
-        else "es una Épica en \(.estado // "sin Estado"), no en Lista ni En progreso" end' <<<"$pagina")
+    pagina=$(leer_pagina "$padre" "$(jq -r '.id' <<<"$item")"); rc=$?
+    case $rc in
+      0) motivo=$(jq -r --arg id "$padre" '"Padre \(.clave // $id) "
+           + if .nivel != "Épica" then "no es una Épica"
+             elif .estado == "Lista" or .estado == "En progreso" then "es una Épica de otro proyecto"
+             else "es una Épica en \(.estado // "sin Estado"), no en Lista ni En progreso" end' <<<"$pagina") ;;
+      1) motivo="no pude verificar el Padre $padre" ;;
+      *) return 2 ;;
+    esac
     motivos+=("$motivo")
   fi
   [ "${#motivos[@]}" -gt 0 ] || return 0
@@ -189,6 +283,7 @@ clasificar_lista() {  # clasificar_lista <código>
   abiertas=$(jq -c 'map(.id)' <<<"$abiertas")
   while IFS= read -r item; do
     [ -n "$item" ] || continue
+    printf '%s\n' "$item" >>"$CACHE/raices"
     clase=excluida
     detalle=$(motivos_exclusion "$item" "$abiertas") || return 1
     if [ -z "$detalle" ]; then
@@ -405,6 +500,7 @@ tomar_de_backlog() {  # tomar_de_backlog <elegido JSON> <cola JSON>
 
 modo_siguiente() {
   local codigo activas en_curso cola elegido clave origen
+  iniciar_cache
   codigo=$(project_code)
   [ -n "$codigo" ] || { err "no encuentro \"project\" en $WS/.devkit/devkit.toml"; exit 1; }
   activas=$("$NOTION" activas "$codigo" 2>&1) || { err "no pude leer Notion: $activas"; exit 1; }
@@ -421,12 +517,14 @@ modo_siguiente() {
 }
 
 modo_lista() {
-  local codigo activas cola clasificadas resto
+  local codigo activas cola clasificadas resto ciclos
+  iniciar_cache
   codigo=$(project_code)
   [ -n "$codigo" ] || { err "no encuentro \"project\" en $WS/.devkit/devkit.toml"; exit 1; }
   activas=$("$NOTION" activas "$codigo" 2>&1) || { err "no pude leer Notion: $activas"; exit 1; }
   cola=$(armar_cola "$activas") || exit 1
   clasificadas=$(clasificar_lista "$codigo") || exit 1
+  ciclos=$(ciclos_de_dependencias) || exit 1
   # Diez filas, pero nunca se recorta una card en Lista: quedaría sin
   # aparecer en ningún grupo (DEVKIT-467). Las de Lista van antes que las de
   # Backlog, así que basta con estirar el tope.
@@ -447,18 +545,19 @@ modo_lista() {
           | if .clase == "ejecutable"
             then .clase = "excluida" | .detalle = "no entró a la cola en esta consulta; vuelve a correr dk --cola"
             else . end)' <<<"$clasificadas")
-  seccion_lista "$resto" retenida "Retenidas por dependencia:" "depende de "
-  seccion_lista "$resto" excluida "Excluidas de la cola:" ""
+  seccion_lista "$resto" retenida "Retenidas por dependencia:"
+  seccion_lista "$resto" excluida "Excluidas de la cola:"
+  [ -z "$ciclos" ] || printf '\nCiclos de dependencias (corrige "Depende de" en Notion):\n%s\n' "$ciclos"
 }
 
 # Una sección de --lista, o nada si no tiene cards.
-seccion_lista() {  # seccion_lista <JSON> <clase> <encabezado> <prefijo>
+seccion_lista() {  # seccion_lista <JSON> <clase> <encabezado>
   local filas clave detalle
   filas=$(jq -r --arg c "$2" '.[] | select(.clase == $c) | "\(.clave)\t\(.detalle)"' <<<"$1")
   [ -n "$filas" ] || return 0
   printf '\n%s\n' "$3"
   while IFS=$'\t' read -r clave detalle; do
-    printf '%-12s %s%s\n' "$clave" "$4" "$detalle"
+    printf '%-12s %s\n' "$clave" "$detalle"
   done <<<"$filas"
 }
 
@@ -468,6 +567,7 @@ seccion_lista() {  # seccion_lista <JSON> <clase> <encabezado> <prefijo>
 # Lista no es una card a la que le falte un dato.
 modo_espera() {
   local codigo clasificadas
+  iniciar_cache
   codigo=$(project_code)
   [ -n "$codigo" ] || { err "no encuentro \"project\" en $WS/.devkit/devkit.toml"; exit 1; }
   clasificadas=$(clasificar_lista "$codigo") || exit 1
@@ -975,6 +1075,93 @@ FIN
   chmod +x "$notion_muchas"
   got=$(env DEVKIT_NOTION_BIN="$notion_muchas" DEVKIT_WS="$ws" DEVKIT_PS_BIN="$ps_libre" bash "$HERE/cola.sh" --lista)
   check "--lista: doce cards ejecutables en Lista, salen las doce" 12 "$(grep -c '^DEVKIT-1' <<<"$got")"
+
+  # DEVKIT-468: una dependencia ilegible retiene solo su card. La página
+  # "rota" falla siempre; las demás -incluida la card que la pide, que es la
+  # sonda- responden. Con FAKE_CAIDO, ninguna responde.
+  local notion_rota="$tmp/notion-rota"
+  cat >"$notion_rota" <<'FIN'
+#!/usr/bin/env bash
+filas='[
+  {"id":"card-10","numero":10,"clave":"DEVKIT-10","nivel":"Tarea","estado":"Lista","prioridad":"alta","orden":1,"agente":"claude","padre":[],"depende":["rota"]},
+  {"id":"card-11","numero":11,"clave":"DEVKIT-11","nivel":"Tarea","estado":"Lista","prioridad":"baja","orden":2,"agente":"claude","padre":[],"depende":[]}
+]'
+case "$1 $2" in
+  "sueltas DEVKIT"|"en-lista DEVKIT") echo "$filas" ;;
+  "pagina rota") echo "HTTP 404" >&2; exit 1 ;;
+  "pagina "*)
+    [ -z "${FAKE_CAIDO:-}" ] || { echo "HTTP 000" >&2; exit 1; }
+    echo '{"clave":"DEVKIT-10","estado":"Lista","depende":["rota"]}' ;;
+  *) echo '[]' ;;
+esac
+FIN
+  chmod +x "$notion_rota"
+  local env_rota=(DEVKIT_NOTION_BIN="$notion_rota" DEVKIT_WS="$ws" DEVKIT_PS_BIN="$ps_libre")
+  got=$(env "${env_rota[@]}" bash "$HERE/cola.sh" 2>&1)
+  check "dependencia ilegible: la cola sigue, sin nada en stderr" "DEVKIT-11" "$got"
+  got=$(env "${env_rota[@]}" bash "$HERE/cola.sh" --lista)
+  check "dependencia ilegible: --lista retiene solo esa card, con el motivo" \
+    "DEVKIT-10    no pude verificar la dependencia rota" "$(grep '^DEVKIT-10' <<<"$got")"
+  got=$(env "${env_rota[@]}" FAKE_CAIDO=1 bash "$HERE/cola.sh" 2>/dev/null)
+  local rc_caido=$?
+  check "Notion sin responder: no sugiere ninguna card" "" "$got"
+  check "Notion sin responder: exit distinto de 0" si "$([ "$rc_caido" -ne 0 ] && echo si || echo no)"
+
+  # DEVKIT-468: ciclos. 20 y 21 se dependen; 22 cierra el suyo a través de 23,
+  # que no está en Lista; 24 depende de sí misma; 25 depende de 26, Hecha, que
+  # apunta de vuelta: eso no es ciclo.
+  local notion_ciclos="$tmp/notion-ciclos"
+  cat >"$notion_ciclos" <<'FIN'
+#!/usr/bin/env bash
+card() {  # card <n> <estado> <n de su dependencia>
+  printf '{"id":"card-%s","numero":%s,"clave":"DEVKIT-%s","nivel":"Tarea","estado":"%s","agente":"claude","orden":%s,"padre":[],"depende":["card-%s"]}' \
+    "$1" "$1" "$1" "$2" "$1" "$3"
+}
+filas="[$(card 20 Lista 21),$(card 21 Lista 20),$(card 22 Lista 23),$(card 24 Lista 24),$(card 25 Lista 26)]"
+case "$1 $2" in
+  "sueltas DEVKIT"|"en-lista DEVKIT") echo "$filas" ;;
+  "pagina card-20") card 20 Lista 21 ;;
+  "pagina card-21") card 21 Lista 20 ;;
+  "pagina card-22") card 22 Lista 23 ;;
+  "pagina card-23") card 23 Backlog 22 ;;
+  "pagina card-24") card 24 Lista 24 ;;
+  "pagina card-26") card 26 Hecha 25 ;;
+  *) echo '[]' ;;
+esac
+FIN
+  chmod +x "$notion_ciclos"
+  got=$(env DEVKIT_NOTION_BIN="$notion_ciclos" DEVKIT_WS="$ws" DEVKIT_PS_BIN="$ps_libre" bash "$HERE/cola.sh" --lista)
+  check "--lista: nombra cada ciclo con sus Claves, y solo los ciclos" \
+    "DEVKIT-20, DEVKIT-21
+DEVKIT-22, DEVKIT-23
+DEVKIT-24" \
+    "$(sed -n '/^Ciclos/,$p' <<<"$got" | sed 1d)"
+
+  # DEVKIT-468: tres cards dependen de la misma; se lee una vez por pasada, y
+  # la pasada siguiente la vuelve a leer.
+  local llamadas_cache="$tmp/llamadas-cache"
+  local notion_cache="$tmp/notion-cache"
+  cat >"$notion_cache" <<'FIN'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE_LLAMADAS"
+filas=$(jq -nc '[range(31; 34) | {id: "card-\(.)", numero: ., clave: "DEVKIT-\(.)", nivel: "Tarea",
+  estado: "Lista", agente: "claude", orden: ., padre: [], depende: ["card-30"]}]')
+case "$1 $2" in
+  "sueltas DEVKIT"|"en-lista DEVKIT") echo "$filas" ;;
+  "pagina card-30") echo '{"clave":"DEVKIT-30","estado":"En progreso","depende":[]}' ;;
+  *) echo '[]' ;;
+esac
+FIN
+  chmod +x "$notion_cache"
+  local env_cache=(FAKE_LLAMADAS="$llamadas_cache" DEVKIT_NOTION_BIN="$notion_cache" DEVKIT_WS="$ws" DEVKIT_PS_BIN="$ps_libre")
+  got=$(env "${env_cache[@]}" bash "$HERE/cola.sh" --lista)
+  check "dependencia compartida: las tres quedan retenidas" 3 \
+    "$(grep -c 'depende de DEVKIT-30 (En progreso)$' <<<"$got")"
+  check "dependencia compartida: --lista la lee una sola vez" 1 \
+    "$(grep -c '^pagina card-30$' "$llamadas_cache")"
+  env "${env_cache[@]}" bash "$HERE/cola.sh" >/dev/null
+  check "dependencia compartida: la pasada siguiente la vuelve a leer" 2 \
+    "$(grep -c '^pagina card-30$' "$llamadas_cache")"
 
   return $fail
 }
