@@ -101,16 +101,50 @@ versionado.**
 
 Un estado nunca se commitea (`.gitignore` excluye `*.tfstate`).
 
-### Mover el estado local actual al bucket (una sola vez)
+### Conciliar `devkit-dcz` con este código (una sola vez)
 
-Con el bucket ya creado y desde `infra/gcp/`:
+La VM de `devkit-dcz` se desplegó desde `~/devkit-infra`, en Cloud Shell, con
+estado local. Son dos pasos, en este orden.
+
+**1. Comprobar que el código describe lo desplegado.** Se hace sobre un clon
+desechable y con una copia del estado: no cambia la infraestructura ni el
+estado original, y no necesita el bucket.
 
 ```sh
-cp ~/devkit-infra/terraform.tfstate ~/devkit-infra/terraform.tfstate.respaldo
+tmp=$(mktemp -d)
+git clone --depth 1 https://github.com/byroncz/dotfiles "$tmp/repo"
+cd "$tmp/repo/infra/gcp"
 cp ~/devkit-infra/terraform.tfstate .
-terraform init -migrate-state -backend-config="bucket=devkit-dcz-tfstate"
-terraform plan   # debe decir: 0 to add, 0 to change, 0 to destroy
+# Reemplaza el backend "gcs" por uno local, solo en este clon.
+printf 'terraform {\n  backend "local" {}\n}\n' > backend_override.tf
+terraform init
+terraform plan   # debe decir: No changes
+cd ~ && rm -rf "$tmp"
 ```
 
-Responde `yes` a la pregunta de copiar el estado. Si `plan` muestra cambios, no
-apliques: el código no describe lo desplegado.
+Si `plan` propone crear y destruir los mismos recursos, sus direcciones no
+coinciden: compara `terraform state list` con los `resource` de `main.tf`. Con
+cualquier cambio en el plan, no sigas.
+
+La restricción del proveedor (`~> 8.0`) no se copió del despliegue original:
+este paso es el que confirma que sirve para ese estado.
+
+**2. Mover el estado al bucket.** Desde `infra/gcp/`, en un clon sin
+`backend_override.tf`:
+
+```sh
+PROJECT=devkit-dcz
+gcloud services enable storage.googleapis.com --project="$PROJECT"
+gcloud storage buckets create "gs://$PROJECT-tfstate" --project="$PROJECT" \
+  --location=northamerica-south1 \
+  --uniform-bucket-level-access --public-access-prevention
+gcloud storage buckets update "gs://$PROJECT-tfstate" --versioning
+
+cp ~/devkit-infra/terraform.tfstate .
+terraform init -migrate-state -backend-config="bucket=$PROJECT-tfstate"
+terraform plan   # debe decir: No changes
+```
+
+Responde `yes` a la pregunta de copiar el estado. Después borra la copia local
+(`rm terraform.tfstate*`) y no vuelvas a aplicar desde `~/devkit-infra`: su
+estado queda viejo.

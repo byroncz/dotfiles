@@ -31,13 +31,13 @@ variable "subnet_name" {
 variable "subnet_cidr" {
   description = "Rango IP interno de la subred."
   type        = string
-  default     = "10.0.0.0/24"
+  default     = "10.10.0.0/24"
 }
 
 variable "firewall_name" {
   description = "Nombre de la regla que permite SSH desde IAP."
   type        = string
-  default     = "devkit-allow-iap-ssh"
+  default     = "allow-ssh-from-iap"
 }
 
 variable "network_tag" {
@@ -61,7 +61,7 @@ variable "machine_type" {
 variable "boot_image" {
   description = "Imagen de arranque. Debe ser ARM64 si la máquina lo es."
   type        = string
-  default     = "debian-cloud/debian-13-arm64"
+  default     = "projects/debian-cloud/global/images/family/debian-13-arm64"
 }
 
 variable "boot_disk_size_gb" {
