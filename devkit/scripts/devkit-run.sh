@@ -1567,6 +1567,21 @@ refrescar_merge_bg() {
   ) </dev/null >/dev/null 2>&1 &
 }
 
+# Refresco síncrono de MERGE_CACHE, igual que `asegurar_bloqueos_cache`: la usa
+# `--estado` una vez antes de la primera pintura (DEVKIT-469). Con la caché
+# fría o vencida, la fila "(en espera)" diría "cola vacía" mientras la cola
+# está detenida esperando una aprobación.
+asegurar_merge_cache() {
+  if [ -s "$MERGE_CACHE" ]; then
+    local ts edad
+    IFS=$'\t' read -r ts _ <"$MERGE_CACHE"
+    edad=$(( $(date +%s) - ts ))
+    [ "$edad" -lt "$MERGE_TTL" ] && return 0
+  fi
+  mkdir -p "$(dirname "$MERGE_CACHE")" 2>/dev/null
+  { flock 8; _merge_fetch_y_guardar; } 8>"$MERGE_LOCK"
+}
+
 # Clave de la card "Lista para merge" más antigua del proyecto -la que el
 # humano tiene pendiente aprobar hace más tiempo-, o vacío si no hay caché
 # todavía o ninguna card está en ese Estado (DEVKIT-133, DETALLE de la fila
@@ -1578,7 +1593,7 @@ esperando_aprobacion() {
   IFS=$'\t' read -r ts activas <"$MERGE_CACHE"
   edad=$(( $(date +%s) - ts ))
   [ "$edad" -lt "$MERGE_TTL" ] || refrescar_merge_bg
-  jq -r '[.[] | select(.estado == "Lista para merge")] | .[0].clave // empty' \
+  jq -r '[.[] | select(.nivel == "Tarea" and .estado == "Lista para merge")] | .[0].clave // empty' \
     <<<"$activas" 2>/dev/null
 }
 
@@ -3637,15 +3652,19 @@ arranque_bucle_ts() {  # arranque_bucle_ts <watch.log>
 # mismo `formatear_fila` que el resto de la tabla.
 # <bucle_texto> (DEVKIT-133 H2) es la salida de `senal_bucle`: con el bucle
 # MUERTO o SIN SEÑAL nadie va a tomar la cola, así que DETALLE dice "bucle
-# parado" en vez de "cola vacía"/"esperando aprobación de ...", que daría a
-# entender que el sistema sigue esperando trabajo.
+# parado" en vez de "cola vacía"/"cola detenida: ...", que daría a entender que
+# el sistema sigue esperando trabajo.
+#
+# Con una card en `Lista para merge`, `cola.sh` no entrega ninguna otra
+# (DEVKIT-469): DETALLE lo dice con su Clave, "cola detenida: esperando
+# aprobación de <Clave>", para que no se confunda con "cola vacía".
 #
 # <motivo> (DEVKIT-269): con el bucle vivo y la cola con cards, `watch.sh`
 # puede no tomarlas por un motivo que solo deja en watch.log, una vez
 # (DEVKIT-101: "workspace sucio: ...", "otro agente: ..."); `modo pausa`/`modo
 # alto` no salen del log sino de `modo_actual`, ver abajo. `motivo_espera_cola`
 # lo rescata y DETALLE lo muestra en vez de "cola vacía", que aquí sería falso.
-# Va antes que "esperando aprobación de ..." y después de "bucle parado": con el
+# Va antes que "cola detenida: ..." y después de "bucle parado": con el
 # bucle muerto ningún motivo del log sigue vigente.
 motivo_espera_cola() {  # motivo_espera_cola <watch.log>
   local wlog=$1 modo motivo
@@ -3695,7 +3714,7 @@ fila_en_espera() {  # fila_en_espera <watch.log> <ahora epoch> [bucle_texto]
   else
     clave_merge=$(esperando_aprobacion)
     if [ -n "$clave_merge" ]; then
-      detalle="esperando aprobación de $clave_merge"
+      detalle="cola detenida: esperando aprobación de $clave_merge"
     else
       detalle="cola vacía"
     fi
@@ -9290,7 +9309,8 @@ FIN
   check "fila_en_espera: HACE y DURÓ iguales, desde el último terminado (15m)" "15m|15m|en espera|cola vacía" \
     "$(MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
         fila_en_espera "$espera_est/watch.log" "$espera_ahora" | awk -F'\t' '{print $4"|"$8"|"$5"|"$6}')"
-  check "fila_en_espera: DETALLE con la Clave que espera aprobación" "esperando aprobación de DEVKIT-30" \
+  check "fila_en_espera: DETALLE con la cola detenida y la Clave que espera" \
+    "cola detenida: esperando aprobación de DEVKIT-30" \
     "$(MERGE_CACHE="$merge_con/merge.cache" MERGE_LOCK="$merge_con/merge.lock" \
         fila_en_espera "$espera_est/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
   check "fila_en_espera: columna PR (10.º campo) en -, no vacía" "-" \
@@ -9372,7 +9392,7 @@ FIN2
     "workspace sucio: M .devkit/devkit.toml" \
     "$(MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
         fila_en_espera "$motivo_est/sucio/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
-  check "fila_en_espera: el motivo gana a esperando aprobación" \
+  check "fila_en_espera: el motivo gana a cola detenida" \
     "workspace sucio: M .devkit/devkit.toml" \
     "$(MERGE_CACHE="$merge_con/merge.cache" MERGE_LOCK="$merge_con/merge.lock" \
         fila_en_espera "$motivo_est/sucio/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
@@ -9413,8 +9433,8 @@ FIN2
   check "fila_en_espera: motivo anterior a cola-<n> sin cards, se ignora (cola vacía)" "cola vacía" \
     "$(MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
         fila_en_espera "$motivo_est/sin-cards/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
-  check "fila_en_espera: motivo anterior a cola-<n> sin cards, vuelve a esperando aprobación" \
-    "esperando aprobación de DEVKIT-30" \
+  check "fila_en_espera: motivo anterior a cola-<n> sin cards, vuelve a cola detenida" \
+    "cola detenida: esperando aprobación de DEVKIT-30" \
     "$(MERGE_CACHE="$merge_con/merge.cache" MERGE_LOCK="$merge_con/merge.lock" \
         fila_en_espera "$motivo_est/sin-cards/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
   check "fila_en_espera: bucle MUERTO con un motivo en el log, sigue bucle parado" "bucle parado" \
@@ -11798,6 +11818,7 @@ $card_md"
     # --todo (DEVKIT-97) desactiva el recorte de la tabla al alto de la
     # terminal, en cualquier posición junto a --seguir/--foto.
     case " ${2:-} ${3:-} " in *" --todo "*) export DEVKIT_ESTADO_TODO=1 ;; esac
+    asegurar_merge_cache
     # DEVKIT-256: en una tty, `--estado` a secas (o con --seguir, que sigue
     # aceptado como sinónimo sin aviso) entra en seguimiento por defecto;
     # `--foto` fuerza la foto única de siempre. Sin tty (pipe, `$(...)`,

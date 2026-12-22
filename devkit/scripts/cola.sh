@@ -44,11 +44,14 @@
 # `--lista` sigue siendo una foto pura: muestra los cuatro grupos pero nunca
 # muta nada, la mutación solo ocurre al elegir "la" siguiente card.
 #
-# `cola.sh` (sin argumento) no imprime nada si hay una Tarea `En progreso` o
-# `Revisión automática` en el proyecto, o un `task-start` vivo para una card
-# en `Lista` (misma detección de `ps` que task-next.sh): con algo en curso,
-# "la siguiente" ya está decidida y no hay nada que sugerir. Una Épica En
-# progreso no cuenta: solo lo está porque task-begin.sh se lo aplicó junto
+# `cola.sh` (sin argumento) no imprime nada si hay una Tarea `En progreso`,
+# `Revisión automática` o `Lista para merge` en el proyecto, o un `task-start`
+# vivo para una card en `Lista` (misma detección de `ps` que task-next.sh).
+# `Lista para merge` corta porque su rama todavía no está en `main`
+# (DEVKIT-469): una card arrancada entonces ramificaría sin esos cambios y
+# chocaría al mergear. La cola vuelve a entregar cuando esa card queda `Hecha`,
+# así que sin el humano presente el bucle avanza solo hasta la primera card
+# que espera su aprobación. Una Épica En progreso no cuenta: solo lo está porque task-begin.sh se lo aplicó junto
 # con su primera hija (DEVKIT-109), y es esa hija -una Tarea- la que refleja
 # si hay trabajo en curso. `--lista` no aplica este corte: es una foto de la
 # cola completa, útil para ver qué sigue aunque algo esté corriendo ahora
@@ -316,7 +319,7 @@ modo_siguiente() {
   codigo=$(project_code)
   [ -n "$codigo" ] || { err "no encuentro \"project\" en $WS/.devkit/devkit.toml"; exit 1; }
   activas=$("$NOTION" activas "$codigo" 2>&1) || { err "no pude leer Notion: $activas"; exit 1; }
-  en_curso=$(jq -r '[.[] | select(.nivel == "Tarea" and (.estado == "En progreso" or .estado == "Revisión automática"))] | length' <<<"$activas")
+  en_curso=$(jq -r '[.[] | select(.nivel == "Tarea" and (.estado == "En progreso" or .estado == "Revisión automática" or .estado == "Lista para merge"))] | length' <<<"$activas")
   [ "$en_curso" -eq 0 ] || exit 0
   task_start_vivo "$activas" && exit 0
   cola=$(armar_cola "$activas") || exit 1
@@ -475,6 +478,21 @@ FIN
   chmod +x "$notion_en_curso"
   got=$(env DEVKIT_NOTION_BIN="$notion_en_curso" DEVKIT_WS="$ws" DEVKIT_PS_BIN="$ps_libre" bash "$HERE/cola.sh")
   check "nada con una card En progreso en el proyecto" "" "$got"
+
+  # DEVKIT-469: una card en Lista para merge también corta la entrega -su rama
+  # aún no está en main-, pero no la visibilidad: --lista sigue completa.
+  local espera="$tmp/espera-merge"
+  mkdir -p "$espera"
+  jq -c '. + [{"clave":"DEVKIT-93","estado":"Lista para merge","nivel":"Tarea"}]' \
+    "$tmp/activas.json" >"$espera/activas.json"
+  got=$(env "${entorno[@]}" FAKE_DIR="$espera" bash "$HERE/cola.sh")
+  check "nada con una card en Lista para merge en el proyecto" "" "$got"
+  got=$(env "${entorno[@]}" FAKE_DIR="$espera" bash "$HERE/cola.sh" --lista)
+  check "--lista muestra la cola completa con una card en Lista para merge" \
+    "DEVKIT-51
+DEVKIT-90
+DEVKIT-91" \
+    "$(cut -d' ' -f1 <<<"$got" | tr -s ' ')"
 
   # Un task-start vivo para una card en Lista corta igual, sin necesidad de
   # que nada esté todavía En progreso (misma detección que task-next.sh).
@@ -635,6 +653,21 @@ DEVKIT-310" \
   printf '[devkit]\nproject = "DEVKIT"\ncola.backlog = false\n' >"$ws_clave_vieja/.devkit/devkit.toml"
   got=$(env DEVKIT_NOTION_BIN="$notion_backlog" DEVKIT_WS="$ws_clave_vieja" DEVKIT_PS_BIN="$ps_libre" bash "$HERE/cola.sh")
   check "cola.backlog en un devkit.toml viejo se ignora sin error, Backlog se drena igual" "DEVKIT-301" "$got"
+
+  # DEVKIT-469: esperando un merge, la cola tampoco toma de Backlog -no mueve
+  # ni comenta ninguna card, solo lee las activas-.
+  local llamadas_espera="$tmp/llamadas-espera"
+  local notion_espera="$tmp/notion-espera"
+  cat >"$notion_espera" <<FIN
+#!/usr/bin/env bash
+echo "\$*" >>"$llamadas_espera"
+[ "\$1 \$2" = "activas DEVKIT" ] && echo '[{"clave":"DEVKIT-93","estado":"Lista para merge","nivel":"Tarea"}]'
+FIN
+  chmod +x "$notion_espera"
+  got=$(env DEVKIT_NOTION_BIN="$notion_espera" DEVKIT_WS="$ws" DEVKIT_PS_BIN="$ps_libre" bash "$HERE/cola.sh")
+  check "Backlog: con una card en Lista para merge no entrega nada" "" "$got"
+  check "Backlog: con una card en Lista para merge solo lee las activas" \
+    "activas DEVKIT" "$(cat "$llamadas_espera")"
 
   # H1 de pr-review (DEVKIT-122), segunda pasada: la Épica ya está en Lista
   # -como quedaría tras la pasada de arriba- y trae una hija en Lista

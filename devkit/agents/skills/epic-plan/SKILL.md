@@ -42,11 +42,11 @@ Argumento: Clave de la Épica (`CÓDIGO-n`).
      cada una. **Si tocan los mismos archivos, dependen**: la de mayor
      `Orden` lleva a la otra en `Depende de` y espera a que esté `Hecha`
      (mergeada). Si no comparten archivos, no dependen, aunque una siga a la
-     otra en `Orden`: arrancará en cuanto la anterior pase a `Lista para
-     merge`, sin esperar el approve humano (DEVKIT-56). Dos ramas que
-     editan el mismo archivo en paralelo acaban en conflicto de merge; dos
-     que no, no. También depende la hija que necesita código que otra crea
-     (un script, una función), aunque no edite su archivo.
+     otra en `Orden`. La cola ya las hace de a una -no arranca ninguna
+     mientras otra espera el merge (DEVKIT-469)-; `Depende de` sirve para
+     que, si la anterior queda `Bloqueada`, la que la necesita no arranque.
+     También depende la hija que necesita código que otra crea (un script,
+     una función), aunque no edite su archivo.
 4. Partición (solo si el paso 3 dio más de ocho hijas):
    - Las hijas que ya existían antes de este desglose (`Padre` = la Épica,
      de un relanzamiento previo) se quedan siempre en la original: no
@@ -91,15 +91,19 @@ Argumento: Clave de la Épica (`CÓDIGO-n`).
    aprobación de la Épica cubre a sus hijas. En las Notas de cada hija con
    `Depende de`, una línea con el motivo: qué archivos comparten.
 7. Publica en la Épica un comentario con el desglose: una línea por hija con
-   Clave, título y dependencias ("espera a Hecha de X" o "arranca con la
-   anterior en Lista para merge"). Si el paso 4 partió la Épica, agrega una
+   Clave, título y dependencias ("espera a Hecha de X" o "sin
+   dependencias"). Si el paso 4 partió la Épica, agrega una
    línea con qué salió, la Clave nueva y que espera en Por refinar a que el
    humano la mueva a Lista. Máximo doce líneas.
 8. Mueve la Épica a `En progreso`.
-9. Lanza como proceso aparte la primera hija nueva que quedó `Lista` (en un
-   desglose inicial, la primera de todas; en un relanzamiento sobre una
-   Épica `En progreso`, la primera de las que acabas de crear, si ninguna
-   otra hija sigue activa) y termina aquí:
+9. Pregunta a la cola qué arranca:
+   `"${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/cola.sh"`. Aplica el mismo
+   corte que el bucle: no imprime nada si hay una card en `En progreso`,
+   `Revisión automática` o `Lista para merge`, o un `task-start` vivo
+   (DEVKIT-469). Sin salida, no lances nada y termina: el bucle toma la
+   hija cuando la card que la frena quede `Hecha`. Con una Clave
+   -normalmente, la primera hija nueva-, lánzala como proceso aparte y
+   termina aquí:
    `"${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/devkit-run.sh" task-start
    <Clave>`. Por ruta, no por el alias `devkit-run`: el alias solo existe en
    `zshrc`, y esta skill corre en el Bash no interactivo de `claude -p`, que
