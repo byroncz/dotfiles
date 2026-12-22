@@ -422,6 +422,12 @@ REPO_NAME_WITH_OWNER_CACHE="${DEVKIT_REPO_NAME_WITH_OWNER_CACHE:-$RUN_DIR/repo-n
 MERGE_TTL="${DEVKIT_MERGE_TTL:-30}"
 MERGE_CACHE="${DEVKIT_MERGE_CACHE:-$RUN_DIR/merge.cache}"
 MERGE_LOCK="${DEVKIT_MERGE_LOCK:-$RUN_DIR/merge.lock}"
+# Cuántas cards en Lista esperan o quedan fuera de la cola (DEVKIT-467), para
+# la misma fila "(en espera)": sale de `cola.sh --espera`, que cuesta una
+# llamada a Notion por dependencia, de ahí un TTL más largo que el de Merge.
+ESPERA_TTL="${DEVKIT_ESPERA_TTL:-60}"
+ESPERA_CACHE="${DEVKIT_ESPERA_CACHE:-$RUN_DIR/espera.cache}"
+ESPERA_LOCK="${DEVKIT_ESPERA_LOCK:-$RUN_DIR/espera.lock}"
 # PR en draft (DEVKIT-250): mismo patrón de caché TTL que Bloqueos/Épicas/
 # Merge, pero sobre `gh pr list`, no sobre Notion -es la única fuente de
 # `isDraft`, watch.sh la usa para sacar al PR del ciclo automático y Notion no
@@ -1595,6 +1601,71 @@ esperando_aprobacion() {
   [ "$edad" -lt "$MERGE_TTL" ] || refrescar_merge_bg
   jq -r '[.[] | select(.nivel == "Tarea" and .estado == "Lista para merge")] | .[0].clave // empty' \
     <<<"$activas" 2>/dev/null
+}
+
+# Trae `cola.sh --espera` (ejecutables, retenidas y excluidas) y escribe
+# ESPERA_CACHE; mismo patrón que `_merge_fetch_y_guardar`.
+_espera_fetch_y_guardar() {
+  local cuentas
+  cuentas=$(DEVKIT_WS="$WS" DEVKIT_NOTION_BIN="$NOTION_BIN" "$COLA_BIN" --espera 2>/dev/null) || return 1
+  [[ "$cuentas" =~ ^[0-9]+$'\t'[0-9]+$'\t'[0-9]+$ ]] || return 1
+  printf '%s\t%s\n' "$(date +%s)" "$cuentas" >"$ESPERA_CACHE.tmp" && mv -f "$ESPERA_CACHE.tmp" "$ESPERA_CACHE"
+}
+
+refrescar_espera_bg() {
+  (
+    mkdir -p "$(dirname "$ESPERA_CACHE")" 2>/dev/null
+    exec 8>"$ESPERA_LOCK"
+    flock -n 8 || exit 0
+    _espera_fetch_y_guardar
+  ) </dev/null >/dev/null 2>&1 &
+}
+
+# Refresco síncrono, para que la primera pintura de `--estado` no diga "cola
+# vacía" con la caché fría (mismo motivo que `asegurar_merge_cache`).
+asegurar_espera_cache() {
+  if [ -s "$ESPERA_CACHE" ]; then
+    local ts edad
+    IFS=$'\t' read -r ts _ <"$ESPERA_CACHE"
+    edad=$(( $(date +%s) - ts ))
+    [ "$edad" -lt "$ESPERA_TTL" ] && return 0
+  fi
+  mkdir -p "$(dirname "$ESPERA_CACHE")" 2>/dev/null
+  { flock 8; _espera_fetch_y_guardar; } 8>"$ESPERA_LOCK"
+}
+
+# DETALLE de la fila "(en espera)" sin nada que aprobar (DEVKIT-467): una cola
+# vacía por falta de trabajo ("cola vacía") no es lo mismo que una vacía
+# porque todo en Lista espera una dependencia o no pasa un filtro. Con alguna
+# card ejecutable, o sin caché todavía, queda "cola vacía" a secas. Mismo
+# criterio de refresco en segundo plano que `esperando_aprobacion`.
+detalle_cola_vacia() {
+  local ts ejecutables retenidas excluidas edad partes=""
+  if [ ! -s "$ESPERA_CACHE" ]; then
+    refrescar_espera_bg
+    echo "cola vacía"
+    return 0
+  fi
+  IFS=$'\t' read -r ts ejecutables retenidas excluidas <"$ESPERA_CACHE"
+  edad=$(( $(date +%s) - ts ))
+  [ "$edad" -lt "$ESPERA_TTL" ] || refrescar_espera_bg
+  if [ "$ejecutables" -eq 0 ]; then
+    case "$retenidas" in
+      0) ;;
+      1) partes="1 retenida por dependencia" ;;
+      *) partes="$retenidas retenidas por dependencia" ;;
+    esac
+    case "$excluidas" in
+      0) ;;
+      1) partes="${partes:+$partes, }1 excluida por filtro" ;;
+      *) partes="${partes:+$partes, }$excluidas excluidas por filtro" ;;
+    esac
+  fi
+  if [ -n "$partes" ]; then
+    echo "cola vacía: $partes (ver dk --cola)"
+  else
+    echo "cola vacía"
+  fi
 }
 
 # Trae los números de todos los PR abiertos en draft y escribe DRAFT_CACHE
@@ -3657,7 +3728,9 @@ arranque_bucle_ts() {  # arranque_bucle_ts <watch.log>
 #
 # Con una card en `Lista para merge`, `cola.sh` no entrega ninguna otra
 # (DEVKIT-469): DETALLE lo dice con su Clave, "cola detenida: esperando
-# aprobación de <Clave>", para que no se confunda con "cola vacía".
+# aprobación de <Clave>", para que no se confunda con "cola vacía". Sin eso,
+# `detalle_cola_vacia` distingue la cola sin trabajo de la cola donde todo
+# espera (DEVKIT-467).
 #
 # <motivo> (DEVKIT-269): con el bucle vivo y la cola con cards, `watch.sh`
 # puede no tomarlas por un motivo que solo deja en watch.log, una vez
@@ -3716,7 +3789,7 @@ fila_en_espera() {  # fila_en_espera <watch.log> <ahora epoch> [bucle_texto]
     if [ -n "$clave_merge" ]; then
       detalle="cola detenida: esperando aprobación de $clave_merge"
     else
-      detalle="cola vacía"
+      detalle=$(detalle_cola_vacia)
     fi
   fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
@@ -4714,6 +4787,10 @@ run_tests() {
 
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' RETURN
+  # La fila "(en espera)" refresca ESPERA_CACHE en segundo plano (DEVKIT-467):
+  # que ninguna prueba escriba la del contenedor.
+  ESPERA_CACHE="$tmp/espera-global/espera.cache"
+  ESPERA_LOCK="$tmp/espera-global/espera.lock"
 
   # Dobles de notion.sh y gh para la ronda (DEVKIT-61). Responden desde
   # $RONDA_DIR: `card-<Clave>.json`, `pr-view.json` (comentarios del PR) y
@@ -9313,6 +9390,29 @@ FIN
     "cola detenida: esperando aprobación de DEVKIT-30" \
     "$(MERGE_CACHE="$merge_con/merge.cache" MERGE_LOCK="$merge_con/merge.lock" \
         fila_en_espera "$espera_est/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
+  # DEVKIT-467: con la cola sin nada ejecutable, DETALLE dice cuántas esperan.
+  local ret_est="$tmp/en-espera-retenidas"
+  mkdir -p "$ret_est"
+  detalle_con_cuentas() {  # detalle_con_cuentas <ejecutables> <retenidas> <excluidas>
+    printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$@" >"$ret_est/espera.cache"
+    ESPERA_CACHE="$ret_est/espera.cache" ESPERA_LOCK="$ret_est/espera.lock" \
+      MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+      fila_en_espera "$espera_est/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}'
+  }
+  check "fila_en_espera: dos retenidas, las cuenta en vez de cola vacía a secas" \
+    "cola vacía: 2 retenidas por dependencia (ver dk --cola)" "$(detalle_con_cuentas 0 2 0)"
+  check "fila_en_espera: una retenida y una excluida" \
+    "cola vacía: 1 retenida por dependencia, 1 excluida por filtro (ver dk --cola)" \
+    "$(detalle_con_cuentas 0 1 1)"
+  check "fila_en_espera: sin nada en Lista, cola vacía" "cola vacía" "$(detalle_con_cuentas 0 0 0)"
+  check "fila_en_espera: con una ejecutable no anuncia retenidas" "cola vacía" "$(detalle_con_cuentas 1 2 0)"
+  local cola_cuentas="$tmp/cola-cuentas"
+  printf '#!/usr/bin/env bash\n[ "$1" = --espera ] && printf "0\\t3\\t0\\n"\n' >"$cola_cuentas"
+  chmod +x "$cola_cuentas"
+  check "asegurar_espera_cache: caché fría, la llena con cola.sh --espera" "0 3 0" \
+    "$(COLA_BIN="$cola_cuentas" ESPERA_CACHE="$ret_est/fria.cache" ESPERA_LOCK="$ret_est/fria.lock" \
+        asegurar_espera_cache; cut -f2- "$ret_est/fria.cache" | tr '\t' ' ')"
+
   check "fila_en_espera: columna PR (10.º campo) en -, no vacía" "-" \
     "$(MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
         fila_en_espera "$espera_est/watch.log" "$espera_ahora" | awk -F'\t' '{print $10}')"
@@ -11819,6 +11919,7 @@ $card_md"
     # terminal, en cualquier posición junto a --seguir/--foto.
     case " ${2:-} ${3:-} " in *" --todo "*) export DEVKIT_ESTADO_TODO=1 ;; esac
     asegurar_merge_cache
+    asegurar_espera_cache
     # DEVKIT-256: en una tty, `--estado` a secas (o con --seguir, que sigue
     # aceptado como sinónimo sin aviso) entra en seguimiento por defecto;
     # `--foto` fuerza la foto única de siempre. Sin tty (pipe, `$(...)`,

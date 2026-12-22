@@ -6,7 +6,10 @@
 #
 # Uso:
 #   cola.sh          la Clave de la siguiente card, o nada
-#   cola.sh --lista  las primeras diez en ese orden: Clave, grupo y título
+#   cola.sh --lista  las primeras diez en ese orden (Clave, grupo y título), y
+#                    las cards en Lista que no corren, con el motivo
+#   cola.sh --espera cuántas cards en Lista son ejecutables, retenidas y
+#                    excluidas, separadas por tabulador (lo usa `--estado`)
 #   cola.sh --test   autoprueba con fixtures, sin red
 #
 # Orden fijo, hasta cuatro grupos (DEVKIT-128: Backlog se drena siempre que
@@ -22,7 +25,10 @@
 #      ese Estado.
 #   4. Tareas sueltas en `Backlog`, mismo orden que el grupo 2.
 # Una card con algo en `Depende de` que no está `Hecha`, o `Agente` =
-# `humano`, no entra en ninguno de los cuatro grupos. Los grupos 3 y 4 no
+# `humano`, no entra en ninguno de los cuatro grupos. `--lista` igual la
+# muestra si está en `Lista` (DEVKIT-467): toda card en Lista cae en
+# exactamente uno de tres casos -ejecutable, "Retenidas por dependencia" o
+# "Excluidas de la cola", con el dato que le falta-. Los grupos 3 y 4 no
 # necesitan excluir `Por refinar` aparte: ese Estado nunca es `Backlog`, así
 # que el filtro por Estado ya lo deja fuera. Además, a diferencia de los
 # grupos 1 y 2 -que solo leen `Lista`, donde esa definición ya se dio por
@@ -113,6 +119,89 @@ dependencias_hechas() {  # dependencias_hechas <card JSON>
     [ "$estado" = "Hecha" ] || return 1
   done < <(jq -r '.depende[]? // empty' <<<"$item")
   return 0
+}
+
+# Todas las dependencias sin `Hecha` de la card, con su Estado:
+# "DEVKIT-40 (En progreso), DEVKIT-41 (Lista)". A diferencia de
+# `dependencias_hechas`, que corta en la primera porque solo decide si la card
+# entra, esta las recorre todas: es lo que el humano necesita ver
+# (DEVKIT-467). Devuelve 2 si no se pudo leer Notion.
+dependencias_pendientes() {  # dependencias_pendientes <card JSON>
+  local item=$1 dep pagina linea pendientes=()
+  while IFS= read -r dep; do
+    [ -n "$dep" ] || continue
+    if ! pagina=$("$NOTION" pagina "$dep" 2>&1); then
+      err "no pude leer Notion (pagina $dep): $pagina"
+      return 2
+    fi
+    linea=$(jq -r --arg id "$dep" 'select(.estado != "Hecha")
+      | "\(.clave // $id) (\(.estado // "sin Estado"))"' <<<"$pagina")
+    [ -z "$linea" ] || pendientes+=("$linea")
+  done < <(jq -r '.depende[]? // empty' <<<"$item")
+  [ "${#pendientes[@]}" -eq 0 ] || join_coma "${pendientes[@]}"
+}
+
+# Por qué los filtros de la cola dejan fuera a una card en Lista, o vacío si
+# los pasa. Espeja los de los grupos 1 y 2 de `armar_cola`: Nivel Tarea,
+# Agente distinto de humano y, si tiene Padre, que sea una Épica en Lista o En
+# progreso (<abiertas>, sus ids). Una Épica nunca se ejecuta: corren sus hijas.
+motivos_exclusion() {  # motivos_exclusion <card JSON> <abiertas JSON>
+  local item=$1 abiertas=$2 nivel padre pagina motivo motivos=()
+  nivel=$(jq -r '.nivel // empty' <<<"$item")
+  case "$nivel" in
+    Tarea) ;;
+    '') motivos+=("Nivel vacío") ;;
+    Épica) motivos+=("Nivel = Épica: la cola ejecuta sus hijas, no la Épica") ;;
+    *) motivos+=("Nivel = $nivel, no Tarea") ;;
+  esac
+  [ "$(jq -r '.agente // empty' <<<"$item")" != humano ] || motivos+=("Agente = humano")
+  padre=$(jq -r --argjson a "$abiertas" \
+    'if any(.padre[]?; . as $p | $a | index($p)) then empty else .padre[0] // empty end' <<<"$item")
+  if [ -n "$padre" ] && [ "$nivel" != Épica ]; then
+    if ! pagina=$("$NOTION" pagina "$padre" 2>&1); then
+      err "no pude leer Notion (pagina $padre): $pagina"
+      return 2
+    fi
+    motivo=$(jq -r --arg id "$padre" '"Padre \(.clave // $id) "
+      + if .nivel != "Épica" then "no es una Épica"
+        elif .estado == "Lista" or .estado == "En progreso" then "es una Épica de otro proyecto"
+        else "es una Épica en \(.estado // "sin Estado"), no en Lista ni En progreso" end' <<<"$pagina")
+    motivos+=("$motivo")
+  fi
+  [ "${#motivos[@]}" -gt 0 ] || return 0
+  printf '%s' "${motivos[0]}"
+  [ "${#motivos[@]}" -eq 1 ] || printf '; %s' "${motivos[@]:1}"
+}
+
+# Todas las cards en Lista del proyecto, cada una con `clase` (ejecutable,
+# retenida o excluida) y `detalle`. Un filtro sin cumplir gana sobre una
+# dependencia pendiente: esa card no corre aunque la dependencia se cierre.
+clasificar_lista() {  # clasificar_lista <código>
+  local codigo=$1 en_lista abiertas item clase detalle items=()
+  if ! en_lista=$("$NOTION" en-lista "$codigo" 2>&1); then
+    err "no pude leer Notion (en-lista): $en_lista"
+    return 1
+  fi
+  if ! abiertas=$("$NOTION" epicas-abiertas "$codigo" 2>&1); then
+    err "no pude leer Notion (epicas-abiertas): $abiertas"
+    return 1
+  fi
+  abiertas=$(jq -c 'map(.id)' <<<"$abiertas")
+  while IFS= read -r item; do
+    [ -n "$item" ] || continue
+    clase=excluida
+    detalle=$(motivos_exclusion "$item" "$abiertas") || return 1
+    if [ -z "$detalle" ]; then
+      detalle=$(dependencias_pendientes "$item") || return 1
+      if [ -n "$detalle" ]; then clase=retenida; else clase=ejecutable; fi
+    fi
+    items+=("$(jq -c --arg c "$clase" --arg d "$detalle" '. + {clase: $c, detalle: $d}' <<<"$item")")
+  done < <(jq -c 'sort_by(.numero)[]' <<<"$en_lista")
+  if [ "${#items[@]}" -eq 0 ]; then
+    echo '[]'
+  else
+    printf '%s\n' "${items[@]}" | jq -s -c '.'
+  fi
 }
 
 # Todas las cards elegibles, en el orden fijo de la card: grupo 1 (hijas de
@@ -332,12 +421,17 @@ modo_siguiente() {
 }
 
 modo_lista() {
-  local codigo activas cola
+  local codigo activas cola clasificadas resto
   codigo=$(project_code)
   [ -n "$codigo" ] || { err "no encuentro \"project\" en $WS/.devkit/devkit.toml"; exit 1; }
   activas=$("$NOTION" activas "$codigo" 2>&1) || { err "no pude leer Notion: $activas"; exit 1; }
   cola=$(armar_cola "$activas") || exit 1
-  jq -r '.[:10][] | "\(.clave)\t\(.grupo)\t\(.titulo // "")"' <<<"$cola" |
+  clasificadas=$(clasificar_lista "$codigo") || exit 1
+  # Diez filas, pero nunca se recorta una card en Lista: quedaría sin
+  # aparecer en ningún grupo (DEVKIT-467). Las de Lista van antes que las de
+  # Backlog, así que basta con estirar el tope.
+  jq -r '([.[] | select(.origen != "backlog")] | length) as $n
+    | .[:([10, $n] | max)][] | "\(.clave)\t\(.grupo)\t\(.titulo // "")"' <<<"$cola" |
     while IFS=$'\t' read -r clave grupo titulo; do
       # %-14s de printf rellena por bytes, no por caracteres: un grupo con
       # acento (p.ej. "(sin Épica)") queda un espacio corto (DEVKIT-119, H3
@@ -346,6 +440,39 @@ modo_lista() {
       [ "$relleno" -ge 1 ] || relleno=1
       printf '%-12s %s%*s%s\n' "$clave" "$grupo" "$relleno" "" "$(printf '%s' "$titulo" | cut -c1-60)"
     done
+  # Lo que está en Lista y no en la cola. Una "ejecutable" que no está en la
+  # cola cambió entre las dos consultas: se muestra igual, nunca se pierde.
+  resto=$(jq -c --argjson cola "$cola" '($cola | map(.clave)) as $en_cola
+    | map(select(.clave as $c | $en_cola | index($c) | not)
+          | if .clase == "ejecutable"
+            then .clase = "excluida" | .detalle = "no entró a la cola en esta consulta; vuelve a correr dk --cola"
+            else . end)' <<<"$clasificadas")
+  seccion_lista "$resto" retenida "Retenidas por dependencia:" "depende de "
+  seccion_lista "$resto" excluida "Excluidas de la cola:" ""
+}
+
+# Una sección de --lista, o nada si no tiene cards.
+seccion_lista() {  # seccion_lista <JSON> <clase> <encabezado> <prefijo>
+  local filas clave detalle
+  filas=$(jq -r --arg c "$2" '.[] | select(.clase == $c) | "\(.clave)\t\(.detalle)"' <<<"$1")
+  [ -n "$filas" ] || return 0
+  printf '\n%s\n' "$3"
+  while IFS=$'\t' read -r clave detalle; do
+    printf '%-12s %s%s\n' "$clave" "$4" "$detalle"
+  done <<<"$filas"
+}
+
+# "<ejecutables>\t<retenidas>\t<excluidas>" de las cards en Lista, para la
+# fila "(en espera)" de `--estado` (DEVKIT-467). No arma la cola: así no paga
+# las consultas de Backlog. Las Épicas no cuentan como excluidas: una Épica en
+# Lista no es una card a la que le falte un dato.
+modo_espera() {
+  local codigo clasificadas
+  codigo=$(project_code)
+  [ -n "$codigo" ] || { err "no encuentro \"project\" en $WS/.devkit/devkit.toml"; exit 1; }
+  clasificadas=$(clasificar_lista "$codigo") || exit 1
+  jq -r 'def n($c): map(select(.clase == $c)) | length;
+    "\(n("ejecutable"))\t\(n("retenida"))\t\(map(select(.nivel != "Épica")) | n("excluida"))"' <<<"$clasificadas"
 }
 
 run_tests() {
@@ -391,11 +518,22 @@ case "$1 $2" in
       {"id":"card-92","clave":"DEVKIT-92","estado":"Lista","prioridad":"alta","orden":1,"agente":"humano","depende":[],"titulo":"solo humano"}
     ]' ;;
   "pagina card-40")
-    echo '{"estado":"En progreso"}' ;;
+    echo '{"clave":"DEVKIT-40","estado":"En progreso"}' ;;
   "epicas-backlog DEVKIT")
     echo '[]' ;;
   "sueltas-backlog DEVKIT")
     echo '[]' ;;
+  "en-lista DEVKIT")
+    echo '[
+      {"id":"epica-50","numero":50,"clave":"DEVKIT-50","nivel":"Épica","agente":"claude","padre":[],"depende":[]},
+      {"id":"card-51","numero":51,"clave":"DEVKIT-51","nivel":"Tarea","agente":"claude","padre":["epica-50"],"depende":[]},
+      {"id":"card-52","numero":52,"clave":"DEVKIT-52","nivel":"Tarea","agente":"claude","padre":["epica-50"],"depende":["card-40"]},
+      {"id":"card-90","numero":90,"clave":"DEVKIT-90","nivel":"Tarea","agente":"claude","padre":[],"depende":[]},
+      {"id":"card-91","numero":91,"clave":"DEVKIT-91","nivel":"Tarea","agente":"claude","padre":[],"depende":[]},
+      {"id":"card-92","numero":92,"clave":"DEVKIT-92","nivel":"Tarea","agente":"humano","padre":[],"depende":[]}
+    ]' ;;
+  "epicas-abiertas DEVKIT")
+    echo '[{"id":"epica-50"}]' ;;
 esac
 FIN
   chmod +x "$notion_fake"
@@ -422,17 +560,25 @@ FIN
   check "hija de Épica en Lista antes que suelta de mayor prioridad" "DEVKIT-51" "$got"
 
   # Depende de sin cerrar (DEVKIT-52 depende de card-40, "En progreso", no
-  # Hecha) se salta: no aparece ni en --lista.
+  # Hecha) se salta de la cola, pero --lista la muestra con su motivo
+  # (DEVKIT-467). Las elegibles son el primer bloque, hasta la línea en blanco.
   got=$(env "${entorno[@]}" bash "$HERE/cola.sh" --lista)
-  check "Depende de sin cerrar se salta, ni siquiera en --lista" no \
-    "$(grep -q 'DEVKIT-52' <<<"$got" && echo si || echo no)"
-  check "Agente=humano se salta, ni siquiera en --lista" no \
-    "$(grep -q 'DEVKIT-92' <<<"$got" && echo si || echo no)"
+  check "--lista: Depende de sin cerrar sale en Retenidas, con Clave y Estado" \
+    "Retenidas por dependencia:
+DEVKIT-52    depende de DEVKIT-40 (En progreso)" \
+    "$(sed -n '/^Retenidas/,/^$/p' <<<"$got" | sed '/^$/d')"
+  check "--lista: Agente=humano y la Épica salen en Excluidas, con el motivo" \
+    "Excluidas de la cola:
+DEVKIT-50    Nivel = Épica: la cola ejecuta sus hijas, no la Épica
+DEVKIT-92    Agente = humano" \
+    "$(sed -n '/^Excluidas/,$p' <<<"$got")"
   check "--lista: orden completo, hijas de la Épica y luego las sueltas por Prioridad" \
     "DEVKIT-51
 DEVKIT-90
 DEVKIT-91" \
-    "$(cut -d' ' -f1 <<<"$got" | tr -s ' ')"
+    "$(sed '/^$/,$d' <<<"$got" | cut -d' ' -f1)"
+  check "--espera: ejecutables, retenidas y excluidas (sin contar la Épica)" \
+    "$(printf '3\t1\t1')" "$(env "${entorno[@]}" bash "$HERE/cola.sh" --espera)"
   check "--lista: el grupo de una hija es la Clave de su Épica" si \
     "$(grep 'DEVKIT-51' <<<"$got" | grep -q 'DEVKIT-50' && echo si || echo no)"
   check "--lista: el grupo de una suelta es (sin Épica)" si \
@@ -492,7 +638,7 @@ FIN
     "DEVKIT-51
 DEVKIT-90
 DEVKIT-91" \
-    "$(cut -d' ' -f1 <<<"$got" | tr -s ' ')"
+    "$(sed '/^$/,$d' <<<"$got" | cut -d' ' -f1)"
 
   # Un task-start vivo para una card en Lista corta igual, sin necesidad de
   # que nada esté todavía En progreso (misma detección que task-next.sh).
@@ -615,6 +761,8 @@ case "\$1 \$2" in
     echo ok ;;
   "comentar epica-300")
     echo ok ;;
+  "en-lista DEVKIT"|"epicas-abiertas DEVKIT")
+    echo '[]' ;;
 esac
 FIN
   chmod +x "$notion_backlog"
@@ -768,15 +916,76 @@ FIN
   check "Backlog: grupo 4 no comenta en ninguna Épica" 0 \
     "$(grep -c '^comentar epica-' "$llamadas_grupo4")"
 
+  # DEVKIT-467: toda card en Lista cae en un grupo. Ninguna es ejecutable:
+  # DEVKIT-60 espera dos dependencias (una tercera ya está Hecha), DEVKIT-61 no
+  # tiene Nivel y es de humano, DEVKIT-62 cuelga de una Épica en Backlog y
+  # DEVKIT-63 cuelga de una Tarea.
+  local notion_retenidas="$tmp/notion-retenidas"
+  cat >"$notion_retenidas" <<'FIN'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "activas DEVKIT"|"epicas-backlog DEVKIT"|"sueltas-backlog DEVKIT"|"epicas-abiertas DEVKIT")
+    echo '[]' ;;
+  "sueltas DEVKIT")
+    echo '[{"id":"card-60","clave":"DEVKIT-60","estado":"Lista","prioridad":"alta","orden":1,"agente":"claude","depende":["card-40","card-41","card-42"],"titulo":"retenida"}]' ;;
+  "en-lista DEVKIT")
+    echo '[
+      {"id":"card-60","numero":60,"clave":"DEVKIT-60","nivel":"Tarea","agente":"claude","padre":[],"depende":["card-40","card-41","card-42"]},
+      {"id":"card-61","numero":61,"clave":"DEVKIT-61","nivel":null,"agente":"humano","padre":[],"depende":[]},
+      {"id":"card-62","numero":62,"clave":"DEVKIT-62","nivel":"Tarea","agente":"claude","padre":["epica-70"],"depende":[]},
+      {"id":"card-63","numero":63,"clave":"DEVKIT-63","nivel":"Tarea","agente":"claude","padre":["card-40"],"depende":[]}
+    ]' ;;
+  "pagina card-40") echo '{"clave":"DEVKIT-40","nivel":"Tarea","estado":"En progreso"}' ;;
+  "pagina card-41") echo '{"clave":"DEVKIT-41","nivel":"Tarea","estado":"Lista"}' ;;
+  "pagina card-42") echo '{"clave":"DEVKIT-42","nivel":"Tarea","estado":"Hecha"}' ;;
+  "pagina epica-70") echo '{"clave":"DEVKIT-70","nivel":"Épica","estado":"Backlog"}' ;;
+esac
+FIN
+  chmod +x "$notion_retenidas"
+  local env_ret=(DEVKIT_NOTION_BIN="$notion_retenidas" DEVKIT_WS="$ws" DEVKIT_PS_BIN="$ps_libre")
+  got=$(env "${env_ret[@]}" bash "$HERE/cola.sh")
+  check "una card retenida no la entrega la cola" "" "$got"
+  got=$(env "${env_ret[@]}" bash "$HERE/cola.sh" --lista)
+  check "--lista: dos dependencias pendientes, muestra ambas y no la Hecha" \
+    "DEVKIT-60    depende de DEVKIT-40 (En progreso), DEVKIT-41 (Lista)" \
+    "$(grep '^DEVKIT-60' <<<"$got")"
+  check "--lista: Nivel vacío y Agente humano, muestra los dos datos" \
+    "DEVKIT-61    Nivel vacío; Agente = humano" "$(grep '^DEVKIT-61' <<<"$got")"
+  check "--lista: Padre que es una Épica en Backlog" \
+    "DEVKIT-62    Padre DEVKIT-70 es una Épica en Backlog, no en Lista ni En progreso" \
+    "$(grep '^DEVKIT-62' <<<"$got")"
+  check "--lista: Padre que no es una Épica" \
+    "DEVKIT-63    Padre DEVKIT-40 no es una Épica" "$(grep '^DEVKIT-63' <<<"$got")"
+  check "--lista: las cuatro cards en Lista aparecen una sola vez" 4 \
+    "$(grep -cE '^DEVKIT-6[0-3] ' <<<"$got")"
+  check "--espera: sin ejecutables, una retenida y tres excluidas" \
+    "$(printf '0\t1\t3')" "$(env "${env_ret[@]}" bash "$HERE/cola.sh" --espera)"
+
+  # Más de diez cards en Lista: ninguna se recorta de --lista.
+  local notion_muchas="$tmp/notion-muchas"
+  cat >"$notion_muchas" <<'FIN'
+#!/usr/bin/env bash
+filas=$(jq -nc '[range(101; 113) | {id: "card-\(.)", numero: ., clave: "DEVKIT-\(.)", nivel: "Tarea",
+  estado: "Lista", agente: "claude", orden: ., padre: [], depende: []}]')
+case "$1 $2" in
+  "sueltas DEVKIT"|"en-lista DEVKIT") echo "$filas" ;;
+  *) echo '[]' ;;
+esac
+FIN
+  chmod +x "$notion_muchas"
+  got=$(env DEVKIT_NOTION_BIN="$notion_muchas" DEVKIT_WS="$ws" DEVKIT_PS_BIN="$ps_libre" bash "$HERE/cola.sh" --lista)
+  check "--lista: doce cards ejecutables en Lista, salen las doce" 12 "$(grep -c '^DEVKIT-1' <<<"$got")"
+
   return $fail
 }
 
 case "${1:-}" in
   --lista) modo_lista ;;
+  --espera) modo_espera ;;
   --test) run_tests ;;
   '') modo_siguiente ;;
   *)
-    err "uso: cola.sh [--lista|--test]"
+    err "uso: cola.sh [--lista|--espera|--test]"
     exit 64
     ;;
 esac
