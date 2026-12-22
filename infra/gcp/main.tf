@@ -26,11 +26,13 @@ provider "google" {
 
 resource "google_compute_network" "devkit" {
   name                    = var.network_name
+  description             = "Red dedicada a la instancia de devkit"
   auto_create_subnetworks = false
 }
 
 resource "google_compute_subnetwork" "devkit" {
   name          = var.subnet_name
+  description   = "Subred unica, en la region de la VM"
   region        = var.region
   network       = google_compute_network.devkit.id
   ip_cidr_range = var.subnet_cidr
@@ -39,6 +41,7 @@ resource "google_compute_subnetwork" "devkit" {
 # Única regla de entrada: SSH desde el rango de IAP.
 resource "google_compute_firewall" "ssh_desde_iap" {
   name          = var.firewall_name
+  description   = "SSH solo desde el rango de IAP"
   network       = google_compute_network.devkit.id
   direction     = "INGRESS"
   source_ranges = ["35.235.240.0/20"]
@@ -53,6 +56,7 @@ resource "google_compute_firewall" "ssh_desde_iap" {
 # Sin bloque `service_account`: la VM nace sin cuenta de servicio.
 resource "google_compute_instance" "devkit" {
   name         = var.instance_name
+  description  = "Instancia de devkit para desarrollar el propio template"
   machine_type = var.machine_type
   zone         = var.zone
   tags         = [var.network_tag]
