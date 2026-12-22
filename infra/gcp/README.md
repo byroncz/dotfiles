@@ -89,13 +89,21 @@ gcloud compute instances start devkit --project=devkit-dcz \
 ```
 
 No hace falta nada más: el script de arranque (`startup.sh`) espera a Docker y
-corre `devkit up` como el dueño de `~/.devkit`. Si los contenedores ya están
-arriba, no los toca.
+levanta los contenedores. Lo que hace depende de si `dev` ya existe:
 
-**Guarda tu trabajo antes de apagar** (commit y push). `devkit up` reconstruye
-la imagen si algo cambió, por ejemplo una versión nueva de una extensión
-declarada `latest`; en ese caso recrea el contenedor `dev` y se pierde lo no
-commiteado fuera de `sandbox.local/`.
+| Al arrancar | Qué hace |
+|---|---|
+| `dev` existe | `docker start` de `proxy` y `dev`. No reconstruye ni recrea `dev`: `/workspace` queda como estaba. |
+| `dev` existe y falta `proxy`, o quedó en `net-open` | Recrea solo `proxy`, con la lista blanca, y arranca `dev`. |
+| `dev` no existe | `devkit up`, como el dueño de `~/.devkit`. |
+
+El arranque no aplica cambios del template, de `apt` ni de extensiones. Para
+eso corre `devkit up` o `devkit recreate` a mano, **después de commitear y
+pushear**: si la imagen cambió, `dev` se recrea y se pierde lo no commiteado
+fuera de `sandbox.local/`.
+
+El script que corre la VM está en sus metadatos, no en el disco: un cambio en
+`startup.sh` llega con `terraform apply`, que actualiza la VM sin recrearla.
 
 Si tras unos minutos los contenedores no aparecen, mira el log desde la VM:
 
