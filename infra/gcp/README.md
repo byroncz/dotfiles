@@ -72,6 +72,10 @@ El orden importa. Antes, copia fuera de la VM lo que quieras conservar: el
 disco se borra con ella.
 
 ```sh
+PROJECT=devkit-dcz
+# En un Cloud Shell o un clon nuevo, `destroy` necesita antes el backend.
+terraform init -backend-config="bucket=$PROJECT-tfstate"
+
 # 1. Borra la VM, la regla, la subred y la red.
 terraform destroy -var="project_id=$PROJECT"
 
