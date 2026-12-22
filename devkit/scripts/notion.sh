@@ -49,6 +49,10 @@
 #   notion.sh sueltas <código>                Tareas del proyecto en Lista
 #                                             sin Padre, como lista JSON
 #                                             (grupo 2 de `cola.sh`, DEVKIT-119)
+#   notion.sh en-lista <código>               todas las cards del proyecto en
+#                                             Lista, sin importar Nivel, Agente
+#                                             ni Padre, como lista JSON (lo que
+#                                             `cola.sh` clasifica, DEVKIT-467)
 #   notion.sh criterios <page_id>             texto de la sección "Criterios
 #                                             de aceptación" de la página
 #   notion.sh contenido <page_id>             toda la página en Markdown
@@ -565,6 +569,19 @@ cmd_sueltas() {  # cmd_sueltas <código>
             {property: "Nivel", select: {equals: "Tarea"}},
             {property: "Estado", select: {equals: "Lista"}},
             {property: "Padre", relation: {is_empty: true}}]}')") || return
+  jq -c --arg codigo "$codigo" "map($NORMALIZA)" <<<"$filas"
+}
+
+# Todas las cards en Lista (DEVKIT-467): sin filtrar Nivel, Agente ni Padre,
+# porque `cola.sh` necesita justo las que esos filtros dejan fuera para decirle
+# al humano por qué.
+cmd_en_lista() {  # cmd_en_lista <código>
+  local codigo=$1 proy filas
+  proy=$(proyecto_id "$codigo") || return
+  [ -n "$proy" ] || { err "no hay proyecto con Código $codigo"; return 1; }
+  filas=$(query_all "$(db_id tareas)" "$(jq -nc --arg p "$proy" \
+    '{and: [{property: "Proyecto", relation: {contains: $p}},
+            {property: "Estado", select: {equals: "Lista"}}]}')") || return
   jq -c --arg codigo "$codigo" "map($NORMALIZA)" <<<"$filas"
 }
 
@@ -1235,6 +1252,13 @@ $(epica epica-51 51 Lista)],\"has_more\":false}"
     '{"and":[{"property":"Proyecto","relation":{"contains":"proy-1"}},{"property":"Nivel","select":{"equals":"Tarea"}},{"property":"Estado","select":{"equals":"Lista"}},{"property":"Padre","relation":{"is_empty":true}}]}' \
     "$(grep 'dbtareas' "$tmp/llamadas" | tail -1 | cut -d' ' -f3- | jq -c .filter)"
 
+  # en-lista (DEVKIT-467): sin filtro de Nivel, Agente ni Padre.
+  got=$(env "${entorno[@]}" bash "$HERE/notion.sh" en-lista DEVKIT)
+  check "en-lista: devuelve las filas normalizadas" "DEVKIT-70" "$(jq -r '.[0].clave' <<<"$got")"
+  check "en-lista: el filtro es solo Proyecto y Estado Lista" \
+    '{"and":[{"property":"Proyecto","relation":{"contains":"proy-1"}},{"property":"Estado","select":{"equals":"Lista"}}]}' \
+    "$(grep 'dbtareas' "$tmp/llamadas" | tail -1 | cut -d' ' -f3- | jq -c .filter)"
+
   # epicas-backlog / sueltas-backlog (DEVKIT-122): grupos 3 y 4 de `cola.sh`,
   # sin bandera desde DEVKIT-128, misma forma que `epicas-abiertas` y
   # `sueltas` pero acotadas a Estado Backlog.
@@ -1283,6 +1307,7 @@ case "${1:-}" in
   reemplazar-doc) cmd_reemplazar_doc "${2:?page_id}" "${3:-}" "${4:-}" ;;
   hijas) cmd_hijas "${2:?page_id}" ;;
   sueltas) cmd_sueltas "${2:?código}" ;;
+  en-lista) cmd_en_lista "${2:?código}" ;;
   criterios) cmd_criterios "${2:?page_id}" ;;
   contenido) cmd_contenido "${2:?page_id}" ;;
   comentarios) cmd_comentarios "${2:?page_id}" ;;
