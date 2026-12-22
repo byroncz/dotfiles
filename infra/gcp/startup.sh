@@ -23,11 +23,30 @@ until docker info >/dev/null 2>&1; do
   sleep 2
 done
 
-# `devkit up` construye la imagen y recrea lo que haya cambiado: con los dos
-# contenedores arriba no se llama, para no reiniciar nada.
-arriba() { [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = true ]; }
-if arriba "devkit-$DEVKIT_PROJECT" && arriba "devkit-$DEVKIT_PROJECT-proxy"; then
-  echo "devkit-startup: $DEVKIT_PROJECT ya está arriba; no se toca"
+# Con `dev` ya creado no se llama `devkit up` (DEVKIT-458): reconstruye la
+# imagen y, si cambió, recrea `dev`, y /workspace no es un volumen. Cuenta que
+# exista, no que corra: tras apagar la VM los contenedores quedan en `exited`.
+# `docker start` no hace nada con uno que ya está arriba.
+dev="devkit-$DEVKIT_PROJECT"
+proxy="$dev-proxy"
+existe() { docker container inspect "$1" >/dev/null 2>&1; }
+# `devkit net-open` vale por una sesión: ese proxy no se vuelve a levantar.
+red_abierta() {
+  docker container inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$proxy" |
+    grep -qx 'DEVKIT_NET_OPEN=1'
+}
+
+if existe "$dev"; then
+  if ! existe "$proxy" || red_abierta; then
+    # Solo el proxy: `--no-deps` deja `dev` fuera.
+    runuser -u "$DEVKIT_USER" -- env HOME="$home" docker compose \
+      --project-directory "$home/.devkit/$DEVKIT_PROJECT" \
+      up -d --no-deps --force-recreate proxy
+  else
+    docker start "$proxy" >/dev/null
+  fi
+  docker start "$dev" >/dev/null
+  echo "devkit-startup: $DEVKIT_PROJECT arriba sin reconstruir"
   exit 0
 fi
 
