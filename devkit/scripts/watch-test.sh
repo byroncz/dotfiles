@@ -2524,4 +2524,134 @@ check_igual "H6: atender_fix corta en alto sin consultar el PR ni reintentar" 1 
 check_igual "H6: atender_fix también desmarca la clave que ya había puesto caso_fix" "" \
   "$(grep -xF 'fix:9:abc1234' "$FIX_ALTO/run/launched" 2>/dev/null)"
 
+# --- Cola detenida esperando aprobación: aviso y alarma (DEVKIT-470) --------
+# `pr.json` es el PR simulado; `pr comment` le agrega el comentario, así cada
+# proceso nuevo ve lo que el anterior publicó, como en GitHub.
+ESPERA=$(mktemp -d -p "$TMP")
+mkdir -p "$ESPERA/run" "$ESPERA/bin" "$ESPERA/ws/.devkit"
+printf 'project = "DEVKIT"\n' >"$ESPERA/ws/.devkit/devkit.toml"
+git init -q "$ESPERA/ws"
+ESPERA_URL=https://github.com/o/r/pull/90
+cat >"$ESPERA/notion.sh" <<'FIN'
+#!/usr/bin/env bash
+case "$1" in
+  activas) cat "$ESPERA_DIR/activas.json" ;;
+  epicas-abiertas) echo '[]' ;;
+esac
+FIN
+cat >"$ESPERA/bin/gh" <<'FIN'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "pr view") cat "$ESPERA_DIR/pr.json" ;;
+  "pr comment")
+    [ -z "${ESPERA_GH_FALLA:-}" ] || exit 1
+    printf '%s\n' "$5" >>"$ESPERA_DIR/comentarios"
+    jq -c --arg b "$5" --arg t "$(date -u +%FT%TZ)" \
+      '.comments += [{author: {login: "bot"}, createdAt: $t, body: $b}]' \
+      "$ESPERA_DIR/pr.json" >"$ESPERA_DIR/pr.tmp" && mv "$ESPERA_DIR/pr.tmp" "$ESPERA_DIR/pr.json" ;;
+  "pr list") ;;
+  "api user") echo bot ;;
+  "api repos/{owner}/{repo}")
+    case "$4" in .owner.type) echo User ;; .owner.login) echo humano ;; esac ;;
+  *) exit 1 ;;
+esac
+FIN
+chmod +x "$ESPERA/notion.sh" "$ESPERA/bin/gh"
+
+espera_activas() {  # espera_activas <Estado de DEVKIT-90>
+  jq -nc --arg e "$1" --arg u "$ESPERA_URL" \
+    '[{clave: "DEVKIT-90", estado: $e, nivel: "Tarea", tipo: "bug", pr: $u}]' >"$ESPERA/activas.json"
+}
+# espera_pr <fecha del informe OK> [filtro jq sobre el PR]
+espera_pr() {
+  jq -nc --arg t "$1" '{state: "OPEN", isDraft: false, mergeable: "MERGEABLE",
+    reviewDecision: "REVIEW_REQUIRED", comments: [],
+    reviews: [{author: {login: "bot"}, state: "COMMENTED", submittedAt: $t,
+               body: "<!-- devkit-review sha=a1 verdict=OK -->"}]}' |
+    jq -c "${2:-.}" >"$ESPERA/pr.json"
+}
+espera_limpiar() { rm -f "$ESPERA/comentarios" "$ESPERA/run/launched" "$ESPERA/run/modo" "$ESPERA/watch.log"; }
+# espera_pasada [--hook...]: acumula la salida en watch.log.
+espera_pasada() {
+  env ESPERA_DIR="$ESPERA" PATH="$ESPERA/bin:$PATH" GH_TOKEN=x DEVKIT_RUN_DIR="$ESPERA/run" \
+    DEVKIT_WS="$ESPERA/ws" DEVKIT_NOTION_BIN="$ESPERA/notion.sh" DEVKIT_COLA_BIN=true \
+    bash "$WATCH" "${@:---espera-aprobacion}" >>"$ESPERA/watch.log" 2>&1
+}
+avisos() { cat "$ESPERA/comentarios" 2>/dev/null | grep -c 'devkit-espera'; }
+alarmas() { grep -cE 'ALARMA: cola detenida [0-9]+ min esperando aprobación de DEVKIT-90$' "$ESPERA/watch.log" 2>/dev/null || true; }
+hace_horas() { date -u -d "$1 hours ago" +%FT%TZ; }
+
+espera_limpiar; espera_activas "Lista para merge"; espera_pr "$(hace_horas 2)"
+espera_pasada
+check_igual "espera: la cola detenida avisa en el PR" 1 "$(avisos)"
+check_igual "espera: el aviso menciona al revisor y nombra la card" \
+  "@humano La cola del devkit está detenida: **DEVKIT-90** espera tu aprobación." \
+  "$(head -1 "$ESPERA/comentarios")"
+check_igual "espera: el aviso trae el enlace del PR" 1 \
+  "$(grep -cF "Aprueba el PR: $ESPERA_URL" "$ESPERA/comentarios")"
+check_igual "espera: pasado el umbral, queda la alarma" 1 "$(alarmas)"
+check_igual "espera: la alarma cuenta los minutos desde el informe" 1 \
+  "$(grep -cE 'cola detenida 12[0-9] min' "$ESPERA/watch.log")"
+espera_pasada
+check_igual "espera: la pasada siguiente no repite el aviso" 1 "$(avisos)"
+check_igual "espera: la pasada siguiente no repite la alarma" 1 "$(alarmas)"
+# Un `devkit recreate` borra `launched`: el aviso no se repite, está en el PR.
+rm -f "$ESPERA/run/launched"; espera_pasada
+check_igual "espera: tras un recreate no repite el aviso" 1 "$(avisos)"
+
+# La aprobación llega: sin `launched` que la tape, ni aviso ni alarma.
+rm -f "$ESPERA/run/launched" "$ESPERA/watch.log"
+jq -c '.reviewDecision = "APPROVED" | .comments = []' "$ESPERA/pr.json" >"$ESPERA/pr.tmp" &&
+  mv "$ESPERA/pr.tmp" "$ESPERA/pr.json"
+espera_pasada
+check_igual "espera: aprobado, no avisa" 1 "$(avisos)"
+check_igual "espera: aprobado, deja de regir la alarma" 0 "$(alarmas)"
+
+espera_limpiar
+espera_pr "$(hace_horas 2)" '.reviewDecision = "" | .reviews += [{author: {login: "humano"}, state: "APPROVED", body: ""}]'
+espera_pasada
+check_igual "espera: sin regla de reviews, un approve humano también cuenta" "0 0" "$(avisos) $(alarmas)"
+
+espera_limpiar; espera_pr "$(hace_horas 2)" '.state = "MERGED"'; espera_pasada
+check_igual "espera: PR mergeado, ni aviso ni alarma" "0 0" "$(avisos) $(alarmas)"
+espera_limpiar; espera_pr "$(hace_horas 2)" '.mergeable = "CONFLICTING"'; espera_pasada
+check_igual "espera: PR en conflicto, aprobarlo no destraba: nada" "0 0" "$(avisos) $(alarmas)"
+espera_limpiar; espera_pr "$(hace_horas 2)" '.isDraft = true'; espera_pasada
+check_igual "espera: PR draft, nada" "0 0" "$(avisos) $(alarmas)"
+
+espera_limpiar; espera_activas "Revisión automática"; espera_pr "$(hace_horas 2)"; espera_pasada
+check_igual "espera: sin cards en Lista para merge, nada" "0 0" "$(avisos) $(alarmas)"
+
+espera_limpiar; espera_activas "Lista para merge"; printf pausa >"$ESPERA/run/modo"; espera_pasada
+check_igual "espera: en pausa la cola no espera una aprobación: nada" "0 0" "$(avisos) $(alarmas)"
+
+espera_limpiar; espera_pr "$(hace_horas 0)"; espera_pasada
+check_igual "espera: recién aprobado por el revisor, avisa sin alarma" "1 0" "$(avisos) $(alarmas)"
+DEVKIT_WATCH_APPROVAL_AGE=0 espera_pasada
+check_igual "espera: el umbral es configurable" 1 "$(alarmas)"
+
+# Un informe posterior al aviso es otro episodio (la card volvió atrás y el
+# revisor la aprobó de nuevo).
+jq -c '.reviews[0].submittedAt = "2999-01-01T00:00:00Z"' "$ESPERA/pr.json" >"$ESPERA/pr.tmp" &&
+  mv "$ESPERA/pr.tmp" "$ESPERA/pr.json"
+espera_pasada
+check_igual "espera: un informe nuevo abre otro episodio y vuelve a avisar" 2 "$(avisos)"
+
+espera_limpiar; espera_pr "$(hace_horas 0)"
+printf 'project = "DEVKIT"\nreviewer = "otra-persona"\n' >"$ESPERA/ws/.devkit/devkit.toml"
+espera_pasada
+check_igual "espera: reviewer de devkit.toml manda sobre el dueño del repo" 1 \
+  "$(grep -c '^@otra-persona ' "$ESPERA/comentarios")"
+printf 'project = "DEVKIT"\n' >"$ESPERA/ws/.devkit/devkit.toml"
+
+espera_limpiar; espera_pr "$(hace_horas 0)"
+ESPERA_GH_FALLA=1 espera_pasada; ESPERA_GH_FALLA=1 espera_pasada
+check_igual "espera: si no puede comentar, una sola alarma" 1 \
+  "$(grep -c 'ALARMA: no pude comentar' "$ESPERA/watch.log")"
+espera_pasada
+check_igual "espera: y reintenta en la pasada siguiente" 1 "$(avisos)"
+
+espera_limpiar; espera_pr "$(hace_horas 2)"; espera_pasada --pasada-n 2
+check_igual "espera: el bucle real avisa y alarma una vez en dos pasadas" "1 1" "$(avisos) $(alarmas)"
+
 exit $fail
