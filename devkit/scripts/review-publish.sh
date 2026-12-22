@@ -28,6 +28,18 @@
 # `--conservar` lo deja -en `.devkit/review-<N>.md`, también cuando vino por
 # `stdin`-, para depurar un informe que falló al publicarse.
 #
+# Criterios sin verificar (DEVKIT-471): cada fila de la tabla que no se
+# comprobó dice por qué, y este script lo exige.
+#   No verificado (humano)    nada del contenedor lo comprueba. No bloquea.
+#   No verificado (permisos)  había un comando y el perfil lo rechazó. Nunca
+#                             sale OK: el informe se publica como CAMBIOS y,
+#                             si no queda nada más que corregir (ni `Falla`
+#                             ni hallazgo alta o media), la card pasa a
+#                             Bloqueada con task-block.sh. No va a task-fix:
+#                             el perfil sale de los scripts instalados, no de
+#                             la rama, así que el corrector no puede abrirlo
+#                             y el ciclo se repetiría.
+#
 # Último paso, siempre: `touch /run/devkit/poke` (DEVKIT-108), para que
 # watch.sh no espere el resto del intervalo antes de decidir sobre este PR
 # otra vez (CAMBIOS -> task-fix, OK -> documentar). Con el bucle mismo
@@ -39,6 +51,7 @@ WS="${DEVKIT_WS:-/workspace}"
 RUN_DIR="${DEVKIT_RUN_DIR:-/run/devkit}"
 NOTION="${DEVKIT_NOTION_BIN:-$HERE/notion.sh}"
 GH="${DEVKIT_GH_BIN:-gh}"
+TASK_BLOCK="${DEVKIT_TASK_BLOCK_BIN:-$HERE/task-block.sh}"
 WORKTREE_DIR="${DEVKIT_REVIEW_WORKTREE_DIR:-/tmp}"
 
 err() { printf 'review-publish: %s\n' "$*" >&2; }
@@ -104,6 +117,50 @@ awk '
   { print }
 ' "$archivo" > "$archivo.norm" && mv "$archivo.norm" "$archivo"
 
+# --- Criterios sin verificar (DEVKIT-471) -----------------------------------
+# Las filas de la tabla de Criterios, con la `\|` de una celda escondida para
+# que no cuente como separador de columna.
+filas_criterios=$(awk '
+  /^### Criterios de aceptaci/ { activo = 1; next }
+  /^##/ || /^<!-- devkit-findings -->/ { activo = 0 }
+  activo && /^[[:space:]]*\|/ { gsub(/\\\|/, "\001"); print }
+' "$archivo")
+sin_causa=$(awk -F'|' '
+  { estado = $3; gsub(/[*`]/, "", estado); gsub(/^[[:space:]]+|[[:space:]]+$/, "", estado) }
+  estado ~ /^No verificado/ && estado != "No verificado (humano)" && estado != "No verificado (permisos)"
+' <<<"$filas_criterios")
+if [ -n "$sin_causa" ]; then
+  err "cada criterio sin verificar lleva su causa: \"No verificado (permisos)\" o \"No verificado (humano)\". Corrige estas filas y repite:"
+  printf '%s\n' "$sin_causa" | tr '\001' '|' >&2
+  exit 1
+fi
+# filas_con <texto>: filas que lo nombran en cualquier columna, sin contar
+# negritas ni comillas invertidas. Ante la duda, no hay OK.
+filas_con() {
+  awk -v texto="$1" '{ limpia = $0; gsub(/[*`]/, "", limpia) } index(limpia, texto)' <<<"$filas_criterios"
+}
+filas_permisos=$(filas_con 'No verificado (permisos)')
+bloquear_por_permisos=0
+if [ -n "$filas_permisos" ]; then
+  hay_falla=$(awk -F'|' '$3 ~ /^[[:space:]*`]*Falla/' <<<"$filas_criterios")
+  hay_hallazgo=$(sed -n '/<!-- devkit-findings -->/,/<!-- \/devkit-findings -->/p' "$archivo" \
+    | grep -E '^H[0-9]+[[:space:]]*\|[[:space:]]*(alta|media)[[:space:]]*\|')
+  [ -n "$hay_falla$hay_hallazgo" ] || bloquear_por_permisos=1
+  if [ "$verdict" = OK ]; then
+    verdict=CAMBIOS
+    awk '
+      !marcado && sub(/verdict=OK -->/, "verdict=CAMBIOS -->") { marcado = 1 }
+      /^### Veredicto/ { print; en_veredicto = 1; next }
+      en_veredicto && NF {
+        print "**CAMBIOS** (puesto por review-publish.sh): hay criterios en `No verificado (permisos)`, así que no puede salir OK. El revisor había escrito:"
+        print ""
+        en_veredicto = 0
+      }
+      { print }
+    ' "$archivo" > "$archivo.norm" && mv "$archivo.norm" "$archivo"
+  fi
+fi
+
 # --- Publica la review --------------------------------------------------------
 # Idempotente: si un paso de más abajo (gh pr view, Notion) falla y la skill
 # manda repetir este script (paso 4 de `pr-review`), no publica el mismo
@@ -128,6 +185,60 @@ fi
 # documentación no) --------------------------------------------------------
 git -C "$WS" worktree remove --force "$WORKTREE_DIR/devkit-review-$numero" 2>/dev/null || true
 
+# pedir_review: al `reviewer` de .devkit/devkit.toml o, sin él, al dueño del
+# repo si es un usuario. Deja el aviso en $sin_revisor si no hay a quién.
+sin_revisor=""
+pedir_review() {
+  local reviewer bot_login owner_type
+  reviewer=$(sed -n 's/^reviewer[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$WS/.devkit/devkit.toml" 2>/dev/null | head -1)
+  bot_login=$("$GH" api user --jq .login 2>/dev/null)
+  if [ -z "$reviewer" ]; then
+    owner_type=$("$GH" api "repos/{owner}/{repo}" --jq .owner.type 2>/dev/null)
+    if [ "$owner_type" = User ]; then
+      reviewer=$("$GH" api "repos/{owner}/{repo}" --jq .owner.login 2>/dev/null)
+    fi
+  fi
+  if [ -z "$reviewer" ] || [ "$reviewer" = "$bot_login" ]; then
+    sin_revisor="Sin revisor declarado (\`reviewer\` en .devkit/devkit.toml): el humano debe agregarlo."
+    return
+  fi
+  "$GH" pr edit "$numero" --add-reviewer "$reviewer" >/dev/null 2>&1 \
+    || err "no pude pedir review a $reviewer en el PR $numero"
+}
+
+# clave_de_titulo <título del PR>: la Clave con la que empieza.
+clave_de_titulo() {
+  printf '%s' "$1" | grep -oE '^[A-Z][A-Z0-9]+-[0-9]+' | head -1
+}
+
+# --- Bloqueo por permisos (DEVKIT-471): la review ya salió como CAMBIOS; la
+# card pasa a Bloqueada con lo que el humano tiene que correr. El marcador
+# devkit-block que deja task-block.sh detiene al bucle (`decide`, watch.sh).
+if [ "$bloquear_por_permisos" = 1 ]; then
+  pr_json=$("$GH" pr view "$numero" --json title,url 2>/dev/null) || { err "gh pr view $numero no respondió"; exit 1; }
+  clave=$(clave_de_titulo "$(jq -r '.title // ""' <<<"$pr_json")")
+  url=$(jq -r '.url // ""' <<<"$pr_json")
+  if [ -z "$clave" ] || [ -z "$url" ]; then
+    err "no pude deducir la Clave o la URL del PR $numero; no bloqueo ninguna card"
+    exit 1
+  fi
+  # Criterio y comprobación de cada fila, recortados: un comentario de Notion
+  # admite 2000 caracteres.
+  pendientes=$(awk -F'|' '
+    { criterio = $2; como = $4
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", criterio); gsub(/^[[:space:]]+|[[:space:]]+$/, "", como)
+      printf "- %s: %s\n", substr(criterio, 1, 150), substr(como, 1, 250) }
+  ' <<<"$filas_permisos" | tr '\001' '|')
+  pedir_review
+  "$TASK_BLOCK" --pr "$url" "$clave" "Qué intenté: comprobar los criterios y el perfil de permisos del revisor lo impidió en:
+${pendientes:0:1200}
+Qué necesito: corre esos comandos tú. Si pasan, aprueba el PR $url (el auto-merge lo mergea y la card se cierra sola); si fallan, comenta en el PR qué falló.${sin_revisor:+ $sin_revisor}" \
+    || { err "no pude bloquear $clave; repite el mismo comando"; exit 1; }
+  touch "$RUN_DIR/poke" 2>/dev/null || true
+  echo "review-publish: PR $numero, veredicto CAMBIOS por permisos, $clave Bloqueada"
+  exit 0
+fi
+
 if [ "$verdict" != OK ]; then
   # CAMBIOS: la card se queda en Revisión automática, task-fix lee los
   # hallazgos directamente del PR. Nada más que hacer.
@@ -140,7 +251,7 @@ fi
 pr_json=$("$GH" pr view "$numero" --json title,body 2>/dev/null) || { err "gh pr view $numero no respondió"; exit 1; }
 titulo=$(jq -r '.title // ""' <<<"$pr_json")
 cuerpo_pr=$(jq -r '.body // ""' <<<"$pr_json")
-clave=$(printf '%s' "$titulo" | grep -oE '^[A-Z][A-Z0-9]+-[0-9]+' | head -1)
+clave=$(clave_de_titulo "$titulo")
 if [ -z "$clave" ]; then
   err "no pude deducir la Clave del título \"$titulo\"; no muevo ninguna card"
   exit 1
@@ -149,28 +260,11 @@ card=$("$NOTION" card "$clave" 2>/dev/null) || { err "no pude leer $clave en Not
 card_id=$(jq -r '.id // ""' <<<"$card")
 "$NOTION" set "$card_id" "Estado=Lista para merge" || { err "no pude pasar $clave a Lista para merge"; exit 1; }
 
-# --- Revisor humano, de .devkit/devkit.toml o del dueño del repo ------------
-reviewer=$(sed -n 's/^reviewer[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$WS/.devkit/devkit.toml" 2>/dev/null | head -1)
-bot_login=$("$GH" api user --jq .login 2>/dev/null)
-sin_revisor=""
-if [ -z "$reviewer" ]; then
-  owner_type=$("$GH" api "repos/{owner}/{repo}" --jq .owner.type 2>/dev/null)
-  if [ "$owner_type" = User ]; then
-    reviewer=$("$GH" api "repos/{owner}/{repo}" --jq .owner.login 2>/dev/null)
-  fi
-fi
-if [ -z "$reviewer" ] || [ "$reviewer" = "$bot_login" ]; then
-  sin_revisor="Sin revisor declarado (\`reviewer\` en .devkit/devkit.toml): el humano debe agregarlo."
-  reviewer=""
-fi
-if [ -n "$reviewer" ]; then
-  "$GH" pr edit "$numero" --add-reviewer "$reviewer" >/dev/null 2>&1 \
-    || err "no pude pedir review a $reviewer en el PR $numero"
-fi
+pedir_review
 
 # --- Comentario para el humano, mecánico: reusa lo que ya escribió el autor
 # (sección "## Qué cambia" del cuerpo del PR, DEVKIT-91) y lo que ya juzgó el
-# informe (Criterios "No verificado" y hallazgos baja del bloque
+# informe (Criterios "No verificado (humano)" y hallazgos baja del bloque
 # devkit-findings), sin redactar nada nuevo de criterio.
 #
 # El primer párrafo completo (hasta la primera línea en blanco), con las
@@ -195,11 +289,8 @@ elif [ "${#que_cambia}" -gt 400 ]; then
   fi
 fi
 
-no_verificado=$(awk '
-  /^### Criterios de aceptación/ { activo = 1; next }
-  /^### / { activo = 0 }
-  activo && /No verificado/ { print }
-' "$archivo" | sed -E 's/^\|\s*//; s/\s*\|.*$//' | paste -sd', ' -)
+no_verificado=$(filas_con 'No verificado (humano)' \
+  | sed -E 's/^[[:space:]]*\|[[:space:]]*//; s/[[:space:]]*\|.*$//' | tr '\001' '|' | paste -sd', ' -)
 
 hallazgos_baja=$(sed -n '/<!-- devkit-findings -->/,/<!-- \/devkit-findings -->/p' "$archivo" \
   | grep -E '^[A-Za-z0-9]+ \| baja \|' | head -1)
@@ -208,7 +299,7 @@ hallazgos_baja=$(sed -n '/<!-- devkit-findings -->/,/<!-- \/devkit-findings -->/
   echo "Listo para tu aprobación."
   echo "Qué hace: $que_cambia"
   if [ -n "$no_verificado" ]; then
-    echo "Qué se verificó: todos los criterios, salvo (No verificado): $no_verificado."
+    echo "Qué se verificó: todos los criterios, salvo los que solo tú puedes comprobar: $no_verificado."
   else
     echo "Qué se verificó: todos los criterios de aceptación, ver la review."
   fi

@@ -36,16 +36,28 @@ turnos que esta card elimina.
      se copian tal cual, con la comprobación que ya dejó `review-prep.sh`.
      Los demás se comprueban ejecutando algo -en el worktree que trae
      `## Material` si el PR es de código, leyendo el diff si es de
-     documentación- y se marcan `Verificado`, `Falla` o `No verificado`
-     cuando no hay forma de ejecutarlo desde el contenedor. Di siempre cómo
-     lo comprobaste. Sobre ese worktree, el perfil solo admite
+     documentación- y se marcan `Verificado`, `Falla` o, si no pudiste
+     ejecutarlo, `No verificado` con su causa (abajo). Di siempre cómo lo
+     comprobaste. Sobre ese worktree, el perfil solo admite
      `git -C <worktree> diff/log/show/grep`, `bash -n <worktree>/...`,
-     `ruff check <worktree>/...` y `pytest <worktree>/...`: un `cd
-     <worktree> && git diff` o un `git diff` sin `-C` no van a ningún lado
-     (DEVKIT-125), y el `--test` de un script del worktree usa la misma ruta
-     absoluta que aparece en `bash <ruta>/<script>.sh --test`.
+     `ruff check <worktree>/...`, `pytest <worktree>/...`,
+     `bash <worktree>/devkit/scripts/<script>.sh --test` (o `--check`) y
+     `bash <worktree>/devkit/scripts/watch-test.sh`: un `cd <worktree> && git
+     diff` o un `git diff` sin `-C` no van a ningún lado (DEVKIT-125). Escribe
+     cada ruta completa y literal, sin `$` ni otra expansión de shell.
+   - **`No verificado` lleva siempre su causa** (DEVKIT-471); sin ella,
+     `review-publish.sh` rechaza el informe:
+     - `No verificado (permisos)`: hay un comando que lo comprobaría y el
+       perfil lo rechazó (pide aprobación, denegado, bloqueado por
+       `pr-guard`). La fila cita el comando exacto, listo para que el humano
+       lo copie. Antes de marcarlo, descarta que el rechazo sea por la forma:
+       un `$`, un `cd ... &&` o una ruta relativa los corriges tú y repites.
+     - `No verificado (humano)`: nada de este contenedor lo comprueba, con
+       cualquier permiso: el host, Docker, un navegador, un servicio o dominio
+       al que no hay acceso, una herramienta que no está instalada o el juicio
+       de una persona.
    - **El cuerpo del PR es afirmación, no evidencia.** Cada "se probó X" del
-     autor se repite o se marca `No verificado`.
+     autor se repite o se marca `No verificado` con su causa.
    - **Lectura adversarial del diff.** Busca lo que rompe, lo que queda fuera
      del alcance de la card, lo que contradice `AGENTS.md` y nombres viejos
      que sobreviven más allá de lo que ya cubrió el `git grep` mecánico de
@@ -68,7 +80,9 @@ turnos que esta card elimina.
    real; `baja` si es mejora. Los ids son `H1`, `H2`, ... y en los ciclos
    siguientes continúan la numeración anterior. Veredicto `CAMBIOS` si hay
    algún hallazgo `alta` o `media`, o algún criterio en `Falla`; `OK` en
-   cualquier otro caso.
+   cualquier otro caso. `No verificado (humano)` no cambia el veredicto. Para
+   `No verificado (permisos)` no inventes un hallazgo ni cambies el veredicto:
+   `review-publish.sh` impide el `OK` (paso 4).
 3. Arma el informe con exactamente este formato y publícalo por `stdin`, sin
    escribir ningún archivo -este perfil no trae `Edit` ni `Write` (DEVKIT-125)-:
 
@@ -81,7 +95,7 @@ turnos que esta card elimina.
    ### Criterios de aceptación
    | Criterio | Estado | Cómo se comprobó |
    |---|---|---|
-   | ... | Verificado / Falla / No verificado | comando u observación |
+   | ... | Verificado / Falla / No verificado (permisos) / No verificado (humano) | comando u observación |
 
    ### Hallazgos anteriores          <- solo en ciclos siguientes
    | id | Estado | Cómo se comprobó |
@@ -138,7 +152,14 @@ turnos que esta card elimina.
    mismo comando, o agrega `--conservar` como primer argumento si necesitas
    que el script deje una copia en `.devkit/review-<N>.md` para inspeccionar
    qué falló. No publiques un segundo informe con `gh pr review` a mano.
-5. Responde con una línea: PR, veredicto y número de hallazgos.
+   Con alguna fila `No verificado (permisos)` el script nunca deja un `OK`:
+   publica el informe como `CAMBIOS` y, si no hay ningún `Falla` ni hallazgo
+   `alta` o `media`, bloquea la card con los comandos pendientes para el
+   humano (`task-block.sh`), porque `task-fix` no puede abrir un permiso. No
+   la bloquees ni comentes tú. Ese resultado es correcto: no reescribas la
+   fila como `(humano)` para evitarlo.
+5. Responde con una línea: PR, veredicto que dejó el script y número de
+   hallazgos.
 
 ## Reglas
 

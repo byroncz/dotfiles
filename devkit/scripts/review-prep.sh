@@ -184,13 +184,15 @@ if [ "$clasificacion" = codigo ]; then
   check_ok=0
   check_fail=0
   filas=""
-  agregar_fila() {  # agregar_fila <comprobación> <Verificado|Falla|No verificado> [salida]
+  agregar_fila() {  # agregar_fila <comprobación> <Verificado|Falla|No verificado (humano)> [salida]
     local nombre=$1 resultado=$2 salida=${3:-}
     # "No verificado" no cuenta ni como Verificado ni como Falla: la
     # comprobación no pudo correr, y el revisor debe saberlo (H2, DEVKIT-447).
+    # Aquí la causa siempre es `(humano)`: falta la herramienta, no el permiso
+    # (DEVKIT-471).
     case "$resultado" in
       Verificado) check_ok=$((check_ok + 1)) ;;
-      "No verificado") ;;
+      "No verificado"*) ;;
       *) check_fail=$((check_fail + 1)) ;;
     esac
     filas="$filas
@@ -238,7 +240,7 @@ $salida
         agregar_fila "ruff format --check ." Falla "$salida"
       fi
     else
-      agregar_fila "ruff" "No verificado" "ruff no está instalado ($RUFF): el worktree trae pyproject.toml y no se pudo correr ruff check ni ruff format --check."
+      agregar_fila "ruff" "No verificado (humano)" "ruff no está instalado ($RUFF): el worktree trae pyproject.toml y no se pudo correr ruff check ni ruff format --check."
     fi
     if command -v "$UV" >/dev/null 2>&1 \
        && { [ -d "$worktree/tests" ] || grep -qi pytest "$worktree/pyproject.toml" 2>/dev/null; }; then
@@ -249,7 +251,7 @@ $salida
       fi
     elif ! command -v "$UV" >/dev/null 2>&1 \
          && { [ -d "$worktree/tests" ] || grep -qi pytest "$worktree/pyproject.toml" 2>/dev/null; }; then
-      agregar_fila "uv run pytest" "No verificado" "uv no está instalado ($UV): el worktree trae pruebas de Python y no se pudo correr pytest."
+      agregar_fila "uv run pytest" "No verificado (humano)" "uv no está instalado ($UV): el worktree trae pruebas de Python y no se pudo correr pytest."
     fi
   fi
 
