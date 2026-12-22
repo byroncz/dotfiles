@@ -1,0 +1,154 @@
+# VM de devkit en GCP
+
+Terraform de la máquina donde corre devkit: una red propia, una subred, una
+regla de firewall para IAP y una VM ARM64 (`c4a-standard-2`, Debian 13, disco
+`hyperdisk-balanced` de 50 GB, sin cuenta de servicio). Los valores están en
+`variables.tf`; por defecto describen el proyecto `devkit-dcz`.
+
+Los comandos se corren en Cloud Shell (trae `terraform` y `gcloud`), desde
+`infra/gcp/`.
+
+Fuera de este Terraform, porque deben sobrevivir a `terraform destroy`: el
+proyecto, su vínculo de facturación y la alerta de presupuesto (vive en la
+cuenta de facturación).
+
+## Desplegar desde cero
+
+Requisito: el proyecto existe y tiene facturación vinculada.
+
+```sh
+PROJECT=devkit-dcz
+gcloud config set project "$PROJECT"
+gcloud services enable compute.googleapis.com storage.googleapis.com iap.googleapis.com
+```
+
+Un proyecto nuevo trae la red `default`, con SSH y RDP abiertos a
+`0.0.0.0/0`. Terraform no la gestiona; bórrala a mano (primero sus reglas):
+
+```sh
+gcloud compute firewall-rules list --filter="network:default" --format="value(name)" |
+  xargs -r gcloud compute firewall-rules delete --quiet
+gcloud compute networks delete default --quiet
+```
+
+Crea, una sola vez, el bucket que guarda el estado y despliega:
+
+```sh
+gcloud storage buckets create "gs://$PROJECT-tfstate" \
+  --location=northamerica-south1 \
+  --uniform-bucket-level-access --public-access-prevention
+gcloud storage buckets update "gs://$PROJECT-tfstate" --versioning
+
+terraform init -backend-config="bucket=$PROJECT-tfstate"
+terraform plan -var="project_id=$PROJECT"
+terraform apply -var="project_id=$PROJECT"
+```
+
+### Un segundo proyecto
+
+No copies archivos: cambia `project_id` (y lo que difiera) con `-var`, y apunta
+el backend a su propio bucket con
+`terraform init -reconfigure -backend-config="bucket=<proyecto>-tfstate"`.
+
+El bucket y `project_id` deben ser **del mismo proyecto**. Si no coinciden,
+`plan` propone destruir una VM y crear otra: no apliques un plan con
+destrucciones que no esperabas.
+
+## Entrar por IAP
+
+El puerto 22 solo acepta conexiones desde el rango de IAP
+(`35.235.240.0/20`). Tu usuario necesita el rol
+`roles/iap.tunnelResourceAccessor` y permiso para entrar a la VM
+(`roles/compute.instanceAdmin.v1` alcanza).
+
+```sh
+gcloud compute ssh devkit --project=devkit-dcz \
+  --zone=northamerica-south1-a --tunnel-through-iap
+```
+
+## Desmontar
+
+El orden importa. Antes, copia fuera de la VM lo que quieras conservar: el
+disco se borra con ella.
+
+```sh
+PROJECT=devkit-dcz
+# En un Cloud Shell o un clon nuevo, `destroy` necesita antes el backend.
+terraform init -backend-config="bucket=$PROJECT-tfstate"
+
+# 1. Borra la VM, la regla, la subred y la red.
+terraform destroy -var="project_id=$PROJECT"
+
+# 2. Desvincula la facturación: desde aquí el proyecto no puede generar cargos.
+gcloud billing projects unlink "$PROJECT"
+
+# 3. Apaga el proyecto. Se borra 30 días después, con el bucket del estado.
+gcloud projects delete "$PROJECT"
+```
+
+## Dónde vive el estado
+
+**Decisión: en un bucket de GCS del mismo proyecto (`<proyecto>-tfstate`), con
+versionado.**
+
+- El estado local vive en la carpeta personal de Cloud Shell, que Google borra
+  tras 120 días sin uso. Sin estado no hay `terraform destroy`: habría que
+  importar los cuatro recursos uno por uno.
+- En el bucket sobrevive a Cloud Shell, se puede usar desde cualquier máquina,
+  tiene bloqueo (dos `apply` a la vez no lo corrompen) y el versionado permite
+  volver a una copia anterior.
+- El bucket muere con el proyecto, y está bien: el estado solo sirve para
+  gestionar recursos de ese proyecto.
+- El bucket se crea con `gcloud`, no con este Terraform: un `destroy` borraría
+  el lugar donde guarda su propio estado.
+- Costo: un archivo de pocos KB, despreciable.
+
+Un estado nunca se commitea (`.gitignore` excluye `*.tfstate`).
+
+### Conciliar `devkit-dcz` con este código (una sola vez)
+
+La VM de `devkit-dcz` se desplegó desde `~/devkit-infra`, en Cloud Shell, con
+estado local. Son dos pasos, en este orden.
+
+**1. Comprobar que el código describe lo desplegado.** Se hace sobre un clon
+desechable y con una copia del estado: no cambia la infraestructura ni el
+estado original, y no necesita el bucket.
+
+```sh
+tmp=$(mktemp -d)
+git clone --depth 1 https://github.com/byroncz/dotfiles "$tmp/repo"
+cd "$tmp/repo/infra/gcp"
+cp ~/devkit-infra/terraform.tfstate .
+# Reemplaza el backend "gcs" por uno local, solo en este clon.
+printf 'terraform {\n  backend "local" {}\n}\n' > backend_override.tf
+terraform init
+terraform plan   # debe decir: No changes
+cd ~ && rm -rf "$tmp"
+```
+
+Si `plan` propone crear y destruir los mismos recursos, sus direcciones no
+coinciden: compara `terraform state list` con los `resource` de `main.tf`. Con
+cualquier cambio en el plan, no sigas.
+
+La restricción del proveedor (`~> 8.0`) no se copió del despliegue original:
+este paso es el que confirma que sirve para ese estado.
+
+**2. Mover el estado al bucket.** Desde `infra/gcp/`, en un clon sin
+`backend_override.tf`:
+
+```sh
+PROJECT=devkit-dcz
+gcloud services enable storage.googleapis.com --project="$PROJECT"
+gcloud storage buckets create "gs://$PROJECT-tfstate" --project="$PROJECT" \
+  --location=northamerica-south1 \
+  --uniform-bucket-level-access --public-access-prevention
+gcloud storage buckets update "gs://$PROJECT-tfstate" --versioning
+
+cp ~/devkit-infra/terraform.tfstate .
+terraform init -migrate-state -backend-config="bucket=$PROJECT-tfstate"
+terraform plan   # debe decir: No changes
+```
+
+Responde `yes` a la pregunta de copiar el estado. Después borra la copia local
+(`rm terraform.tfstate*`) y no vuelvas a aplicar desde `~/devkit-infra`: su
+estado queda viejo.

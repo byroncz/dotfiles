@@ -34,3 +34,9 @@
 # (DEVKIT-102), mismo motivo y mismo patrón que /.devkit/review-*.md de
 # arriba: lo publica y lo borra al terminar, publique o no.
 /.devkit/fix-*.md
+
+# Terraform (DEVKIT-456). El estado describe la infraestructura real, con sus
+# datos: nunca se versiona. `.terraform.lock.hcl` sí, porque fija el proveedor.
+*.tfstate
+*.tfstate.*
+.terraform/
