@@ -37,7 +37,7 @@ resource "google_compute_subnetwork" "devkit" {
 }
 
 # Única regla de entrada: SSH desde el rango de IAP.
-resource "google_compute_firewall" "iap_ssh" {
+resource "google_compute_firewall" "ssh_desde_iap" {
   name          = var.firewall_name
   network       = google_compute_network.devkit.id
   direction     = "INGRESS"
