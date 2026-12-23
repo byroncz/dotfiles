@@ -2059,10 +2059,20 @@ atender_sesion_caducada() {  # atender_sesion_caducada <prompt> <log> [estado pr
   case "$skill" in
     task-start|task-fix|task-submit) guardar_wip_task_fix "$clave" no "$skill" ;;
   esac
-  [ -n "$previo" ] && [ "$previo" != "En progreso" ] || return 0
+  [ -n "$previo" ] || return 0
   card_json=$("$NOTION_BIN" card "$clave" 2>/dev/null)
   id=$(jq -r '.id // empty' <<<"$card_json" 2>/dev/null)
   actual=$(jq -r '.estado // empty' <<<"$card_json" 2>/dev/null)
+  # Reanudación, o reintento tras el tope de tiempo: no hay Estado al que
+  # volver y cola.sh no lanza nada con una card En progreso, así que la cola
+  # sigue detenida aunque la sesión vuelva y la alerta desaparezca.
+  if [ "$previo" = "En progreso" ]; then
+    if [ -z "$actual" ] || [ "$actual" = "En progreso" ]; then
+      printf '%s devkit-run "%s" ALARMA: %s queda En progreso sin agente y detiene la cola; tras el /login relánzala con dk task-start %s\n' \
+        "$(date +%FT%T%:z)" "$(prompt_en_linea "$prompt")" "$clave" "$clave" >>"$WATCH_LOG"
+    fi
+    return 0
+  fi
   # Solo se deshace lo que hizo task-begin.sh: si la skill ya movió la card a
   # otro Estado antes de perder la sesión, ese avance manda.
   if [ -n "$id" ] && [ "$actual" != "En progreso" ]; then return 0; fi

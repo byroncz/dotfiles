@@ -2932,6 +2932,16 @@ ses_run task-start DEVKIT-9388 >/dev/null 2>&1
 check_igual "sesión: la rama devuelta avanza a main sin force push" \
   "$(git -C "$SES/ws" rev-parse main)" "$(git -C "$SES/ws" rev-parse HEAD)"
 
+# Reanudación: la card ya estaba En progreso, así que no hay a dónde
+# devolverla y watch.log dice cómo relanzarla.
+printf 'En progreso' >"$SES/estado"
+: >"$SES/caducada"
+ses_run task-start DEVKIT-9388 >/dev/null 2>&1
+check_igual "sesión al reanudar: la card sigue En progreso" "En progreso" "$(cat "$SES/estado")"
+check_igual "sesión al reanudar: watch.log dice cómo relanzarla" 1 \
+  "$(grep -c 'DEVKIT-9388 queda En progreso sin agente.*dk task-start DEVKIT-9388' "$SES/run/watch.log")"
+rm "$SES/run/sesion-caducada"
+
 # Camino del bucle (--sync): pr-review pierde la sesión a mitad del ciclo.
 : >"$SES/caducada"
 rm -f "$SES/bloqueos" "$SES/llamadas"
