@@ -216,6 +216,10 @@ RUN_DIR="${DEVKIT_RUN_DIR:-/run/devkit}"
 # --pausa/--alto/--reanudar (`escribir_modo`, más abajo, y el `case
 # "${1:-}"` final de este archivo).
 MODO_FILE="${DEVKIT_MODO_FILE:-$RUN_DIR/modo}"
+# Donde watch.sh anota las cards que esperan un comentario en el PR
+# (DEVKIT-288). Variable propia para que la autoprueba no lea las del
+# contenedor.
+ESPERA_COMENTARIO_DIR="$RUN_DIR/esperando-comentario"
 CLAUDE_BIN="${DEVKIT_CLAUDE_BIN:-claude}"
 # Transcripción de cada `claude -p` real, junto a su log (DEVKIT-102): sin
 # ella, diagnosticar un caso como el del PR 68 -task-fix leyó una fila ajena
@@ -3779,7 +3783,7 @@ motivo_espera_cola() {  # motivo_espera_cola <watch.log>
 # archivo por Clave.
 claves_esperando_comentario() {
   local f claves=""
-  for f in "$RUN_DIR/esperando-comentario"/*; do
+  for f in "$ESPERA_COMENTARIO_DIR"/*; do
     [ -f "$f" ] || continue
     claves="${claves:+$claves, }${f##*/}"
   done
@@ -4821,6 +4825,9 @@ run_tests() {
   # que ninguna prueba escriba la del contenedor.
   ESPERA_CACHE="$tmp/espera-global/espera.cache"
   ESPERA_LOCK="$tmp/espera-global/espera.lock"
+  # Tampoco lee las esperas de comentario del contenedor (DEVKIT-288): una card
+  # real esperando cambiaría el DETALLE de la fila "(en espera)".
+  ESPERA_COMENTARIO_DIR="$tmp/sin-esperas"
 
   # Dobles de notion.sh y gh para la ronda (DEVKIT-61). Responden desde
   # $RONDA_DIR: `card-<Clave>.json`, `pr-view.json` (comentarios del PR) y
@@ -9583,7 +9590,8 @@ FIN
   echo 73 >"$com_run/esperando-comentario/DEVKIT-31"
   check "fila_en_espera: DETALLE esperando comentario en el PR, con su Clave" \
     "esperando comentario en el PR: DEVKIT-31" \
-    "$(RUN_DIR="$com_run" ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
+    "$(ESPERA_COMENTARIO_DIR="$com_run/esperando-comentario" ESPERA_CACHE="$espera_vacia" \
+        ESPERA_LOCK="$espera_vacia.lock" \
         fila_en_espera "$espera_est/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
   local com_filas
   com_filas=$(printf '%s\t%s\tbucle\t1m\t%s\t%s\t-\t-\t-\t-\n' \
@@ -9592,7 +9600,8 @@ FIN
   echo 74 >"$com_run/esperando-comentario/DEVKIT-33"
   check "anotar_esperando_comentario: solo la fila más reciente de la card, nunca una en curso" \
     "-|esperando comentario en el PR|-|-" \
-    "$(RUN_DIR="$com_run" anotar_esperando_comentario "$com_filas" | cut -f6 | paste -sd'|' -)"
+    "$(ESPERA_COMENTARIO_DIR="$com_run/esperando-comentario" anotar_esperando_comentario "$com_filas" \
+        | cut -f6 | paste -sd'|' -)"
 
   # --- DEVKIT-269: DETALLE con el motivo por el que el bucle no toma la cola -
   # Mismo log que arriba más una línea de motivo posterior al último cierre,
