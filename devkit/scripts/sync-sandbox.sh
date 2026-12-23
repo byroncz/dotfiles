@@ -8,14 +8,24 @@ set -u
 local_dir="$1"; remote="$2"
 stamp="$local_dir/.last-sync"
 [ -f "$stamp" ] || touch -d '1970-01-01' "$stamp"
+# DEVKIT-478: .last-sync sobrevive en el volumen, así que solo avanza si la
+# subida termina bien; si no, lo que falló no se reintentaría tras recrear. La
+# hora se toma antes de subir, para no perder lo escrito durante la subida, y
+# fuera de $local_dir: un temporal ahí cambiaría la fecha del directorio y se
+# subiría sin fin.
+mark="$(mktemp)"
 while true; do
   if [ -n "$(find "$local_dir" -newer "$stamp" -not -name '.last-sync' -print -quit 2>/dev/null)" ]; then
-    touch "$stamp"
-    rclone sync "$local_dir" "$remote" \
+    touch "$mark"
+    if rclone sync "$local_dir" "$remote" \
       --exclude '.last-sync' --exclude '.restored' \
       --backup-dir "${remote%/*}/.trash/$(date +%Y%m%d)" \
-      --transfers 2 --checkers 4 --quiet \
-      || echo "$(date +%FT%T%:z) sync falló" >&2
+      --transfers 2 --checkers 4 --quiet
+    then
+      touch -r "$mark" "$stamp"
+    else
+      echo "$(date +%FT%T%:z) sync falló" >&2
+    fi
   fi
   sleep 60
 done

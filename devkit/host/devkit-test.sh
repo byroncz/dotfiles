@@ -1560,6 +1560,44 @@ check_salida "sandbox: con fallos en el log no promete respaldo" "puede NO estar
 escenario_sandbox ""; DEVKIT_TEST_SYNC_VIVO=1 DEVKIT_TEST_RESPUESTA=no corre reset-workspace
 check_salida "sandbox: con sync vivo y sin fallos, se restaura" "sandbox\.local: se restaura desde Dropbox"
 
+# El sync real, con un rclone falso que falla las primeras DEVKIT_TEST_FALLOS
+# veces y un sleep falso que lo mata al cabo de <vueltas>.
+SYNC="$TMP/sync"; mkdir -p "$SYNC/bin" "$SYNC/local"
+cat >"$SYNC/bin/rclone" <<'FIN'
+#!/bin/sh
+echo sync >> "$DEVKIT_TEST_SYNC/llamadas"
+if [ -n "${DEVKIT_TEST_ESCRIBE:-}" ] && [ ! -f "$2/$DEVKIT_TEST_ESCRIBE" ]; then
+  echo x > "$2/$DEVKIT_TEST_ESCRIBE"
+fi
+[ "$(wc -l < "$DEVKIT_TEST_SYNC/llamadas")" -gt "${DEVKIT_TEST_FALLOS:-0}" ]
+FIN
+cat >"$SYNC/bin/sleep" <<'FIN'
+#!/bin/sh
+echo . >> "$DEVKIT_TEST_SYNC/vueltas"
+[ "$(wc -l < "$DEVKIT_TEST_SYNC/vueltas")" -lt "$DEVKIT_TEST_VUELTAS" ] || kill "$PPID"
+FIN
+chmod +x "$SYNC/bin/rclone" "$SYNC/bin/sleep"
+corre_sync() {  # corre_sync <vueltas>; deja en $SUBIDAS las llamadas a rclone
+  : > "$SYNC/llamadas"; : > "$SYNC/vueltas"
+  PATH="$SYNC/bin:$PATH" TMPDIR="$SYNC" DEVKIT_TEST_SYNC="$SYNC" DEVKIT_TEST_VUELTAS="$1" \
+    bash "$HERE/../scripts/sync-sandbox.sh" "$SYNC/local" remoto:dir/sandbox.local >/dev/null 2>&1
+  SUBIDAS=$(grep -c sync "$SYNC/llamadas")
+}
+nuevo_sandbox() {  # sandbox con un archivo que nunca se subió
+  rm -rf "$SYNC/local"; mkdir -p "$SYNC/local"
+  touch -t 197001020000 "$SYNC/local/.last-sync"
+  echo x > "$SYNC/local/datos.csv"
+}
+nuevo_sandbox; DEVKIT_TEST_FALLOS=1 corre_sync 3
+check "sync: el fallo se reintenta en la vuelta siguiente, y solo hasta subir" 2 "$SUBIDAS"
+nuevo_sandbox; DEVKIT_TEST_FALLOS=9 corre_sync 1
+corre_sync 1
+check "sync: lo que falló se reintenta tras reiniciar" 1 "$SUBIDAS"
+corre_sync 1
+check "sync: lo ya subido no se repite tras reiniciar" 0 "$SUBIDAS"
+nuevo_sandbox; DEVKIT_TEST_ESCRIBE=tarde.csv corre_sync 2
+check "sync: lo escrito durante la subida sube en la vuelta siguiente" 2 "$SUBIDAS"
+
 escenario_volumen; DEVKIT_TEST_VOLUME_RM_FAIL=1 corre reset-workspace
 check        "reset: si el volumen no se puede borrar, falla" 1 "$ESTADO"
 check_docker "reset: y levanta de nuevo el contenedor" si 'compose .* up -d'
