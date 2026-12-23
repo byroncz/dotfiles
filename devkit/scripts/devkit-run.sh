@@ -4888,6 +4888,37 @@ run_tests() {
       fail=1
     fi
   }
+  # Candado de las pruebas (DEVKIT-388, H4): se toma en segundo plano y se
+  # suelta cuando watch.log anota que alguien lo espera, no tras un tiempo
+  # fijo: con el contenedor cargado, el worker puede llegar tarde. Vuelve con
+  # el candado ya tomado y deja el pid en `tenedor`. Los argumentos que sobren
+  # son un proceso que vive mientras dura el candado.
+  avisos_candado() {  # avisos_candado <watch.log>
+    local n
+    n=$(grep -c 'espera: otra skill ocupa el workspace' "$1" 2>/dev/null)
+    echo "${n:-0}"
+  }
+  retener_candado() {  # retener_candado <run_dir> [proceso ajeno...]
+    local dir=$1 previos t=0
+    shift
+    previos=$(avisos_candado "$dir/watch.log")
+    rm -f "$dir/candado-tomado"
+    (
+      exec 9>"$dir/skill.lock"
+      flock 9
+      otro_pid=
+      if [ $# -gt 0 ]; then "$@" & otro_pid=$!; fi
+      : >"$dir/candado-tomado"
+      n=0
+      while [ "$(avisos_candado "$dir/watch.log")" -le "$previos" ] && [ "$n" -lt 600 ]; do
+        sleep 0.1
+        n=$((n + 1))
+      done
+      [ -z "$otro_pid" ] || kill "$otro_pid" 2>/dev/null
+    ) &
+    tenedor=$!
+    while [ ! -e "$dir/candado-tomado" ] && [ "$t" -lt 600 ]; do sleep 0.1; t=$((t + 1)); done
+  }
 
   # Los dobles de `claude` de esta autoprueba no entienden `mcp list`
   # (DEVKIT-65): sin apagar la comprobación aquí, cada lanzamiento de abajo
@@ -6793,10 +6824,12 @@ FIN
   rc=$?
   despues=$(date +%s%N)
   check "el lanzamiento en segundo plano no espera al claude de mentira" 0 "$rc"
-  if [ $(( (despues - antes) / 1000000 )) -lt 2000 ]; then
-    printf 'ok   %-58s %s\n' "vuelve enseguida (< 2s)" "sí"
+  # Tope amplio (DEVKIT-388, H4): solo debe distinguir el retorno de una
+  # espera de READY_TIMEOUT (120 s), no medir la velocidad del contenedor.
+  if [ $(( (despues - antes) / 1000000 )) -lt 10000 ]; then
+    printf 'ok   %-58s %s\n' "vuelve enseguida (< 10s)" "sí"
   else
-    printf 'FAIL %-58s tardó %sms\n' "vuelve enseguida (< 2s)" "$(( (despues - antes) / 1000000 ))"
+    printf 'FAIL %-58s tardó %sms\n' "vuelve enseguida (< 10s)" "$(( (despues - antes) / 1000000 ))"
     fail=1
   fi
   # El worker corre en segundo plano (nohup): se espera a que aparezca el
@@ -6811,13 +6844,8 @@ FIN
   # El candado: con skill.lock tomado, --worker espera y avisa en vez de
   # correr en paralelo con lo que sea que lo tiene (DEVKIT-27: dos agentes
   # sobre el mismo workspace se pisarían la rama).
-  (
-    exec 9>"$tmp/run/skill.lock"
-    flock 9
-    sleep 0.6
-  ) &
-  local tenedor=$!
-  sleep 0.1  # deja que el subshell de arriba tome el candado primero
+  local tenedor
+  retener_candado "$tmp/run"
   DEVKIT_CLAUDE_BIN="$doble" DEVKIT_RUN_DIR="$tmp/run" DEVKIT_WS="$tmp" \
     DEVKIT_ROLES_FILE="$tmp/roles.toml" DEVKIT_FRONTERA_CACHE_DIR="$tmp/run/frontera" \
     bash "$HERE/devkit-run.sh" --worker '/task-document DEVKIT-2' "$tmp/run/candado.log" \
@@ -6832,13 +6860,7 @@ FIN
   # `claude -p`. Antes seguía adelante igual, y `vigilar_alto_once` lo mataba
   # y bloqueaba su card segundos después -un lanzamiento que alto debía
   # evitar, no limpiar después.
-  (
-    exec 9>"$tmp/run/skill.lock"
-    flock 9
-    sleep 0.6
-  ) &
-  tenedor=$!
-  sleep 0.1  # deja que el subshell de arriba tome el candado primero
+  retener_candado "$tmp/run"
   printf alto >"$tmp/run/modo"
   DEVKIT_CLAUDE_BIN="$doble" DEVKIT_RUN_DIR="$tmp/run" DEVKIT_WS="$tmp" \
     DEVKIT_ROLES_FILE="$tmp/roles.toml" DEVKIT_FRONTERA_CACHE_DIR="$tmp/run/frontera" \
@@ -7386,20 +7408,14 @@ FIN
   printf '{"id":"pagina-9095","estado":"Lista","tipo":"feature","titulo":"Probar candado real"}' \
     >"$tb_dir/ronda/card-DEVKIT-9095.json"
   cp "$doble" "$tb_dir/claude-otro"
-  (
-    exec 9>"$tb_dir/run/skill.lock"
-    flock 9
-    "$tb_dir/claude-otro" -p '/pr-review 99' --model modelo-x &
-    otro_pid=$!
-    sleep 0.6
-    kill "$otro_pid" 2>/dev/null
-  ) &
-  h1_tenedor=$!
-  sleep 0.1  # deja que el subshell tome el candado y arranque su claude -p ajeno
+  retener_candado "$tb_dir/run" "$tb_dir/claude-otro" -p '/pr-review 99' --model modelo-x
   rm -f "$tmp/bloqueo.args"
-  env "${tb_env[@]}" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" \
+  # El lanzador se queda hasta que el worker termine (DEVKIT-388, H4): si
+  # vuelve antes, el worker queda huérfano y, cuando la suite corre dentro de
+  # un `claude -p`, task-begin.sh cuenta a ese ancestro como otro agente.
+  env "${tb_env[@]}" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" DEVKIT_ARRANQUE_ESPERA=20 \
     bash "$HERE/devkit-run.sh" task-start DEVKIT-9095 >/dev/null 2>&1
-  wait "$h1_tenedor" 2>/dev/null
+  wait "$tenedor" 2>/dev/null
   espera=0
   while [ ! -s "$tb_dir/run/task-start-3.log" ] && [ "$espera" -lt 40 ]; do sleep 0.1; espera=$((espera + 1)); done
   check "H1: candado tomado por un claude -p ajeno de verdad: espera en vez de bloquear" 1 \
@@ -7516,7 +7532,10 @@ FIN
   local salida_sucio rc_sucio
   printf '{"id":"pagina-9299","estado":"Lista","tipo":"feature","titulo":"Card sobre workspace sin registrar"}' \
     >"$tb_dir/ronda/card-DEVKIT-9299.json"
-  salida_sucio=$(env "${tb_env[@]}" bash "$HERE/devkit-run.sh" task-start DEVKIT-9299 2>&1)
+  # Confirmación larga solo aquí (DEVKIT-388, H4): con 1 s, un worker lento
+  # que aún no rechazó el workspace cuenta como arranque y devuelve 0. La
+  # espera termina en cuanto el worker muere.
+  salida_sucio=$(env "${tb_env[@]}" DEVKIT_ARRANQUE_ESPERA=20 bash "$HERE/devkit-run.sh" task-start DEVKIT-9299 2>&1)
   rc_sucio=$?
   check "DEVKIT-160: task-begin.sh rechaza el workspace sucio antes del registro" 1 \
     "$([ "$rc_sucio" -ne 0 ] && echo 1 || echo 0)"
@@ -8154,7 +8173,9 @@ FIN
   muere="$tmp/claude-muere"
   printf '#!/usr/bin/env bash\necho "error: token OAuth ausente" >&2\nexit 1\n' >"$muere"
   chmod +x "$muere"
-  salida=$(DEVKIT_CLAUDE_BIN="$muere" DEVKIT_RUN_DIR="$tmp/run" DEVKIT_WS="$tmp" \
+  # Confirmación larga (DEVKIT-388, H4): con 1 s, un worker lento que aún no
+  # murió cuenta como arranque. La espera termina en cuanto muere.
+  salida=$(DEVKIT_ARRANQUE_ESPERA=20 DEVKIT_CLAUDE_BIN="$muere" DEVKIT_RUN_DIR="$tmp/run" DEVKIT_WS="$tmp" \
     DEVKIT_ROLES_FILE="$tmp/roles.toml" DEVKIT_FRONTERA_CACHE_DIR="$tmp/run/frontera" \
     bash "$HERE/devkit-run.sh" --modelo modelo-x task-start DEVKIT-6 2>&1); rc=$?
   check "arranque fallido: sale con 70" 70 "$rc"
