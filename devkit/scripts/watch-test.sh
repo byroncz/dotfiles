@@ -871,9 +871,19 @@ BLOQUEO_MATADA="$TMP/task-block-matada"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s"\n' "$TMP/bloqueos-matada" >"$BLOQUEO_MATADA"
 chmod +x "$BLOQUEO_MATADA"
 rm -f "$TMP/bloqueos-matada"
+# Anota si los hijos de cada intento heredan TOPE_INTENTO.
+PREP_MATADA="$TMP/review-prep-matada"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${TOPE_INTENTO:-sin}" >>"%s"\nexec "%s" "$@"\n' \
+  "$TMP/tope-heredado" "$REVIEW_PREP_DOBLE" >"$PREP_MATADA"
+chmod +x "$PREP_MATADA"
+rm -f "$TMP/tope-heredado"
 PRESEED="revisar:9:abc1234" \
 DEVKIT_TEST_SLEEP=20 DEVKIT_WATCH_SKILL_TIMEOUT=100 DEVKIT_WATCH_SKILL_POLL=1 DEVKIT_WATCH_SKILL_KILL=2 \
+  REVIEW_PREP_OVERRIDE="$PREP_MATADA" \
   NOTION_OVERRIDE="$NOTION_MATADA" CLAVE_OVERRIDE="DEVKIT-185" BLOCK_OVERRIDE="$BLOQUEO_MATADA" corre_doble 0
+check_igual "tope de tiempo: el reintento no exporta TOPE_INTENTO a sus hijos" "sin sin" \
+  "$(tr '\n' ' ' <"$TMP/tope-heredado" 2>/dev/null | sed 's/ *$//')"
+REVIEW_PREP_OVERRIDE=""
 check_log "tope de tiempo: watch_long_running deja su propia ALARMA al matar" \
   'ALARMA: pr-review-9-abc1234 matada a los [0-9]+ min \(tope de tiempo, límite 2s\)'
 check_log "tope de tiempo: la línea de cierre queda como error con la cuña para el monitor" \

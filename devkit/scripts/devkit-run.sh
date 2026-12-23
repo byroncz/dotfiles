@@ -12007,6 +12007,11 @@ case "${1:-}" in
     cd "$WS" 2>/dev/null || exit 1
     mkdir -p "$RUN_DIR"
     prompt=${2:-} logf=${3:-} modelo=${4:-} esfuerzo=${5:-} presupuesto=${6:-} manual=${7:-} ronda=${8:--}
+    # El intento tras el tope de tiempo es de este worker, no de sus hijos:
+    # exportado, las autopruebas que corra la skill se creerían en el segundo
+    # intento y darían fallas falsas (DEVKIT-380).
+    intento_tope=${DEVKIT_TOPE_INTENTO:-1}
+    unset DEVKIT_TOPE_INTENTO
     modelo_valido "$modelo" "$prompt" || exit 65
     exec 9>"$LOCK"
     if ! flock -n 9; then
@@ -12185,8 +12190,8 @@ $card_md"
       # en $resumen_txt -sin repetir una segunda ALARMA de error-. Acá solo
       # decide el destino de la card: un reintento y, si también muere,
       # Bloqueada (DEVKIT-380).
-      avisar_skill_matada "$prompt" "$logf" "$matada_min" "$clave_en_curso" "${DEVKIT_TOPE_INTENTO:-1}"
-      if [ "${DEVKIT_TOPE_INTENTO:-1}" -lt 2 ] && [ "$(modo_actual)" != alto ]; then
+      avisar_skill_matada "$prompt" "$logf" "$matada_min" "$clave_en_curso" "$intento_tope"
+      if [ "$intento_tope" -lt 2 ] && [ "$(modo_actual)" != alto ]; then
         relanzar_worker "$prompt" "$modelo" "$esfuerzo" "$presupuesto" "$manual" "$ronda"
       fi
     elif [ "$(modo_actual)" = alto ]; then

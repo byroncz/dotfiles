@@ -997,7 +997,11 @@ run_skill() {
   # vez, aquí mismo y no por las vías de cuota o error transitorio, aunque su
   # log truncado calzara por casualidad con uno de esos textos.
   if [ -n "$matada_min" ] && [ "${TOPE_INTENTO:-1}" -lt 2 ] && [ "$(modo_actual)" != alto ]; then
-    TOPE_INTENTO=2 run_skill "$name-tope" "$prompt" "$key" "$attempt" "$forzado" "$clave"
+    # `local`, no `TOPE_INTENTO=2 run_skill`: ese prefijo la exporta, y las
+    # autopruebas que corra el reintento la heredarían. Así la ven las
+    # llamadas anidadas de este shell y ningún proceso hijo.
+    local TOPE_INTENTO=2
+    run_skill "$name-tope" "$prompt" "$key" "$attempt" "$forzado" "$clave"
     return $?
   fi
   if [ $rc -ne 0 ] && [ $rc -ne 3 ] && [ -z "$matada_min" ]; then
