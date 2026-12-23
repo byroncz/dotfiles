@@ -111,7 +111,8 @@ up` o `devkit recreate` a mano. `/workspace` es un volumen y sobrevive aunque
 pushea antes los cambios que quieras aplicar.
 
 El script que corre la VM está en sus metadatos, no en el disco: un cambio en
-`startup.sh` llega con `terraform apply`, que actualiza la VM sin recrearla.
+`startup.sh` o `apagado.sh` llega con `terraform apply`, que actualiza la VM sin
+recrearla, y se instala en el siguiente arranque.
 
 Si tras unos minutos los contenedores no aparecen, mira el log desde la VM:
 
@@ -122,6 +123,79 @@ sudo journalctl -u google-startup-scripts.service
 Para repetir el arranque sin reiniciar: `sudo google_metadata_script_runner startup`.
 En una VM recién creada el script falla con un aviso en ese log hasta que
 existan Docker y el proyecto devkit.
+
+## Se apaga sola y se vuelve a encender
+
+El ciclo: la VM vive mientras hay trabajo, se apaga cuando se acaba y se
+enciende cuando llega más.
+
+### Cómo se apaga
+
+El script de arranque instala en el host el temporizador
+`devkit-apagado.timer`, que cada 5 minutos corre `apagado.sh`. Con 3 lecturas
+ociosas seguidas, la VM ejecuta `shutdown -h now` y queda en `TERMINATED`, igual
+que con `instances stop`. No necesita credenciales de GCP. El plazo es de 10 a
+20 minutos desde que se acaba el trabajo o desde que la VM enciende.
+
+Una lectura es ociosa solo si se cumple todo esto. Cualquier otro resultado
+vuelve la cuenta a cero:
+
+- No hay conexiones SSH (puerto 22): sesión, `scp` o reenvío de puertos.
+- El proyecto configurado, y todo otro contenedor `dev` en marcha, responde `0`
+  a `devkit-run --ocioso`: sin agentes, sin cards `En progreso` ni en `Revisión
+  automática`, y cola vacía.
+
+Si Notion o Docker no responden, el contenedor está caído o un proyecto tiene
+una versión sin `--ocioso`, la VM **no** se apaga. El motivo queda en el log:
+
+```sh
+sudo journalctl -u devkit-apagado.service
+```
+
+Dos casos que conviene conocer:
+
+- Una terminal SSH olvidada mantiene la VM encendida, y cobrando.
+- Lo que dejes corriendo sin SSH (`tmux`, `nohup`, un `claude` interactivo) no
+  cuenta como trabajo: desactiva antes el apagado.
+
+### Configurarlo o desactivarlo
+
+Se configura en la VM, sin tocar Terraform, en `/etc/default/devkit-apagado`.
+Se crea en el primer arranque y no se vuelve a sobrescribir.
+
+| Variable | Por defecto | Qué hace |
+|---|---|---|
+| `DEVKIT_APAGADO` | `on` | Cualquier otro valor (`off`) lo desactiva. |
+| `DEVKIT_APAGADO_LECTURAS` | `3` | Lecturas ociosas seguidas antes de apagar (mínimo 2). |
+| `DEVKIT_APAGADO_MINUTOS` | `5` | Minutos entre lecturas. |
+
+```sh
+# Desactivar. Vale desde la siguiente lectura.
+sudo sed -i 's/^DEVKIT_APAGADO=.*/DEVKIT_APAGADO=off/' /etc/default/devkit-apagado
+```
+
+`DEVKIT_APAGADO` y `DEVKIT_APAGADO_LECTURAS` valen desde la siguiente lectura.
+Un cambio de `DEVKIT_APAGADO_MINUTOS` se aplica con `sudo
+google_metadata_script_runner startup` o en el siguiente arranque.
+
+En una VM que ya existe, el temporizador llega con `terraform apply` y, dentro de
+la VM, `sudo google_metadata_script_runner startup`.
+
+### Quién la vuelve a encender
+
+| Qué pasa con la VM apagada | ¿La enciende? |
+|---|---|
+| Se mergea un PR a `main` | Sí: [la Action de GitHub](#encender-la-vm-al-mergear-un-pr). |
+| Mueves una card a `Lista` en Notion | No. |
+| Comentas una card en `Lista para merge` | No. |
+
+En los casos sin disparador, enciéndela a mano con [`gcloud compute instances
+start`](#ciclo-de-ahorro-apagar-y-encender).
+
+Si la Action no está configurada o falla, el PR mergeado no corre su
+`task-close.sh` hasta el siguiente encendido y la card se queda en `Lista para
+merge`. No se pierde nada; si pasaron más de 48 horas desde el merge, corre
+`/project-status` para cerrarla.
 
 ## Encender la VM al mergear un PR
 
