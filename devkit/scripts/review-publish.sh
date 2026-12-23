@@ -219,7 +219,7 @@ clave_de_titulo() {
 # card pasa a Bloqueada con lo que el humano tiene que correr. El marcador
 # devkit-block que deja task-block.sh detiene al bucle (`decide`, watch.sh).
 if [ "$bloquear_por_permisos" = 1 ]; then
-  pr_json=$("$GH" pr view "$numero" --json title,url 2>/dev/null) || { err "gh pr view $numero no respondió"; exit 1; }
+  pr_json=$("$GH" pr view "$numero" --json title,url,body 2>/dev/null) || { err "gh pr view $numero no respondió"; exit 1; }
   clave=$(clave_de_titulo "$(jq -r '.title // ""' <<<"$pr_json")")
   url=$(jq -r '.url // ""' <<<"$pr_json")
   if [ -z "$clave" ] || [ -z "$url" ]; then
@@ -249,10 +249,16 @@ Hay texto recortado (…): copia los comandos completos de la review, en $url"
   # cómo recrearlo, con la misma ruta y el head revisado.
   sha=$(printf '%s' "$marcador" | sed -nE 's/.*sha=([0-9a-f]+).*/\1/p')
   recrear="git -C $WS fetch origin pull/$numero/head && git -C $WS worktree add --detach $WORKTREE_DIR/devkit-review-$numero $sha"
+  # Sin OK, `decide` no llega a documentar, y tras el merge task-document.sh
+  # delega la entrada de decisión en un agente que nadie lanza.
+  nota_decision=""
+  if jq -r '.body // ""' <<<"$pr_json" | tr -d '\r' | grep -qx 'Tipo: decisión'; then
+    nota_decision=" El PR lleva \`Tipo: decisión\`: después del merge corre también \`devkit-run task-document $clave $numero\`, o la card cierra sin su entrada de decisión."
+  fi
   pedir_review
   "$TASK_BLOCK" --pr "$url" "$clave" "Qué intenté: comprobar los criterios y el perfil de permisos del revisor lo impidió en:
 $pendientes
-Qué necesito: en una terminal del contenedor, recrea el worktree que citan (\`$recrear\`) y corre esos comandos tú. Si pasan, aprueba el PR $url (el auto-merge lo mergea y la card se cierra sola); si fallan, comenta en el PR qué falló.${sin_revisor:+ $sin_revisor}" \
+Qué necesito: en una terminal del contenedor, recrea el worktree que citan (\`$recrear\`) y corre esos comandos tú. Si pasan, aprueba el PR $url (el auto-merge lo mergea y la card se cierra sola); si fallan, comenta en el PR qué falló.$nota_decision${sin_revisor:+ $sin_revisor}" \
     || { err "no pude bloquear $clave; repite el mismo comando"; exit 1; }
   touch "$RUN_DIR/poke" 2>/dev/null || true
   echo "review-publish: PR $numero, veredicto CAMBIOS por permisos, $clave Bloqueada"

@@ -5978,7 +5978,8 @@ case "$1 $2" in
   "pr view")
     case "$*" in
       *reviews*) ;;
-      *) printf '{"title":"DEVKIT-9471: probar permisos","body":"","url":"https://github.com/o/r/pull/9471","number":9471,"headRefOid":"abc471","comments":[],"state":"OPEN"}' ;;
+      *) printf '{"title":"DEVKIT-9471: probar permisos","body":"%s","url":"https://github.com/o/r/pull/9471","number":9471,"headRefOid":"abc471","comments":[],"state":"OPEN"}' \
+           "$(cat "$dir/cuerpo-pr" 2>/dev/null)" ;;
     esac ;;
   "pr review")
     while [ $# -gt 0 ]; do
@@ -6043,7 +6044,14 @@ $3
     "$(grep -c -- "- Dos, con a|b: x${largo_471:0:399} (…)" "$perm_dir/comentarios") $(grep -c 'comandos completos de la review, en https://github.com/o/r/pull/9471' "$perm_dir/comentarios")"
   check "permisos: el recorte no parte un acento" 0 \
     "$(iconv -f utf-8 -t utf-8 "$perm_dir/comentarios" >/dev/null 2>&1; echo $?)"
+  # H5: la entrada de decisión hay que pedirla a mano tras el merge.
+  printf '%s' '## Qué cambia\nAlgo.\n\nTipo: decisión' >"$perm_dir/cuerpo-pr"
+  publicar_471 OK 'No verificado (permisos)'
+  check "permisos con Tipo: decisión: el bloqueo pide lanzar task-document" 1 \
+    "$(grep -c 'devkit-run task-document DEVKIT-9471 9471' "$perm_dir/comentarios")"
+  rm -f "$perm_dir/cuerpo-pr"
   publicar_471 CAMBIOS 'No verificado (permisos)'
+  check "permisos: sin Tipo: decisión, no pide task-document" 0 "$(grep -c 'task-document' "$perm_dir/comentarios")"
   check "permisos: sin recorte, no avisa" 0 "$(grep -c 'Hay texto recortado' "$perm_dir/comentarios")"
   check "permisos: un CAMBIOS sin otra cosa que corregir también bloquea" 1 \
     "$(grep -c 'Estado=Bloqueada' "$perm_dir/notion-llamadas")"
