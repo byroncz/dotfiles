@@ -1898,8 +1898,10 @@ pasada() {
   local modo
   modo=$(modo_actual)
   registrar_cambio_modo "$modo"
-  # Con la sesión caducada (DEVKIT-388), una llamada de prueba por pasada; el
-  # sondeo de GitHub sigue dando su tick, pero no nace ninguna skill.
+  # Con la sesión caducada (DEVKIT-388), una llamada de prueba por pasada, en
+  # cualquier modo, y no nace ninguna skill. El tick "consultando GitHub" de más
+  # abajo sigue saliendo salvo en alto o sin GH_TOKEN: ahí la sonda corre igual,
+  # pero `senal_bucle` dice SIN SEÑAL con el bucle vivo.
   [ ! -f "$SESION_FILE" ] || "$DEVKIT_RUN" --sonda-sesion || true
 
   CODE=$(project_code)

@@ -2931,6 +2931,24 @@ check_igual "sesión: con otra causa, --estado dice el motivo real y no pide /lo
 ses_estado=$(DEVKIT_PS_BIN="$SES/ps-caido" ses_run --estado --foto 2>&1)
 check_igual "sesión: con otra causa y el bucle caído, --estado no promete un reintento" "1 1 0" \
   "$(grep -c '^ALERTA: Claude no responde: API Error: 529 overloaded; bucle parado, nadie reintenta (hace' <<<"$ses_estado") $(grep -c '(en espera).*Claude no responde' <<<"$ses_estado") $(grep -c 'reintenta solo' <<<"$ses_estado")"
+# SIN SEÑAL con el bucle vivo (H9): en alto y sin GH_TOKEN `pasada` corre la
+# sonda pero no da el tick, así que la alerta no afirma que esté parado ni que
+# reintente.
+: >"$SES/sobrecarga"
+for ses_caso in alto sin-token; do
+  sed -i '/ consultando GitHub$/d' "$SES/run/watch.log"
+  [ "$ses_caso" != alto ] || echo alto >"$SES/run/modo"
+  ses_antes=$(llamadas_ses)
+  env -u GH_TOKEN "${ses_env[@]}" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" \
+    bash "$WATCH" --pasada >"$SES/pasada.out" 2>&1
+  check_igual "sesión, $ses_caso: la pasada corre la sonda y no da el tick" "1 0" \
+    "$(($(llamadas_ses) - ses_antes)) $(cat "$SES/pasada.out" "$SES/run/watch.log" | grep -c 'consultando GitHub$')"
+  ses_estado=$(DEVKIT_PS_BIN="$SES/ps-vivo" ses_run --estado --foto 2>&1)
+  check_igual "sesión, $ses_caso: --estado no afirma que el bucle esté parado ni que reintente" "1 1 0" \
+    "$(grep -c '^ALERTA: Claude no responde: API Error: 529 overloaded; bucle sin señal reciente (normal en modo alto o sin GH_TOKEN) (hace' <<<"$ses_estado") $(grep -c '(en espera).*Claude no responde' <<<"$ses_estado") $(grep -cE 'bucle parado|reintenta' <<<"$ses_estado")"
+  rm -f "$SES/run/modo"
+done
+rm "$SES/sobrecarga"
 ses_run --sonda-sesion
 ses_estado=$(ses_run --estado --foto 2>&1)
 check_igual "sesión: si vuelve a fallar por autenticación, --estado pide /login otra vez" "$ses_desde 1 0" \

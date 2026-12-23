@@ -2089,10 +2089,20 @@ atender_sesion_caducada() {  # atender_sesion_caducada <prompt> <log> [estado pr
 
 # Lo que --estado muestra mientras la marca exista: pide /login solo si el fallo
 # es de autenticación; con otra causa (cuota, un 529) un /login no arregla nada.
-# <bucle_texto> es el de `senal_bucle`: con el bucle parado nadie reintenta.
+# <bucle_texto> es el de `senal_bucle`, y decide qué se promete:
+#   MUERTO             no hay watch.sh: nadie reintenta.
+#   SIN SEÑAL          watch.sh está en `ps`, sin tick reciente. En modo alto o
+#                      sin GH_TOKEN `pasada` corre la sonda y no da el tick; si
+#                      no es eso, puede estar colgado. No se afirma ni que
+#                      reintenta ni que está parado.
+#   vivo o esperando   reintenta solo.
 aviso_sesion() {  # aviso_sesion [bucle_texto]
-  local _desde motivo="" causa="" sigue="el bucle reintenta solo"
-  if grep -qE 'MUERTO|SIN SEÑAL' <<<"${1:-}"; then sigue="bucle parado, nadie reintenta"; fi
+  local _desde motivo="" causa="" sigue
+  case "${1:-}" in
+    *MUERTO*) sigue="bucle parado, nadie reintenta" ;;
+    *'SIN SEÑAL'*) sigue="bucle sin señal reciente (normal en modo alto o sin GH_TOKEN)" ;;
+    *) sigue="el bucle reintenta solo" ;;
+  esac
   IFS=$'\t' read -r _desde motivo causa 2>/dev/null <"$SESION_FILE"
   if [ "$causa" = otra ]; then
     printf 'Claude no responde: %s; %s' "$motivo" "$sigue"
