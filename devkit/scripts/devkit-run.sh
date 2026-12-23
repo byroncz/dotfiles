@@ -868,8 +868,9 @@ alarma_sin_notion() {  # alarma_sin_notion <prompt>
 # plano en la primera línea del prompt para que la skill arme el comando sin
 # `$` de por medio.
 #
-# Solo pr-review recibe además permiso para correr `--test` sobre los
-# scripts que de verdad existen en el worktree que `review-prep.sh` ya dejó
+# Solo pr-review recibe además permiso para correr `--test` y `--check` (y
+# `watch-test.sh`, que es la prueba entera y no lleva opción, DEVKIT-471)
+# sobre los scripts que de verdad existen en el worktree que `review-prep.sh` ya dejó
 # armado (DEVKIT-93): las comprobaciones mecánicas fijas de la rúbrica
 # (`devkit-run.sh --test`, `watch-test.sh`) ya corrieron y están en
 # `## Material`, pero un criterio de la card puede pedir el `--test` de otro
@@ -907,7 +908,10 @@ perfil_de() {  # perfil_de <skill> [worktree de pr-review]
         for script in "$worktree"/devkit/scripts/*.sh; do
           [ -e "$script" ] || continue
           printf 'Bash(bash %s --test:*)\n' "$script"
+          printf 'Bash(bash %s --check:*)\n' "$script"
         done
+        script="$worktree/devkit/scripts/watch-test.sh"
+        [ ! -e "$script" ] || printf 'Bash(bash %s:*)\n' "$script"
         printf 'Bash(git -C %s diff:*)\n' "$worktree"
         printf 'Bash(git -C %s log:*)\n' "$worktree"
         printf 'Bash(git -C %s show:*)\n' "$worktree"
@@ -5348,9 +5352,11 @@ mcp__claude_ai_Notion' \
   : >"$worktree_perfil/devkit/scripts/pr-guard.sh"
   : >"$worktree_perfil/devkit/entrypoint.sh"
   : >"$worktree_perfil/new-project.sh"
-  check "perfil_de: --test del worktree, un patrón literal por script real" \
+  check "perfil_de: --test y --check del worktree, un patrón literal por script real" \
     "Bash(bash $worktree_perfil/devkit/scripts/devkit-run.sh --test:*)
+Bash(bash $worktree_perfil/devkit/scripts/devkit-run.sh --check:*)
 Bash(bash $worktree_perfil/devkit/scripts/pr-guard.sh --test:*)
+Bash(bash $worktree_perfil/devkit/scripts/pr-guard.sh --check:*)
 Bash(git -C $worktree_perfil diff:*)
 Bash(git -C $worktree_perfil log:*)
 Bash(git -C $worktree_perfil show:*)
@@ -5359,7 +5365,29 @@ Bash(bash -n $worktree_perfil/new-project.sh:*)
 Bash(bash -n $worktree_perfil/devkit/entrypoint.sh:*)
 Bash(bash -n $worktree_perfil/devkit/scripts/devkit-run.sh:*)
 Bash(bash -n $worktree_perfil/devkit/scripts/pr-guard.sh:*)" \
-    "$(perfil_de pr-review "$worktree_perfil" | tail -10)"
+    "$(perfil_de pr-review "$worktree_perfil" | tail -12)"
+  # DEVKIT-471: watch-test.sh es la prueba entera, sin opción (PR #118).
+  local worktree_wt="$tmp/worktree-perfil-471"
+  mkdir -p "$worktree_wt/devkit/scripts"
+  : >"$worktree_wt/devkit/scripts/watch-test.sh"
+  check "perfil_de: watch-test.sh del worktree corre sin argumentos (DEVKIT-471)" 1 \
+    "$(perfil_de pr-review "$worktree_wt" | grep -cxF "Bash(bash $worktree_wt/devkit/scripts/watch-test.sh:*)")"
+  # settings.json lleva una regla exacta por script: esta prueba es la que
+  # avisa cuando un script nuevo gana `--test` o `--check` y no la agrega.
+  local opcion script_471 faltan_471=""
+  for script_471 in "$HERE"/*.sh; do
+    for opcion in test check; do
+      grep -qE "^(if .*\\\$\{1:-\}\" = \"?--$opcion\"? |  --$opcion\)|  '' \| --$opcion\))" "$script_471" || continue
+      jq -e --arg regla "Bash(bash devkit/scripts/${script_471##*/} --$opcion:*)" \
+        '.permissions.allow | index($regla)' "$HERE/../agents/settings.json" >/dev/null \
+        || faltan_471="$faltan_471 ${script_471##*/}:--$opcion"
+    done
+  done
+  check "settings.json: permite el --test y el --check de cada script (DEVKIT-471)" "" "$faltan_471"
+  check "settings.json: permite watch-test.sh (DEVKIT-471)" true \
+    "$(jq '.permissions.allow | index("Bash(bash devkit/scripts/watch-test.sh:*)") != null' "$HERE/../agents/settings.json")"
+  check "settings.json: no abre bash entero (DEVKIT-471)" 0 \
+    "$(jq '[.permissions.allow[] | select(test("^Bash(\\(bash(:| )?\\*?\\))?$"))] | length' "$HERE/../agents/settings.json")"
   check "perfil_de: sin scripts en el worktree, ningún --test ni bash -n, pero sí la lectura acotada" \
     "Bash(git -C /tmp/devkit-review-vacio diff:*)
 Bash(git -C /tmp/devkit-review-vacio log:*)
@@ -5936,6 +5964,115 @@ FIN
     "$(grep -c 'Esta oracion termina aqui de verdad\. (…)' "$rpub3_dir/comentario.md" 2>/dev/null)"
   check "review-publish.sh de verdad: el corte no cae a mitad del nombre de archivo (DEVKIT-115, H1)" 0 \
     "$(grep -c 'publish\. (…)' "$rpub3_dir/comentario.md" 2>/dev/null)"
+
+  # --- review-publish.sh de verdad: un criterio sin verificar por permisos no
+  # produce OK (DEVKIT-471) ----------------------------------------------------
+  # `task-block.sh` es el real; solo gh y Notion son dobles.
+  local perm_dir
+  perm_dir=$(mktemp -d "$tmp/perm.XXXXXX")
+  cat >"$perm_dir/gh-doble" <<'FIN'
+#!/usr/bin/env bash
+dir=$(dirname "$0")
+echo "$1 $2" >>"$dir/llamadas"
+case "$1 $2" in
+  "pr view")
+    case "$*" in
+      *reviews*) ;;
+      *) printf '{"title":"DEVKIT-9471: probar permisos","body":"%s","url":"https://github.com/o/r/pull/9471","number":9471,"headRefOid":"abc471","comments":[],"state":"OPEN"}' \
+           "$(cat "$dir/cuerpo-pr" 2>/dev/null)" ;;
+    esac ;;
+  "pr review")
+    while [ $# -gt 0 ]; do
+      [ "$1" != --body-file ] || cat "$2" >"$dir/cuerpo-publicado"
+      shift
+    done ;;
+  "pr comment") printf '%s\n' "$*" >>"$dir/comentarios"; [ "$4" != - ] || cat >>"$dir/comentarios" ;;
+  *) exit 0 ;;
+esac
+FIN
+  cat >"$perm_dir/notion-doble" <<'FIN'
+#!/usr/bin/env bash
+case "$1" in
+  card) printf '{"id":"card-9471","estado":"Revisión automática","pr":""}' ;;
+  set|comentar) printf '%s\n' "$*" >>"$(dirname "$0")/notion-llamadas" ;;
+esac
+FIN
+  chmod +x "$perm_dir/gh-doble" "$perm_dir/notion-doble"
+  publicar_471() {  # publicar_471 <veredicto> <estado de la fila> [hallazgo] [comprobación] [sha]
+    rm -f "$perm_dir/llamadas" "$perm_dir/cuerpo-publicado" "$perm_dir/comentarios" "$perm_dir/notion-llamadas"
+    printf '<!-- devkit-review sha=%s verdict=%s -->\n### Criterios de aceptación\n| Criterio | Estado | Cómo se comprobó |\n|---|---|---|\n| Uno | Verificado | leí el diff |\n| Dos, con a\\|b | %s | %s |\n\n### Veredicto\n**%s** porque sí.\n%s' \
+      "${5:-abc471}" "$1" "$2" "${4:-\`bash x.sh --test\` pide aprobación}" "$1" "${3:+
+<!-- devkit-findings -->
+$3
+<!-- /devkit-findings -->
+}" | env -u DEVKIT_HALLAZGO_TITULO DEVKIT_WS="$perm_dir" DEVKIT_GH_BIN="$perm_dir/gh-doble" \
+      DEVKIT_NOTION_BIN="$perm_dir/notion-doble" DEVKIT_RUN_DIR="$perm_dir" \
+      DEVKIT_WATCH_LOG="$perm_dir/watch.log" DEVKIT_LOCK="$perm_dir/lock" \
+      DEVKIT_REVIEW_WORKTREE_DIR="$perm_dir/worktrees" \
+      bash "$HERE/review-publish.sh" 9471 - >"$perm_dir/salida" 2>&1
+  }
+  # El comando del bloqueo recrea el worktree ya borrado: se copia del
+  # comentario y se ejecuta contra un repo de verdad (DEVKIT-471, H2).
+  git -C "$perm_dir" init -q
+  git -C "$perm_dir" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base
+  git -C "$perm_dir" remote add origin "$perm_dir"
+  git -C "$perm_dir" update-ref refs/pull/9471/head HEAD
+  local sha_471 recrear_471
+  sha_471=$(git -C "$perm_dir" rev-parse HEAD)
+  publicar_471 OK 'No verificado (permisos)' '' '' "$sha_471"
+  recrear_471=$(grep -oE "git -C [^\`]+ worktree add --detach [^\` ]+ [0-9a-f]+" "$perm_dir/comentarios" | head -1)
+  bash -c "$recrear_471" >/dev/null 2>&1
+  check "permisos: el comando del bloqueo recrea el worktree en la misma ruta" "$sha_471" \
+    "$(git -C "$perm_dir/worktrees/devkit-review-9471" rev-parse HEAD 2>/dev/null)"
+  local variante
+  for variante in 'No verificado (permisos)' '**No verificado** (permisos)'; do
+    publicar_471 OK "$variante"
+    check "permisos ($variante): el informe sale como CAMBIOS, sin OK" "1 0" \
+      "$(grep -c 'verdict=CAMBIOS -->' "$perm_dir/cuerpo-publicado") $(grep -c 'verdict=OK' "$perm_dir/cuerpo-publicado")"
+    check "permisos ($variante): la card queda Bloqueada, no Lista para merge" "1 0" \
+      "$(grep -c 'Estado=Bloqueada' "$perm_dir/notion-llamadas") $(grep -c 'Lista para merge' "$perm_dir/notion-llamadas")"
+    check "permisos ($variante): deja el marcador devkit-block que detiene al bucle" 1 \
+      "$(grep -c '<!-- devkit-block sha=abc471 -->' "$perm_dir/comentarios")"
+  done
+  check "permisos: el bloqueo dice qué criterio y qué comando correr" 1 \
+    "$(grep -c -- '- Dos, con a|b: `bash x.sh --test` pide aprobación' "$perm_dir/comentarios")"
+  # H4: un comando largo y con acentos se corta por caracteres y se avisa.
+  local largo_471
+  largo_471=$(printf 'á%.0s' {1..500})
+  publicar_471 OK 'No verificado (permisos)' '' "x$largo_471"
+  check "permisos: lo recortado se avisa con el enlace a la review" "1 1" \
+    "$(grep -c -- "- Dos, con a|b: x${largo_471:0:399} (…)" "$perm_dir/comentarios") $(grep -c 'comandos completos de la review, en https://github.com/o/r/pull/9471' "$perm_dir/comentarios")"
+  check "permisos: el recorte no parte un acento" 0 \
+    "$(iconv -f utf-8 -t utf-8 "$perm_dir/comentarios" >/dev/null 2>&1; echo $?)"
+  # H5: la entrada de decisión hay que pedirla a mano tras el merge.
+  printf '%s' '## Qué cambia\nAlgo.\n\nTipo: decisión' >"$perm_dir/cuerpo-pr"
+  publicar_471 OK 'No verificado (permisos)'
+  check "permisos con Tipo: decisión: el bloqueo pide lanzar task-document" 1 \
+    "$(grep -c 'devkit-run task-document DEVKIT-9471 9471' "$perm_dir/comentarios")"
+  rm -f "$perm_dir/cuerpo-pr"
+  publicar_471 CAMBIOS 'No verificado (permisos)'
+  check "permisos: sin Tipo: decisión, no pide task-document" 0 "$(grep -c 'task-document' "$perm_dir/comentarios")"
+  check "permisos: sin recorte, no avisa" 0 "$(grep -c 'Hay texto recortado' "$perm_dir/comentarios")"
+  check "permisos: un CAMBIOS sin otra cosa que corregir también bloquea" 1 \
+    "$(grep -c 'Estado=Bloqueada' "$perm_dir/notion-llamadas")"
+  publicar_471 OK 'No verificado (permisos)' 'H1 | media | a.sh:1 | falla | arreglar'
+  check "permisos con un hallazgo media: CAMBIOS para task-fix, sin bloquear" "1 no" \
+    "$(grep -c 'verdict=CAMBIOS -->' "$perm_dir/cuerpo-publicado") $([ -e "$perm_dir/notion-llamadas" ] && echo si || echo no)"
+  publicar_471 OK 'No verificado (humano)'
+  check "humano: no bloquea, la card pasa a Lista para merge" "1 1" \
+    "$(grep -c 'verdict=OK -->' "$perm_dir/cuerpo-publicado") $(grep -c 'Lista para merge' "$perm_dir/notion-llamadas")"
+  check "humano: el comentario nombra lo que solo el humano puede comprobar" 1 \
+    "$(grep -c 'salvo los que solo tú puedes comprobar: Dos, con a|b\.' "$perm_dir/comentarios")"
+  local invalido
+  for invalido in 'No verificado' 'Verificado (lectura) / No verificado (ejecución)' \
+    'no verificado (permisos)' 'No Verificado (permisos)' 'Falla (parcial)'; do
+    publicar_471 OK "$invalido"
+    check "estado fuera de la lista ($invalido): se rechaza y no se publica" "1 no" \
+      "$? $([ -e "$perm_dir/cuerpo-publicado" ] && echo si || echo no)"
+  done
+  publicar_471 OK 'Verificado' '' 'cita "No verificado (permisos)" en la skill'
+  check "la etiqueta citada fuera de la columna Estado no convierte el OK (DEVKIT-471)" "1 1" \
+    "$(grep -c 'verdict=OK -->' "$perm_dir/cuerpo-publicado") $(grep -c 'Lista para merge' "$perm_dir/notion-llamadas")"
 
   # --- Ciclo limpio: review-publish.sh + task-submit.sh no dejan residuos
   # (DEVKIT-99, H3) -----------------------------------------------------------
