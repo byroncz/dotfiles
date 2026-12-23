@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Corre todas las autopruebas del repo (DEVKIT-488). Lo usan el workflow
+# `.github/workflows/autopruebas.yml` y `.devkit/verify.sh`: la misma lista y el
+# mismo entorno en los dos lados.
+#
+# Uso: autopruebas.sh            corre todas
+#      autopruebas.sh --lista    solo dice cuáles correría
+#
+# Se encuentran por convención, nunca por una lista de nombres:
+#   - todo archivo `*-test.sh` es la prueba entera y corre sin argumentos;
+#   - todo `.sh` que atiende `--test` (`[ "${1:-}" = "--test" ]` o una rama
+#     `--test)` de un `case`) corre con `--test`.
+# Una prueba nueva que siga una de las dos formas entra sola.
+#
+# Sale con 1 si alguna falla o vence su límite, o si no encontró ninguna.
+# `DEVKIT_AUTOPRUEBA_TIMEOUT` es el límite de cada una en segundos (900).
+set -u
+cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+limite=${DEVKIT_AUTOPRUEBA_TIMEOUT:-900}
+
+# El entorno del que invoca no puede cambiar el resultado: un agente trae
+# `DEVKIT_*` (ronda, modelo, lock) que las pruebas leerían como propias, y el
+# locale de la imagen es C.UTF-8.
+for variable in $(compgen -e); do
+  case "$variable" in DEVKIT_*) unset "$variable" ;; esac
+done
+export LANG=C.UTF-8 LC_ALL=C.UTF-8
+
+pruebas=()
+while IFS= read -r f; do
+  [ -f "$f" ] || continue
+  case "$f" in
+    *-test.sh) pruebas+=("$f") ;;
+    *) grep -qE '^[[:space:]]*--test\)|"\$\{1:-\}" = "?--test"? \]' "$f" && pruebas+=("$f --test") ;;
+  esac
+done < <(git ls-files --cached --others --exclude-standard -- '*.sh')
+
+[ "${#pruebas[@]}" -gt 0 ] || { echo "autopruebas: no encontré ninguna" >&2; exit 1; }
+if [ "${1:-}" = "--lista" ]; then
+  printf '%s\n' "${pruebas[@]}"
+  exit 0
+fi
+
+salida=$(mktemp) || exit 1
+trap 'rm -f "$salida"' EXIT
+fallidas=()
+for prueba in "${pruebas[@]}"; do
+  read -r archivo opcion <<<"$prueba"
+  inicio=$SECONDS
+  # Lanzado en segundo plano por un shell no interactivo, SIGINT llega
+  # ignorado y las pruebas de Ctrl-C fallan sin que haya defecto: perl le
+  # devuelve la disposición por defecto (DEVKIT-93).
+  perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' \
+    timeout --kill-after=10 "$limite" bash "$archivo" ${opcion:+"$opcion"} </dev/null >"$salida" 2>&1
+  rc=$?
+  dur=$((SECONDS - inicio))
+  if [ "$rc" -eq 0 ]; then
+    printf 'ok    %s (%s s)\n' "$prueba" "$dur"
+    continue
+  fi
+  fallidas+=("$prueba")
+  printf 'FALLA %s (salida %s tras %s s)\n' "$prueba" "$rc" "$dur"
+  # Solo lo que sirve para juzgar: las líneas FAIL y el final de la salida.
+  { grep -E '^FAIL ' "$salida"; tail -n 30 "$salida"; } | sed 's/^/      /'
+done
+
+printf 'autopruebas: %s corridas, %s con falla\n' "${#pruebas[@]}" "${#fallidas[@]}"
+[ "${#fallidas[@]}" -eq 0 ] || { printf '  %s\n' "${fallidas[@]}"; exit 1; }

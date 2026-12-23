@@ -1,0 +1,61 @@
+# Autopruebas y linters en cada PR contra main (DEVKIT-488). pr-review no las
+# ejecuta: lee el resultado de aquí.
+#
+# Sin secretos y sin credenciales: son pruebas de bash con dobles y linters que
+# no escriben nada. `pull_request` (no `pull_request_target`) corre el código
+# del PR con un token de solo lectura. Las herramientas se bajan con versión y
+# suma fijadas, sin actions de terceros.
+name: autopruebas
+
+on:
+  pull_request:
+    branches: [main]
+  # TEMPORAL (DEVKIT-488): para medir en un runner antes de abrir el PR.
+  push:
+    branches: ['feat/DEVKIT-488-*']
+
+permissions:
+  contents: read
+
+jobs:
+  autopruebas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Lo que la imagen del devkit trae y el runner no.
+      - name: Paquetes de la imagen
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends zsh ripgrep
+      - name: Autopruebas
+        run: bash .devkit/autopruebas.sh
+
+  linters:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TERRAFORM_VERSION: 1.17.3
+      TERRAFORM_SHA256: c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510
+      ACTIONLINT_VERSION: 1.7.12
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Bajar terraform y actionlint
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
+          curl -fsSLo actionlint.tar.gz "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          printf '%s  %s\n' "$TERRAFORM_SHA256" terraform.zip "$ACTIONLINT_SHA256" actionlint.tar.gz | sha256sum -c -
+          unzip -q terraform.zip terraform
+          tar -xzf actionlint.tar.gz actionlint
+      - name: terraform fmt -check
+        run: '"$RUNNER_TEMP/terraform" fmt -check -recursive -diff'
+      - name: actionlint
+        if: success() || failure() # que un linter en rojo no tape al otro
+        run: '"$RUNNER_TEMP/actionlint" -color'
