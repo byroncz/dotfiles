@@ -125,24 +125,28 @@ filas_criterios=$(awk '
   /^##/ || /^<!-- devkit-findings -->/ { activo = 0 }
   activo && /^[[:space:]]*\|/ { gsub(/\\\|/, "\001"); print }
 ' "$archivo")
-sin_causa=$(awk -F'|' '
-  { estado = $3; gsub(/[*`]/, "", estado); gsub(/^[[:space:]]+|[[:space:]]+$/, "", estado) }
-  estado ~ /^No verificado/ && estado != "No verificado (humano)" && estado != "No verificado (permisos)"
+# La columna Estado se valida contra una lista cerrada, sin negritas ni
+# comillas. Un estado mixto ("Verificado (lectura) / No verificado
+# (ejecución)") o con otras mayúsculas escondería un criterio sin causa.
+normalizar_estado='{ estado = $3; gsub(/[*`"]/, "", estado); gsub(/^[[:space:]]+|[[:space:]]+$/, "", estado) }'
+estado_invalido=$(awk -F'|' "$normalizar_estado"'
+  estado == "Estado" || estado ~ /^:?-+:?$/ { next }
+  estado != "Verificado" && estado != "Falla" && estado != "No verificado (humano)" && estado != "No verificado (permisos)"
 ' <<<"$filas_criterios")
-if [ -n "$sin_causa" ]; then
-  err "cada criterio sin verificar lleva su causa: \"No verificado (permisos)\" o \"No verificado (humano)\". Corrige estas filas y repite:"
-  printf '%s\n' "$sin_causa" | tr '\001' '|' >&2
+if [ -n "$estado_invalido" ]; then
+  err "la columna Estado solo admite \"Verificado\", \"Falla\", \"No verificado (permisos)\" o \"No verificado (humano)\"; un criterio comprobado a medias va sin verificar, con su causa, y el detalle en la tercera columna. Corrige estas filas y repite:"
+  printf '%s\n' "$estado_invalido" | tr '\001' '|' >&2
   exit 1
 fi
-# filas_con <texto>: filas que lo nombran en cualquier columna, sin contar
-# negritas ni comillas invertidas. Ante la duda, no hay OK.
+# filas_con <estado>: filas de la tabla con ese estado exacto. Solo mira la
+# columna Estado: citar la etiqueta en otra columna no cambia el veredicto.
 filas_con() {
-  awk -v texto="$1" '{ limpia = $0; gsub(/[*`]/, "", limpia) } index(limpia, texto)' <<<"$filas_criterios"
+  awk -F'|' -v buscado="$1" "$normalizar_estado"' estado == buscado' <<<"$filas_criterios"
 }
 filas_permisos=$(filas_con 'No verificado (permisos)')
 bloquear_por_permisos=0
 if [ -n "$filas_permisos" ]; then
-  hay_falla=$(awk -F'|' '$3 ~ /^[[:space:]*`]*Falla/' <<<"$filas_criterios")
+  hay_falla=$(filas_con Falla)
   hay_hallazgo=$(sed -n '/<!-- devkit-findings -->/,/<!-- \/devkit-findings -->/p' "$archivo" \
     | grep -E '^H[0-9]+[[:space:]]*\|[[:space:]]*(alta|media)[[:space:]]*\|')
   [ -n "$hay_falla$hay_hallazgo" ] || bloquear_por_permisos=1

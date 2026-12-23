@@ -45,8 +45,13 @@ turnos que esta card elimina.
      `bash <worktree>/devkit/scripts/watch-test.sh`: un `cd <worktree> && git
      diff` o un `git diff` sin `-C` no van a ningún lado (DEVKIT-125). Escribe
      cada ruta completa y literal, sin `$` ni otra expansión de shell.
-   - **`No verificado` lleva siempre su causa** (DEVKIT-471); sin ella,
-     `review-publish.sh` rechaza el informe:
+   - **`No verificado` lleva siempre su causa** (DEVKIT-471). La columna
+     Estado es una lista cerrada: `Verificado`, `Falla`,
+     `No verificado (permisos)` o `No verificado (humano)`, con esas
+     mayúsculas y nada más; `review-publish.sh` rechaza el informe con
+     cualquier otra. Un criterio comprobado a medias (leído pero no
+     ejecutado, por ejemplo) va como `No verificado` con su causa, y lo que sí
+     comprobaste va en la tercera columna. Las dos causas:
      - `No verificado (permisos)`: hay un comando que lo comprobaría y el
        perfil lo rechazó (pide aprobación, denegado, bloqueado por
        `pr-guard`). La fila cita el comando exacto, listo para que el humano

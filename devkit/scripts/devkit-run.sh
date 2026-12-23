@@ -5997,10 +5997,10 @@ case "$1" in
 esac
 FIN
   chmod +x "$perm_dir/gh-doble" "$perm_dir/notion-doble"
-  publicar_471() {  # publicar_471 <veredicto> <estado de la fila> [hallazgo]
+  publicar_471() {  # publicar_471 <veredicto> <estado de la fila> [hallazgo] [comprobación]
     rm -f "$perm_dir/llamadas" "$perm_dir/cuerpo-publicado" "$perm_dir/comentarios" "$perm_dir/notion-llamadas"
-    printf '<!-- devkit-review sha=abc471 verdict=%s -->\n### Criterios de aceptación\n| Criterio | Estado | Cómo se comprobó |\n|---|---|---|\n| Uno | Verificado | leí el diff |\n| Dos, con a\\|b | %s | `bash x.sh --test` pide aprobación |\n\n### Veredicto\n**%s** porque sí.\n%s' \
-      "$1" "$2" "$1" "${3:+
+    printf '<!-- devkit-review sha=abc471 verdict=%s -->\n### Criterios de aceptación\n| Criterio | Estado | Cómo se comprobó |\n|---|---|---|\n| Uno | Verificado | leí el diff |\n| Dos, con a\\|b | %s | %s |\n\n### Veredicto\n**%s** porque sí.\n%s' \
+      "$1" "$2" "${4:-\`bash x.sh --test\` pide aprobación}" "$1" "${3:+
 <!-- devkit-findings -->
 $3
 <!-- /devkit-findings -->
@@ -6033,9 +6033,16 @@ $3
     "$(grep -c 'verdict=OK -->' "$perm_dir/cuerpo-publicado") $(grep -c 'Lista para merge' "$perm_dir/notion-llamadas")"
   check "humano: el comentario nombra lo que solo el humano puede comprobar" 1 \
     "$(grep -c 'salvo los que solo tú puedes comprobar: Dos, con a|b\.' "$perm_dir/comentarios")"
-  publicar_471 OK 'No verificado'
-  check "sin causa: el informe se rechaza y no se publica" "1 no" \
-    "$? $([ -e "$perm_dir/cuerpo-publicado" ] && echo si || echo no)"
+  local invalido
+  for invalido in 'No verificado' 'Verificado (lectura) / No verificado (ejecución)' \
+    'no verificado (permisos)' 'No Verificado (permisos)' 'Falla (parcial)'; do
+    publicar_471 OK "$invalido"
+    check "estado fuera de la lista ($invalido): se rechaza y no se publica" "1 no" \
+      "$? $([ -e "$perm_dir/cuerpo-publicado" ] && echo si || echo no)"
+  done
+  publicar_471 OK 'Verificado' '' 'cita "No verificado (permisos)" en la skill'
+  check "la etiqueta citada fuera de la columna Estado no convierte el OK (DEVKIT-471)" "1 1" \
+    "$(grep -c 'verdict=OK -->' "$perm_dir/cuerpo-publicado") $(grep -c 'Lista para merge' "$perm_dir/notion-llamadas")"
 
   # --- Ciclo limpio: review-publish.sh + task-submit.sh no dejan residuos
   # (DEVKIT-99, H3) -----------------------------------------------------------
