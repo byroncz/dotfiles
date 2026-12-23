@@ -201,9 +201,42 @@ $salida
 # en un repo con un workflow de `pull_request` en main o en el head (mirar los
 # dos hace que un PR que borra el workflow no se libre). CI que no corrió, no
 # terminó o no salió verde es `Falla`.
+
+# disparado_por_pr: lee un workflow por stdin y sale con 0 si `pull_request` es
+# uno de sus eventos: `on: pull_request`, las formas de lista o la clave
+# `pull_request:` dentro de `on:`. Fuera de ese bloque no cuenta
+# (`github.event.pull_request.merged`), y `pull_request_target` es otro evento:
+# corre la versión de main y no prueba el código del PR.
+disparado_por_pr() {
+  awk '
+    function es_evento(s) {
+      sub(/(^|[[:space:]])#.*/, "", s)
+      return s ~ /(^|[^A-Za-z0-9_.])pull_request([^A-Za-z0-9_.]|$)/
+    }
+    /^[[:space:]]*(#|$)/ { next }
+    /^["\047]?on["\047]?[[:space:]]*:/ {
+      en_on = 1; sangria = -1
+      resto = $0; sub(/^[^:]*:/, "", resto)
+      if (es_evento(resto)) hallado = 1
+      next
+    }
+    en_on && /^[^[:space:]-]/ { en_on = 0 }  # otra clave de primer nivel
+    en_on {
+      # Solo el primer nivel del bloque: más adentro hay filtros, no eventos.
+      n = match($0, /[^[:space:]]/)
+      if (sangria < 0) sangria = n
+      if (n == sangria && es_evento($0)) hallado = 1
+    }
+    END { exit !hallado }
+  '
+}
+
 hay_ci=""
 for rev in origin/main "$head_sha"; do
-  git -C "$WS" grep -qE '^[^#]*pull_request' "$rev" -- .github/workflows 2>/dev/null && hay_ci=1
+  while IFS= read -r f; do
+    case "$f" in *.yml|*.yaml) ;; *) continue ;; esac
+    git -C "$WS" show "$rev:$f" 2>/dev/null | disparado_por_pr && hay_ci=1
+  done < <(git -C "$WS" ls-tree --name-only "$rev" .github/workflows/ 2>/dev/null)
 done
 
 # leer_checks: imprime el arreglo JSON de checks del PR, `[]` si aún no hay

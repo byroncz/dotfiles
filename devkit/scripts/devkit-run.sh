@@ -6055,14 +6055,23 @@ exec "$rp_dir/gh-doble" "\$@"
 FIN
   chmod +x "$rp_dir/gh-ci"
   git -C "$rp_dir/ws" switch -q main
+  local rp_ci=("${rp_env[@]}" DEVKIT_GH_BIN="$rp_dir/gh-ci" DEVKIT_UV_BIN="$rp_dir/no-existe-uv"
+    DEVKIT_RUFF_BIN="$rp_dir/no-existe-ruff" DEVKIT_REVIEW_CI_GRACIA=1 DEVKIT_REVIEW_CI_TIMEOUT=1
+    DEVKIT_REVIEW_CI_INTERVALO=1)
   mkdir -p "$rp_dir/ws/.github/workflows"
+  # Como encender-vm.yml: nombra `pull_request` pero no se dispara con el PR.
+  printf 'on:\n  pull_request_target:\n    types: [closed]\njobs:\n  a:\n    if: github.event.pull_request.merged\n' \
+    >"$rp_dir/ws/.github/workflows/encender.yml"
+  git -C "$rp_dir/ws" add -A
+  git -C "$rp_dir/ws" commit -q -m encender --no-gpg-sign
+  git -C "$rp_dir/ws" push -q origin main
+  env "${rp_ci[@]}" bash "$HERE/review-prep.sh" 9302 >"$rp_dir/salida-ci.out" 2>"$rp_dir/salida-ci.err"
+  check "review-prep.sh de verdad: pull_request_target no es CI de PR (DEVKIT-488)" 0,0 \
+    "$?,$(grep -c '\*\*CI' "$rp_dir/salida-ci.out")"
   printf 'on:\n  pull_request:\n    branches: [main]\n' >"$rp_dir/ws/.github/workflows/autopruebas.yml"
   git -C "$rp_dir/ws" add -A
   git -C "$rp_dir/ws" commit -q -m ci --no-gpg-sign
   git -C "$rp_dir/ws" push -q origin main
-  local rp_ci=("${rp_env[@]}" DEVKIT_GH_BIN="$rp_dir/gh-ci" DEVKIT_UV_BIN="$rp_dir/no-existe-uv"
-    DEVKIT_RUFF_BIN="$rp_dir/no-existe-ruff" DEVKIT_REVIEW_CI_GRACIA=1 DEVKIT_REVIEW_CI_TIMEOUT=1
-    DEVKIT_REVIEW_CI_INTERVALO=1)
   printf '[{"name":"autopruebas","bucket":"pass","link":"u1"},{"name":"linters","bucket":"fail","link":"u2"}]' \
     >"$rp_dir/checks.json"
   env "${rp_ci[@]}" bash "$HERE/review-prep.sh" 9302 >"$rp_dir/salida-ci.out" 2>"$rp_dir/salida-ci.err"
