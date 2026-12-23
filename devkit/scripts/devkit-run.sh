@@ -10914,6 +10914,19 @@ FIN
   : >"$oc/pagina.json"; oc_correr
   check "--ocioso: respuesta vacía con rc 0 (pagina) sale 2" 2 "$oc_rc"
 
+  # H2 de pr-review: la hija en Backlog de una Épica en Lista la arrastra el
+  # bucle a Lista, así que ya es trabajo aprobado.
+  local oc_hija='[{"id":"card-91","clave":"DEVKIT-91","estado":"Backlog","nivel":"Tarea","agente":"claude","depende":[]}]'
+  oc_limpiar; echo "$oc_epica" >"$oc/activas.json"; echo "$oc_card" >"$oc/card.json"
+  echo "$oc_hija" >"$oc/hijas.json"; echo "criterio" >"$oc/criterios.json"; oc_correr
+  check "--ocioso: hija en Backlog de una Épica en Lista sale 1" \
+    "1 hay trabajo: en cola DEVKIT-91 (Backlog)" "$oc_rc $oc_salida"
+  check "--ocioso: esa hija tampoco se mueve" 0 "$(grep -cE '^(set|comentar) ' "$oc/llamadas")"
+  echo "pendientes de definir" >"$oc/criterios.json"; oc_correr
+  check "--ocioso: hija sin Criterios definidos no cuenta" 0 "$oc_rc"
+  echo "criterio" >"$oc/criterios.json"; echo "${oc_hija/claude/humano}" >"$oc/hijas.json"; oc_correr
+  check "--ocioso: hija con Agente humano no cuenta" 0 "$oc_rc"
+
   oc_limpiar; oc_correr DEVKIT_COLA_BIN=/bin/true
   check "--ocioso: cola.sh sin respuesta (salida vacía) sale 2" 2 "$oc_rc"
   oc_correr DEVKIT_PS_BIN=/bin/false

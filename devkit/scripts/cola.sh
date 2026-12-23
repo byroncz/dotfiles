@@ -134,8 +134,9 @@ es_tipo() {  # es_tipo <array|object> <texto>
 # Caché de la pasada (DEVKIT-468). En disco y no en un arreglo porque
 # `armar_cola` y compañía corren dentro de `$(...)`, y un subshell no devuelve
 # variables. Guarda <id>.json (leída), <id>.ilegible (no se pudo), `raices`,
-# las cards cuyas dependencias se miraron (de ahí parte la busca de ciclos), y
-# `retenidas`, las candidatas que `dependencias_hechas` dejó fuera de la cola.
+# las cards cuyas dependencias se miraron (de ahí parte la busca de ciclos),
+# `retenidas`, las candidatas que `dependencias_hechas` dejó fuera de la cola, y
+# `por-arrastrar`, las hijas en Backlog de las Épicas del grupo 1.
 CACHE=""
 iniciar_cache() {
   CACHE=$(mktemp -d) || { err "no pude crear la caché temporal"; exit 1; }
@@ -354,6 +355,8 @@ armar_cola() {  # armar_cola <activas JSON>
     elegibles=$(jq -c "$PRIO_DEF"'
       map(select(.nivel == "Tarea" and .estado == "Lista" and .agente != "humano"))
       | sort_by([(.orden // 1e9), (.prioridad | prio)])' <<<"$hijas")
+    jq -c '.[] | select(.nivel == "Tarea" and .estado == "Backlog" and .agente != "humano")' \
+      <<<"$hijas" >>"$CACHE/por-arrastrar"
     while IFS= read -r item; do
       [ -n "$item" ] || continue
       dependencias_hechas "$item"; rc=$?
@@ -543,10 +546,12 @@ modo_siguiente() {
 # diferencia de `modo_siguiente` no muta nada -una card de Backlog se informa,
 # no se toma- y cuenta como trabajo cualquier card En progreso o en Revisión
 # automática, sea cual sea su Nivel: ahí puede haber una card varada, con su
-# agente muerto. Un fallo de lectura que dejó una card fuera de la cola nunca
-# responde `nada`.
+# agente muerto. Con la cola vacía todavía cuentan las hijas en Backlog de una
+# Épica en Lista: ningún grupo las toma, pero `arrastrar_hijas` de watch.sh las
+# pasa a Lista en su siguiente pasada. Un fallo de lectura que dejó una card
+# fuera de la cola nunca responde `nada`.
 modo_pendiente() {
-  local codigo activas vuelo cola ilegibles
+  local codigo activas vuelo cola ilegibles item rc
   iniciar_cache
   codigo=$(project_code)
   [ -n "$codigo" ] || { err "no encuentro \"project\" en $WS/.devkit/devkit.toml"; exit 1; }
@@ -560,6 +565,16 @@ modo_pendiente() {
   if [ "$cola" != '[]' ]; then
     jq -r '.[0] | "cola\t\(.clave)\t\(.estado)"' <<<"$cola"
     return 0
+  fi
+  if [ -f "$CACHE/por-arrastrar" ]; then
+    while IFS= read -r item; do
+      criterios_definidos "$(jq -r '.id' <<<"$item")" || continue
+      dependencias_hechas "$item"; rc=$?
+      case $rc in
+        0) jq -r '"cola\t\(.clave)\t\(.estado)"' <<<"$item"; return 0 ;;
+        2) exit 1 ;;
+      esac
+    done <"$CACHE/por-arrastrar"
   fi
   ilegibles=$(cd "$CACHE" && ls -- *.ilegible criterios-fallidos 2>/dev/null)
   [ -z "$ilegibles" ] ||
