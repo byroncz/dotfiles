@@ -10228,15 +10228,25 @@ FIN
   # arriba, la llamada de más arriba corre dentro de un pipe; `--tablero` y
   # `--estado --seguir` sin tty se cubren más abajo. `script`
   # (util-linux, ya en la imagen base) le da una tty real al subproceso para
-  # que `[ -t 1 ]` la vea como tal; `timeout` lo corta a 5 s -generoso frente a
-  # lo que tarda armar el primer cuadro (H4, pr-review PR#150: en una máquina
-  # lenta, 1.5 s podía cortar antes de que `mostrar_estado`/`mostrar_tablero`
-  # terminaran, sin que hubiera un error real)-, y los casos que entran en
-  # seguimiento suben DEVKIT_ESTADO_INTERVALO/DEVKIT_TABLERO_INTERVALO bien
-  # por encima de esos 5 s para que no salga un segundo cuadro dentro de la
-  # ventana. `seguir_estado`/`seguir_tablero` no salen solas, solo con la
-  # señal que manda `timeout`. La cabecera de seguimiento lleva
-  # "(cada Ns; Ctrl-C para salir)"; la de la foto no.
+  # que `[ -t 1 ]` la vea como tal. La foto termina sola. El seguimiento no
+  # sale nunca, así que `dk256_seguimiento` lo corta al ver su cabecera
+  # ("(cada Ns; Ctrl-C para salir)", que la foto no lleva). Los 30 s de
+  # `timeout` son solo el tope: un corte fijo de 5 s podía llegar antes del
+  # primer cuadro con la máquina cargada (DEVKIT-474).
+  # DEVKIT_ESTADO_INTERVALO/DEVKIT_TABLERO_INTERVALO en 60 evitan un segundo
+  # cuadro antes del corte.
+  dk256_seguimiento() { # $1: archivo de salida; $2: argumentos de devkit-run.sh
+    local pid i
+    timeout 30 script -qfc "bash '$HERE/devkit-run.sh' $2" "$1" </dev/null >/dev/null 2>&1 &
+    pid=$!
+    for ((i = 0; i < 300; i++)); do
+      grep -qF 'Ctrl-C para salir' "$1" 2>/dev/null && break
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+  }
   local dk256_tmp dk256_run dk256_out
   dk256_tmp=$(mktemp -d)
   dk256_run="$dk256_tmp/run"
@@ -10251,19 +10261,19 @@ FIN
 
   dk256_out="$dk256_tmp/estado-seguir.out"
   DEVKIT_RUN_DIR="$dk256_run" DEVKIT_WS="$dk256_tmp" DEVKIT_ESTADO_INTERVALO=60 \
-    timeout 5 script -qc "bash '$HERE/devkit-run.sh' --estado" "$dk256_out" </dev/null >/dev/null 2>&1
+    dk256_seguimiento "$dk256_out" "--estado"
   check "DEVKIT-256: tty simulada, --estado sin bandera entra en seguimiento" 1 \
     "$(grep -cF 'Ctrl-C para salir' "$dk256_out")"
 
   dk256_out="$dk256_tmp/estado-seguir-sinonimo.out"
   DEVKIT_RUN_DIR="$dk256_run" DEVKIT_WS="$dk256_tmp" DEVKIT_ESTADO_INTERVALO=60 \
-    timeout 5 script -qc "bash '$HERE/devkit-run.sh' --estado --seguir" "$dk256_out" </dev/null >/dev/null 2>&1
+    dk256_seguimiento "$dk256_out" "--estado --seguir"
   check "DEVKIT-256: tty simulada, --estado --seguir (sinónimo) también sigue" 1 \
     "$(grep -cF 'Ctrl-C para salir' "$dk256_out")"
 
   dk256_out="$dk256_tmp/estado-foto.out"
   DEVKIT_RUN_DIR="$dk256_run" DEVKIT_WS="$dk256_tmp" \
-    timeout 5 script -qc "bash '$HERE/devkit-run.sh' --estado --foto" "$dk256_out" </dev/null >/dev/null 2>&1
+    timeout 30 script -qc "bash '$HERE/devkit-run.sh' --estado --foto" "$dk256_out" </dev/null >/dev/null 2>&1
   check "DEVKIT-256: tty simulada, --estado --foto imprime una sola vez" 0 \
     "$(grep -cF 'Ctrl-C para salir' "$dk256_out")"
   # H2 (pr-review PR#150): que falte "Ctrl-C para salir" no basta -si el
@@ -10274,19 +10284,19 @@ FIN
 
   dk256_out="$dk256_tmp/estado-todo-tty.out"
   DEVKIT_RUN_DIR="$dk256_run" DEVKIT_WS="$dk256_tmp" DEVKIT_ESTADO_INTERVALO=60 \
-    timeout 5 script -qc "bash '$HERE/devkit-run.sh' --estado --todo" "$dk256_out" </dev/null >/dev/null 2>&1
+    dk256_seguimiento "$dk256_out" "--estado --todo"
   check "DEVKIT-256: tty simulada, --estado --todo también entra en seguimiento" 1 \
     "$(grep -cF 'Ctrl-C para salir' "$dk256_out")"
 
   dk256_out="$dk256_tmp/tablero-seguir.out"
   DEVKIT_RUN_DIR="$dk256_run" DEVKIT_WS="$dk256_tmp" DEVKIT_TABLERO_INTERVALO=60 \
-    timeout 5 script -qc "bash '$HERE/devkit-run.sh' --tablero" "$dk256_out" </dev/null >/dev/null 2>&1
+    dk256_seguimiento "$dk256_out" "--tablero"
   check "DEVKIT-256: tty simulada, --tablero sin bandera entra en seguimiento" 1 \
     "$(grep -cF 'Ctrl-C para salir' "$dk256_out")"
 
   dk256_out="$dk256_tmp/tablero-foto.out"
   DEVKIT_RUN_DIR="$dk256_run" DEVKIT_WS="$dk256_tmp" \
-    timeout 5 script -qc "bash '$HERE/devkit-run.sh' --tablero --foto" "$dk256_out" </dev/null >/dev/null 2>&1
+    timeout 30 script -qc "bash '$HERE/devkit-run.sh' --tablero --foto" "$dk256_out" </dev/null >/dev/null 2>&1
   check "DEVKIT-256: tty simulada, --tablero --foto imprime una sola vez" 0 \
     "$(grep -cF 'Ctrl-C para salir' "$dk256_out")"
   check "DEVKIT-256: tty simulada, --tablero --foto trae la cabecera" si \
