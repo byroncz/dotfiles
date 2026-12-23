@@ -2853,6 +2853,10 @@ cat >"$SES/claude" <<FIN
 case "\$*" in */usage*) exit 1 ;; esac
 cat >/dev/null
 echo x >>"$SES/llamadas"
+if [ -e "$SES/sobrecarga" ]; then
+  printf '{"is_error":true,"terminal_reason":"api_error","result":"API Error: 529 overloaded"}\n'
+  exit 1
+fi
 if [ -e "$SES/caducada" ]; then
   printf '{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","num_turns":1,"duration_ms":96,"total_cost_usd":0,"result":"Failed to authenticate: OAuth session expired and could not be refreshed"}\n'
   exit 1
@@ -2908,6 +2912,14 @@ check_igual "sesión: el bucle no lanza skills con la marca puesta" "$ses_antes"
 
 ses_run --sonda-sesion; ses_rc=$?
 check_igual "sesión: la sonda que falla mantiene la marca" "1 si" "$ses_rc $(marca_ses)"
+ses_desde=$(cut -f1 "$SES/run/sesion-caducada")
+: >"$SES/sobrecarga"
+ses_run --sonda-sesion; ses_run --sonda-sesion; ses_rc=$?
+rm "$SES/sobrecarga"
+check_igual "sesión: la sonda que falla por otra causa mantiene la marca y su hora" "1 $ses_desde" \
+  "$ses_rc $(cut -f1 "$SES/run/sesion-caducada")"
+check_igual "sesión: y deja el motivo real en watch.log, una sola vez" 1 \
+  "$(grep -c 'sonda de sesión: falló por otra causa (API Error: 529 overloaded)' "$SES/run/watch.log")"
 rm "$SES/caducada"
 ses_run --sonda-sesion; ses_rc=$?
 check_igual "sesión: la sonda que pasa quita la marca" "0 no" "$ses_rc $(marca_ses)"

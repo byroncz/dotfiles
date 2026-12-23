@@ -2085,10 +2085,13 @@ sesion_recuperada() {
 
 # La llamada de prueba del bucle (DEVKIT-388): sin marca no llama a nadie. Con
 # marca, un `claude -p` mínimo -aislado como la sonda de modelo, con el último
-# de `frontera`-; mientras falle por autenticación no cuesta nada.
-sonda_sesion() {  # 0 = se puede lanzar; 1 = la sesión sigue caducada
+# de `frontera`-; mientras falle por autenticación no cuesta nada. Si falla por
+# otra causa (cuota, un 529, el timeout) la marca también sigue -solo una sonda
+# que pasa la quita- y watch.log dice el motivo real, una vez por motivo: sin
+# eso --estado seguiría pidiendo /login sin rastro de por qué.
+sonda_sesion() {  # 0 = se puede lanzar; 1 = la marca sigue puesta
   [ -f "$SESION_FILE" ] || return 0
-  local vacio modelo rc=0
+  local vacio modelo rc=0 motivo desde="" anterior=""
   modelo=$(frontera_list | tail -1)
   vacio=$(mktemp -d)
   (cd "$vacio" && timeout "$MODEL_CHECK_TIMEOUT" "$CLAUDE_BIN" -p "ok" \
@@ -2101,7 +2104,20 @@ sonda_sesion() {  # 0 = se puede lanzar; 1 = la sesión sigue caducada
     sesion_recuperada
     return 0
   fi
+  if fallo_de_sesion "$vacio/salida.json"; then
+    rm -rf "$vacio"
+    return 1
+  fi
+  motivo=$(tail -1 "$vacio/salida.json" 2>/dev/null | jq -r '.result // "" | gsub("[\t\n]"; " ")' 2>/dev/null)
+  motivo=${motivo:0:160}
+  motivo=${motivo:-sin respuesta (rc=$rc)}
   rm -rf "$vacio"
+  IFS=$'\t' read -r desde anterior 2>/dev/null <"$SESION_FILE"
+  if [ "$motivo" != "$anterior" ]; then
+    printf '%s\t%s\n' "$desde" "$motivo" >"$SESION_FILE"
+    printf '%s devkit-run sonda de sesión: falló por otra causa (%s); la marca sigue hasta que una sonda pase\n' \
+      "$(date +%FT%T%:z)" "$motivo" >>"$WATCH_LOG"
+  fi
   return 1
 }
 
