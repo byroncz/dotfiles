@@ -1267,6 +1267,28 @@ check_igual "alto: check_merged_prs no cierra nada" "" "$(cat "$N/llamadas" 2>/d
 check_igual "alto: no marca cerrar:<n>, se reintenta al volver a trabajo" 0 \
   "$(grep -cx 'cerrar:41' "$CICLO/run/launched" 2>/dev/null)"
 : >"$CICLO/run/modo"
+
+# Con la sesión de Claude caducada (DEVKIT-388) tampoco: cerrar puede lanzar
+# el task-document de una Épica, que moriría sin que nadie lo reintente.
+: >"$N/llamadas"; : >"$N/lanzamientos"
+printf '1\tOAuth\n' >"$CICLO/run/sesion-caducada"
+env "${ciclo_env[@]}" bash "$WATCH" --merged-once >"$CICLO/merged-sesion.log" 2>&1
+check_igual "sesión: check_merged_prs no cierra ni lanza nada" "" \
+  "$(cat "$N/llamadas" "$N/lanzamientos" 2>/dev/null)"
+check_igual "sesión: no marca cerrar:<n>, se cierra al volver la sesión" 0 \
+  "$(grep -cx 'cerrar:41' "$CICLO/run/launched" 2>/dev/null)"
+rm "$CICLO/run/sesion-caducada"
+# La marca que deja un cierre corta antes del PR siguiente.
+printf '#!/usr/bin/env bash\necho "$1" >>"%s"\ntouch "%s"\n' \
+  "$CICLO/cierres" "$CICLO/run/sesion-caducada" >"$CICLO/close-caduca"
+chmod +x "$CICLO/close-caduca"
+printf '%s\thttps://github.com/o/r/pull/%s\t%s\tDEVKIT-%s algo\n' \
+  42 42 "$MERGED_AT" 3 43 43 "$MERGED_AT" 4 >"$CICLO/gh/mergeados"
+env "${ciclo_env[@]}" DEVKIT_TASK_CLOSE_BIN="$CICLO/close-caduca" \
+  bash "$WATCH" --merged-once >"$CICLO/merged-sesion.log" 2>&1
+check_igual "sesión: la marca puesta a mitad de la pasada corta el resto" "DEVKIT-3" \
+  "$(cat "$CICLO/cierres" 2>/dev/null)"
+rm "$CICLO/run/sesion-caducada"
 : >"$CICLO/gh/mergeados"
 
 # task-close.sh idempotente: card ya Hecha y marcador publicado -> no toca nada.

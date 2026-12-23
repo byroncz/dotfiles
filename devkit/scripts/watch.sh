@@ -1836,9 +1836,15 @@ close_pr() {  # close_pr <num> <Clave> <url> <mergedAt>
 # task-close.sh), y en alto no debe nacer ninguna skill nueva. No marca
 # `cerrar:<n>`, así que el cierre se hace al reanudar, en la siguiente pasada
 # de este mismo bucle.
+#
+# Con la sesión de Claude caducada (DEVKIT-388), mismo trato: el task-document
+# de una Épica moriría por autenticación y, con la Épica ya Hecha y
+# `cerrar:<n>` marcado, nadie lo reintentaría. La marca se vuelve a mirar antes
+# de cada PR porque el cierre anterior puede haberla dejado.
 check_merged_prs() {
   local code
   [ "$(modo_actual)" != alto ] || return 0
+  [ ! -f "$SESION_FILE" ] || return 0
   code=$(project_code)
   # `-u 3`/`3< <(...)` (DEVKIT-102, H4), no `gh pr list | while ...`: con la
   # tubería, el `while` toma la entrada estándar del bucle entero, así que
@@ -1846,6 +1852,7 @@ check_merged_prs() {
   # lance a su vez) la hereda y se come la siguiente fila en vez de leer la
   # suya. Un descriptor propio dejo la entrada estándar real intacta.
   while IFS=$'\t' read -r -u 3 num url merged_at title; do
+      [ ! -f "$SESION_FILE" ] || break
       key=$(key_of "$title" "$code") || continue
       launched "cerrar:$num" && continue
       IFS=$'\t' read -r action ref < <(
