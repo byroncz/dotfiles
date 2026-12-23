@@ -4,11 +4,7 @@
 # build. Cubre lo que arregla DEVKIT-30: en modo dev el contexto se rearma desde
 # el workspace antes de construir, fuera de modo dev no se toca, y cuando el
 # contenedor no responde se avisa y se sigue con la copia que hay. También
-# cubre `devkit code` (DEVKIT-461), `devkit awake` con un doble de caffeinate
-# (DEVKIT-66), con un doble de `curl`, la resolución de
-# devkit/vscode/extensions.toml contra Open VSX (DEVKIT-67), y el chequeo de
-# engines.vscode contra la versión de openvscode-server del Dockerfile, con
-# reintentos ante un 5xx (DEVKIT-73).
+# cubre `devkit awake` con un doble de caffeinate (DEVKIT-66).
 # Sale con 1 si algún caso falla.
 # Uso: bash devkit-test.sh
 set -u
@@ -26,82 +22,18 @@ export DEVKIT_TEST_LOG="$TMP/docker.log"; : > "$DEVKIT_TEST_LOG"
 export DEVKIT_TEST_HOST_SCRIPT="$DEVKIT"
 
 # --- Doble de curl -----------------------------------------------------------
-# Solo responde la API de Open VSX que usa resolve_extensions, con
-# `-o <archivo> -w '%{http_code}'` como el real: escribe el cuerpo en el
-# archivo y el código HTTP en stdout, para poder distinguir un 404
-# (`DEVKIT_TEST_CURL_404=1`) de un 200 (H4, DEVKIT-67). `DEVKIT_TEST_CURL_503=1`
-# simula un Open VSX caído que sí responde, distinto del Mac sin red (H8,
-# DEVKIT-67). Cualquier otra URL (por ejemplo la descarga de una etiqueta en
-# `update`, que estos escenarios no ejercitan) sale en 0 sin cuerpo.
-# `DEVKIT_TEST_CURL_DOWN=1` simula el Mac sin red: imprime 000 (lo que el
-# curl real escribe con -w al no poder conectar) y sale con 7, como el curl
-# real.
-#
-# DEVKIT-73: el cuerpo de "/latest" también lleva "engines.vscode"
-# (`DEVKIT_TEST_OVX_ENGINE`, por defecto compatible) y, si se declara,
-# "allVersions" (`DEVKIT_TEST_OVX_ALLVERSIONS`, el contenido de ese objeto
-# JSON) para el recorrido de `ultima_compatible`. Una URL de versión exacta
-# (no "/latest") responde con el motor de `DEVKIT_TEST_OVX_ENGINE_<versión>`
-# (puntos por guiones bajos) o 404 si no se declaró ninguno para esa versión,
-# así una prueba solo declara los motores que espera que se consulten.
-# `DEVKIT_TEST_CURL_503_COUNT=<n>` simula un Open VSX que se recupera: cuenta
-# los intentos que --retry haría (1 + el valor de --retry) y responde 503
-# mientras no los supere, 200 en cuanto los supera; sirve para probar tanto
-# la recuperación (falla menos veces de las que se reintenta) como que se
-# rinde (falla siempre, igual que `DEVKIT_TEST_CURL_503`, con la ventaja de
-# demostrar que el número de intentos sí importa).
+# `devkit update` descarga la etiqueta destino con `curl -fsSL ... | tar -xz`:
+# el doble arma al vuelo un tarball mínimo con un `devkit/` y lo imprime a
+# stdout. Cualquier otra URL sale en 0 sin cuerpo.
 mkdir -p "$TMP/bin"
 cat >"$TMP/bin/curl" <<'FIN'
 #!/bin/sh
 echo "curl $*" >> "$DEVKIT_TEST_LOG"
-[ "${DEVKIT_TEST_CURL_DOWN:-0}" = 1 ] && { printf '000'; exit 7; }
-out=""; prev=""; retry=0
-for a; do
-  [ "$prev" = -o ] && out="$a"
-  [ "$prev" = --retry ] && retry="$a"
-  prev="$a"; url="$a"
-done
+for a; do url="$a"; done
 case "$url" in
-  https://open-vsx.org/api/*/latest)
-    if [ "${DEVKIT_TEST_CURL_404:-0}" = 1 ]; then
-      [ -n "$out" ] && : > "$out"
-      printf '404'
-    elif [ -n "${DEVKIT_TEST_CURL_503_COUNT:-}" ]; then
-      intentos=$((retry + 1))
-      if [ "$intentos" -gt "$DEVKIT_TEST_CURL_503_COUNT" ]; then
-        body="{\"version\":\"${DEVKIT_TEST_OVX_VERSION:-9.9.9}\",\"engines\":{\"vscode\":\"${DEVKIT_TEST_OVX_ENGINE:-^1.0.0}\"}}"
-        if [ -n "$out" ]; then printf '%s' "$body" > "$out"; printf '200'; else printf '%s' "$body"; fi
-      else
-        [ -n "$out" ] && : > "$out"
-        printf '503'
-      fi
-    elif [ "${DEVKIT_TEST_CURL_503:-0}" = 1 ]; then
-      [ -n "$out" ] && : > "$out"
-      printf '503'
-    else
-      allv="${DEVKIT_TEST_OVX_ALLVERSIONS:-}"
-      body="{\"version\":\"${DEVKIT_TEST_OVX_VERSION:-9.9.9}\",\"engines\":{\"vscode\":\"${DEVKIT_TEST_OVX_ENGINE:-^1.0.0}\"}${allv:+,\"allVersions\":{$allv}}}"
-      if [ -n "$out" ]; then printf '%s' "$body" > "$out"; printf '200'; else printf '%s' "$body"; fi
-    fi ;;
-  https://open-vsx.org/api/*)
-    ver="${url##*/}"
-    clave="$(printf '%s' "$ver" | tr '.' '_')"
-    eval "engine=\"\${DEVKIT_TEST_OVX_ENGINE_${clave}:-}\""
-    if [ -z "$engine" ]; then
-      [ -n "$out" ] && : > "$out"
-      printf '404'
-    else
-      body="{\"version\":\"$ver\",\"engines\":{\"vscode\":\"$engine\"}}"
-      if [ -n "$out" ]; then printf '%s' "$body" > "$out"; printf '200'; else printf '%s' "$body"; fi
-    fi ;;
-  # `devkit update` descarga la etiqueta destino con `curl -fsSL ... | tar
-  # -xz`, sin `-o`: el doble arma al vuelo un tarball mínimo con un `devkit/`
-  # (Dockerfile y vscode/extensions.toml) y lo imprime a stdout.
   https://github.com/*/archive/refs/tags/*.tar.gz)
     work="$(mktemp -d)"
-    mkdir -p "$work/repo/devkit/vscode" "$work/repo/devkit/host"
-    printf 'ARG OPENVSCODE_VERSION=1.109.5\n' > "$work/repo/devkit/Dockerfile"
-    printf '"Anthropic.claude-code" = "latest"\n' > "$work/repo/devkit/vscode/extensions.toml"
+    mkdir -p "$work/repo/devkit/host"
     # DEVKIT-258: devkit/host/devkit.sh de la etiqueta destino, igual al devkit.sh
     # bajo prueba salvo que un caso agregue una marca (DEVKIT_TEST_TARBALL_HOST_MARCA)
     # para simular una release que sí lo cambió.
@@ -113,7 +45,6 @@ case "$url" in
     [ -n "${DEVKIT_TEST_TARBALL_COMPOSE:-}" ] && printf '%s\n' "$DEVKIT_TEST_TARBALL_COMPOSE" > "$work/repo/devkit/compose.yaml"
     tar -C "$work" -czf - repo
     rm -rf "$work" ;;
-  *) [ -n "$out" ] && : > "$out" ;;
 esac
 FIN
 chmod +x "$TMP/bin/curl"
@@ -200,7 +131,6 @@ case "${1:-}" in
     case "$*" in
       "test -d /workspace/devkit") [ -d "$DEVKIT_TEST_WS/devkit" ]; exit $? ;;
       "cat /workspace/.devkit/devkit.toml") cat "$DEVKIT_TEST_WS/.devkit/devkit.toml" 2>/dev/null; exit $? ;;
-      "cat /run/devkit/vscode-token") printf '%s' "${DEVKIT_TEST_TOKEN:-}"; exit 0 ;;
       # DEVKIT-138: `devkit-run.sh --agentes-vivos` vía sh -c, no el alias
       # devkit-run (ver el comentario de agentes_vivos en devkit.sh).
       *devkit-run.sh*--agentes-vivos*)
@@ -282,9 +212,6 @@ esac
 exit 0
 FIN
 chmod +x "$TMP/bin/docker"
-# El shim del proxy (DEVKIT-259, más abajo) necesita el curl real: el doble
-# de abajo solo entiende la API de Open VSX y de GitHub.
-REAL_CURL="$(command -v curl)"
 export PATH="$TMP/bin:$PATH"
 
 # --- Escenario y ejecución --------------------------------------------------
@@ -295,8 +222,7 @@ escenario() {
   rm -rf "$TMP/root" "$TMP/ws" "$TMP/origin"
   rm -f "$TMP/ready-counter"
   mkdir -p "$TMP/root/bin" "$TMP/root/p/template/marca" "$TMP/root/p/template/host" \
-           "$TMP/root/p/template/vscode" "$TMP/ws/devkit/marca" "$TMP/ws/devkit/host" \
-           "$TMP/ws/devkit/vscode" "$TMP/origin"
+           "$TMP/ws/devkit/marca" "$TMP/ws/devkit/host" "$TMP/origin"
   echo MARCA-VIEJA > "$TMP/root/p/template/marca/archivo.txt"
   echo sobra       > "$TMP/root/p/template/obsoleto.txt"
   echo MARCA-NUEVA > "$TMP/ws/devkit/marca/archivo.txt"
@@ -306,22 +232,16 @@ escenario() {
   cp "$DEVKIT" "$TMP/ws/devkit/host/devkit.sh"
   cp "$DEVKIT" "$TMP/root/p/template/host/devkit.sh"
   cp "$DEVKIT" "$TMP/root/bin/devkit"
-  # DEVKIT-73: resolve_extensions lee la versión del editor de este ARG, la
-  # misma fuente que el Dockerfile de verdad.
-  printf 'ARG OPENVSCODE_VERSION=1.109.5\n' > "$TMP/ws/devkit/Dockerfile"
-  cp "$TMP/ws/devkit/Dockerfile" "$TMP/root/p/template/Dockerfile"
-  printf '"Anthropic.claude-code" = "latest"\n' > "$TMP/ws/devkit/vscode/extensions.toml"
-  cp "$TMP/ws/devkit/vscode/extensions.toml" "$TMP/root/p/template/vscode/extensions.toml"
   mkdir -p "$TMP/ws/.devkit"
   printf '[devkit]\ntemplate = "%s"\nproject  = "TEST"\n' "$1" > "$TMP/ws/.devkit/devkit.toml"
   printf 'DEVKIT_PROJECT=p\nDEVKIT_VERSION=%s\n' "$1" > "$TMP/root/p/.env"
-  # DEVKIT-270: recreate/rebuild/update leen apt, domains y extensions de
+  # DEVKIT-270: recreate/rebuild/update leen apt y domains de
   # origin/<rama>, no del checkout vivo: por defecto origin/main lleva lo mismo
   # que el workspace, y el caso que quiera otra cosa escribe su propio archivo.
   cp "$TMP/ws/.devkit/devkit.toml" "$TMP/origin/main.toml"
 }
 
-# corre <comando> [caído] [token] [extra]: ejecuta `devkit <comando> p
+# corre <comando> [caído] [extra]: ejecuta `devkit <comando> p
 # [extra]` contra el doble, respondiendo "si" a la confirmación (o
 # $DEVKIT_TEST_RESPUESTA). `extra` (DEVKIT-138) es para "--force". Deja la
 # salida en $OUT.
@@ -330,8 +250,8 @@ corre() {
   : > "$DEVKIT_TEST_LOG"
   printf '%s\n' "${DEVKIT_TEST_RESPUESTA:-si}" | env DEVKIT_HOME="$TMP/root" DEVKIT_TEST_WS="$TMP/ws" \
     DEVKIT_TEST_LOG="$DEVKIT_TEST_LOG" DEVKIT_TEST_DOWN="${2:-0}" \
-    DEVKIT_TEST_TOKEN="${3:-}" DEVKIT_TEST_ORIGIN_DIR="$TMP/origin" \
-    sh "$DEVKIT" "$1" p ${4:-} >"$OUT" 2>&1
+    DEVKIT_TEST_ORIGIN_DIR="$TMP/origin" \
+    sh "$DEVKIT" "$1" p ${3:-} >"$OUT" 2>&1
   ESTADO=$?
 }
 
@@ -390,7 +310,6 @@ check        "rebuild también escribe DEVKIT_TZ" America/Bogota "$(env_tz)"
 escenario dev
 printf '[devkit]\ntemplate = "0.2.0"\nproject  = "TEST"\n' > "$TMP/ws/.devkit/devkit.toml"
 cp "$TMP/ws/.devkit/devkit.toml" "$TMP/origin/main.toml"
-printf 'name: devkit-p\n    args:\n      EXTENSIONS: x\n' > "$TMP/root/p/compose.yaml"
 ln -sfn /var/db/timezone/zoneinfo/America/Bogota "$TMP/localtime-mac"
 DEVKIT_LOCALTIME_FILE="$TMP/localtime-mac" corre update
 check        "update también escribe DEVKIT_TZ" America/Bogota "$(env_tz)"
@@ -469,7 +388,7 @@ check_docker "sin agentes vivos: recreate reconstruye" si 'up -d --build --force
 
 escenario dev
 export DEVKIT_TEST_AGENTES_VIVOS="$(printf '4242\tDEVKIT-46\ttask-fix')"
-corre recreate 0 "" --force
+corre recreate 0 --force
 unset DEVKIT_TEST_AGENTES_VIVOS
 check        "--force: recreate sigue con un agente vivo" 0 "$ESTADO"
 check_docker "--force: recreate igual reconstruye" si 'up -d --build --force-recreate'
@@ -512,14 +431,12 @@ check_docker "rebuild con toml sucio igual reconstruye desde cero" si 'build --n
 
 # --- recreate/rebuild/update leen origin/<rama>, no el checkout vivo (DEVKIT-270) -
 # Un PR -0 (dk --declarar) no hace pull en /workspace: con una card en curso el
-# checkout vivo es la rama de la card, con otra lista que la de main. apt,
-# domains y extensions van a .env desde origin/<rama> (la fuente que se
+# checkout vivo es la rama de la card, con otra lista que la de main. apt y
+# domains van a .env desde origin/<rama> (la fuente que se
 # reclona), no del checkout vivo.
 env_de() { sed -n "s/^$1=//p" "$TMP/root/p/.env" | tail -1; }
-toml_card='[devkit]\ntemplate = "dev"\nproject  = "TEST"\napt = ["jq"]\ndomains = ["card.com"]\nextensions = ["ms.card@1.0.0"]\n'
-toml_main='[devkit]\ntemplate = "dev"\nproject  = "TEST"\napt = ["curl"]\ndomains = ["a.com"]\nextensions = ["ms.main@1.0.0", "ms.otra@2.0.0"]\n'
-export DEVKIT_TEST_OVX_ENGINE_1_0_0="^1.0.0" DEVKIT_TEST_OVX_ENGINE_2_0_0="^1.0.0"
-
+toml_card='[devkit]\ntemplate = "dev"\nproject  = "TEST"\napt = ["jq"]\ndomains = ["card.com"]\n'
+toml_main='[devkit]\ntemplate = "dev"\nproject  = "TEST"\napt = ["curl"]\ndomains = ["a.com"]\n'
 escenario dev
 printf "$toml_card" > "$TMP/ws/.devkit/devkit.toml"
 printf "$toml_main" > "$TMP/origin/main.toml"
@@ -527,24 +444,22 @@ corre recreate
 check        "recreate con checkout vivo en rama de card: termina bien" 0 "$ESTADO"
 check        "recreate: apt sale de origin/main, no del checkout vivo" curl "$(env_de DEVKIT_EXTRA_APT)"
 check        "recreate: domains salen de origin/main" a.com "$(env_de DEVKIT_ALLOW_DOMAINS)"
-check        "recreate: extensions salen de origin/main" "ms.main@1.0.0 ms.otra@2.0.0" "$(env_de DEVKIT_PROJECT_EXTENSIONS)"
 check_salida "recreate: dice de dónde salen domains" 'domains que se van a escribir en \.env \(de origin/main\): a\.com'
-check_salida "recreate: avisa que extensions difiere" 'extensions: checkout vivo "ms\.card@1\.0\.0" -> origin/main "ms\.main@1\.0\.0 ms\.otra@2\.0\.0"'
+check_salida "recreate: avisa que apt difiere" 'apt: checkout vivo "jq" -> origin/main "curl"'
 
 escenario dev
 printf "$toml_card" > "$TMP/ws/.devkit/devkit.toml"
 printf "$toml_main" > "$TMP/origin/main.toml"
 corre rebuild
 check        "rebuild con checkout vivo en rama de card: domains de origin/main" a.com "$(env_de DEVKIT_ALLOW_DOMAINS)"
-check        "rebuild: extensions de origin/main" "ms.main@1.0.0 ms.otra@2.0.0" "$(env_de DEVKIT_PROJECT_EXTENSIONS)"
+check        "rebuild: apt de origin/main" curl "$(env_de DEVKIT_EXTRA_APT)"
 
 escenario 0.1.0
 printf "$toml_card" | sed 's/"dev"/"0.2.0"/' > "$TMP/ws/.devkit/devkit.toml"
 printf "$toml_main" | sed 's/"dev"/"0.2.0"/' > "$TMP/origin/main.toml"
-printf 'name: devkit-p\n    args:\n      EXTENSIONS: x\n' > "$TMP/root/p/compose.yaml"
 corre update
 check        "update con checkout vivo en rama de card: apt de origin/main" curl "$(env_de DEVKIT_EXTRA_APT)"
-check        "update: extensions de origin/main" "ms.main@1.0.0 ms.otra@2.0.0" "$(env_de DEVKIT_PROJECT_EXTENSIONS)"
+check        "update: domains de origin/main" a.com "$(env_de DEVKIT_ALLOW_DOMAINS)"
 
 # Si origin/<rama> no se lee, recreate se detiene antes de recrear y no toca
 # .env: seguir con la lista del checkout vivo es el error que corrige esta card.
@@ -567,7 +482,6 @@ check        "origin/<rama> ilegible: no pide confirmar una destrucción" no \
 escenario 0.1.0
 printf '[devkit]\ntemplate = "0.2.0"\nproject  = "TEST"\n' > "$TMP/ws/.devkit/devkit.toml"
 rm -f "$TMP/origin/main.toml"
-printf 'name: devkit-p\n    args:\n      EXTENSIONS: x\n' > "$TMP/root/p/compose.yaml"
 corre update
 check        "update con origin/<rama> ilegible: se detiene" 1 "$ESTADO"
 check_salida "update con origin/<rama> ilegible: lo explica" "no se pudo leer \.devkit/devkit\.toml de origin/main"
@@ -582,7 +496,6 @@ check        "update con origin/<rama> ilegible: no baja el template" no \
 escenario 0.1.0
 printf '[devkit]\ntemplate = "0.1.0"\nproject  = "TEST"\n' > "$TMP/ws/.devkit/devkit.toml"
 printf '[devkit]\ntemplate = "0.2.0"\nproject  = "TEST"\n' > "$TMP/origin/main.toml"
-printf 'name: devkit-p\n    args:\n      EXTENSIONS: x\n' > "$TMP/root/p/compose.yaml"
 corre update
 check        "update con checkout vivo en template viejo y origin/main en el nuevo: termina bien" 0 "$ESTADO"
 check_salida "update toma la versión destino de origin/main" "actualizando template 0\.1\.0 -> 0\.2\.0"
@@ -607,8 +520,6 @@ printf "$toml_main" > "$TMP/origin/main.toml"
 printf '[devkit]\ntemplate = "dev"\nproject  = "TEST"\ndomains = ["x.com"]\n' > "$TMP/origin/rama-x.toml"
 corre recreate
 check        "DEVKIT_REPO_REF: domains de origin/<esa rama>" x.com "$(env_de DEVKIT_ALLOW_DOMAINS)"
-unset DEVKIT_TEST_OVX_ENGINE_1_0_0 DEVKIT_TEST_OVX_ENGINE_2_0_0
-
 
 # H1, DEVKIT-183: up no llama a sync_toml_env (no escribe domains/apt en
 # .env), así que muestra la lista que ya hay en .env -la que compose usa de
@@ -629,7 +540,6 @@ check        "up sin contenedor no falla" 0 "$ESTADO"
 escenario 0.1.0
 printf '[devkit]\ntemplate = "0.2.0"\nproject  = "TEST"\ndomains  = ["c.com"]\n' > "$TMP/ws/.devkit/devkit.toml"
 printf '[devkit]\ntemplate = "0.2.0"\nproject  = "TEST"\ndomains  = ["a.com"]\n' > "$TMP/origin/main.toml"
-printf 'name: devkit-p\n    args:\n      EXTENSIONS: x\n' > "$TMP/root/p/compose.yaml"
 corre update
 check_salida "update con toml sucio avisa antes de actualizar" "difiere de origin/main"
 check_salida "update con toml sucio sigue tras confirmar" "actualizando template"
@@ -638,7 +548,6 @@ check        "update con toml sucio termina bien" 0 "$ESTADO"
 escenario 0.1.0
 printf '[devkit]\ntemplate = "0.2.0"\nproject  = "TEST"\ndomains  = ["a.com"]\n' > "$TMP/ws/.devkit/devkit.toml"
 printf '[devkit]\ntemplate = "0.2.0"\nproject  = "TEST"\ndomains  = ["a.com"]\n' > "$TMP/origin/main.toml"
-printf 'name: devkit-p\n    args:\n      EXTENSIONS: x\n' > "$TMP/root/p/compose.yaml"
 corre update
 check        "update con toml limpio no avisa" no \
              "$(grep -q 'difiere de origin/main' "$OUT" && echo si || echo no)"
@@ -675,7 +584,7 @@ escenario dev
 printf '[devkit]\ntemplate = "dev"\nproject  = "TEST"\ndomains  = ["c.com"]\n' > "$TMP/ws/.devkit/devkit.toml"
 printf '[devkit]\ntemplate = "dev"\nproject  = "TEST"\ndomains  = ["a.com"]\n' > "$TMP/origin/main.toml"
 printf '[devkit]\ntemplate = "dev"\nproject  = "TEST"\ndomains  = ["b.com"]\n' > "$TMP/origin/rama-x.toml"
-corre proxy 0 "" "--ref rama-x"
+corre proxy 0 "--ref rama-x"
 check        "proxy --ref: termina bien" 0 "$ESTADO"
 check        "proxy --ref: une los domains de la rama con main, sin el checkout actual" \
              "a.com b.com" "$(env_domains)"
@@ -685,7 +594,7 @@ escenario dev
 printf '[devkit]\ntemplate = "dev"\nproject  = "TEST"\ndomains  = ["a.com"]\n' > "$TMP/origin/main.toml"
 mkdir -p "$TMP/origin/feat"
 printf '[devkit]\ntemplate = "dev"\nproject  = "TEST"\ndomains  = ["d.com"]\n' > "$TMP/origin/feat/X-1-algo.toml"
-corre proxy 0 "" "--ref feat/X-1-algo"
+corre proxy 0 "--ref feat/X-1-algo"
 check        "proxy --ref con slash: termina bien" 0 "$ESTADO"
 check        "proxy --ref con slash: une los domains de la rama con main" \
              "a.com d.com" "$(env_domains)"
@@ -693,7 +602,7 @@ check        "proxy --ref con slash: une los domains de la rama con main" \
 escenario dev
 printf '[devkit]\ntemplate = "dev"\nproject  = "TEST"\ndomains  = ["a.com"]\n' > "$TMP/origin/main.toml"
 printf 'DEVKIT_ALLOW_DOMAINS=previo.com\n' >> "$TMP/root/p/.env"
-corre proxy 0 "" "--ref no-existe"
+corre proxy 0 "--ref no-existe"
 check        "proxy --ref inexistente: se detiene" 1 "$ESTADO"
 check_salida "proxy --ref inexistente: lo explica" "no existe la rama 'no-existe' en origin"
 check        "proxy --ref inexistente: no toca .env" "previo.com" "$(env_domains)"
@@ -754,24 +663,16 @@ check_salida "update ya en la versión destino: sigue diciendo que ya estaba en 
 check_docker "update ya en la versión destino no construye" no 'compose'
 check        "update ya en la versión destino: termina bien" 0 "$ESTADO"
 
-# --- update con compose.yaml sin EXTENSIONS (H2, DEVKIT-67) -----------------
-# compose.yaml del Mac de antes de DEVKIT-67 no declara EXTENSIONS: el
-# build seguiría sin avisar y sin extensiones. `update` debe detenerse antes
-# de descargar la etiqueta.
-escenario 0.1.0
-printf '[devkit]\ntemplate = "0.2.0"\nproject  = "TEST"\n' > "$TMP/ws/.devkit/devkit.toml"
-cp "$TMP/ws/.devkit/devkit.toml" "$TMP/origin/main.toml"
-corre update
-check        "update con compose.yaml sin EXTENSIONS se detiene" 1 "$ESTADO"
-check_salida "update con compose.yaml sin EXTENSIONS lo explica" "no declara EXTENSIONS"
-check_docker "update con compose.yaml sin EXTENSIONS no descarga la etiqueta" no 'archive/refs/tags'
-
+# --- update con un compose.yaml de antes de DEVKIT-463 ------------------------
+# El compose.yaml del Mac solo lo escribe new-project.sh: uno viejo todavía
+# declara el ARG EXTENSIONS, y `update` debe seguir igual.
 escenario 0.1.0
 printf '[devkit]\ntemplate = "0.2.0"\nproject  = "TEST"\n' > "$TMP/ws/.devkit/devkit.toml"
 cp "$TMP/ws/.devkit/devkit.toml" "$TMP/origin/main.toml"
 printf 'name: devkit-p\n    args:\n      EXTENSIONS: x\n' > "$TMP/root/p/compose.yaml"
 corre update
-check_salida "update con compose.yaml al día no se detiene por EXTENSIONS" "actualizando template"
+check_salida "update con compose.yaml viejo sigue" "actualizando template"
+check        "update con compose.yaml viejo: termina bien" 0 "$ESTADO"
 
 # --- Avisos de los archivos del Mac -----------------------------------------
 escenario dev; echo 'name: otro' > "$TMP/root/p/compose.yaml"; corre recreate
@@ -790,7 +691,6 @@ check        "compose.yaml desincronizado con etiqueta: no manda a --ref" no \
 escenario 0.1.0
 printf '[devkit]\ntemplate = "0.2.0"\nproject  = "TEST"\n' > "$TMP/ws/.devkit/devkit.toml"
 cp "$TMP/ws/.devkit/devkit.toml" "$TMP/origin/main.toml"
-printf 'name: devkit-p\n    args:\n      EXTENSIONS: x\n' > "$TMP/root/p/compose.yaml"
 cp "$TMP/root/p/compose.yaml" "$TMP/root/p/template/compose.yaml"
 export DEVKIT_TEST_TARBALL_COMPOSE="name: devkit-p-0.2.0"
 corre update
@@ -825,7 +725,6 @@ check_salida "comando devkit desincronizado con etiqueta: up también avisa" "el
 escenario 0.1.0
 printf '[devkit]\ntemplate = "0.2.0"\nproject  = "TEST"\n' > "$TMP/ws/.devkit/devkit.toml"
 cp "$TMP/ws/.devkit/devkit.toml" "$TMP/origin/main.toml"
-printf 'name: devkit-p\n    args:\n      EXTENSIONS: x\n' > "$TMP/root/p/compose.yaml"
 export DEVKIT_TEST_TARBALL_HOST_MARCA="# marca-de-la-release-0.2.0"
 corre update
 unset DEVKIT_TEST_TARBALL_HOST_MARCA
@@ -849,7 +748,6 @@ escenario 0.1.0
 echo '# quedó de una release vieja, antes de DEVKIT-258' >> "$TMP/root/bin/devkit"
 printf '[devkit]\ntemplate = "0.2.0"\nproject  = "TEST"\n' > "$TMP/ws/.devkit/devkit.toml"
 cp "$TMP/ws/.devkit/devkit.toml" "$TMP/origin/main.toml"
-printf 'name: devkit-p\n    args:\n      EXTENSIONS: x\n' > "$TMP/root/p/compose.yaml"
 corre update
 check        "bin/devkit ya venía viejo: update no repite el aviso confuso a mitad de camino" no \
              "$(grep -q "el comando devkit difiere del template; 'devkit update p' lo refresca" "$OUT" && echo si || echo no)"
@@ -861,7 +759,6 @@ check_salida "bin/devkit ya venía viejo: confirma el refresco" "devkit: comando
 escenario 0.1.0
 printf '[devkit]\ntemplate = "0.2.0"\nproject  = "TEST"\n' > "$TMP/ws/.devkit/devkit.toml"
 cp "$TMP/ws/.devkit/devkit.toml" "$TMP/origin/main.toml"
-printf 'name: devkit-p\n    args:\n      EXTENSIONS: x\n' > "$TMP/root/p/compose.yaml"
 corre update
 check        "bin/devkit ya al día: update no dice que lo actualizó" no \
              "$(grep -q 'comando devkit actualizado' "$OUT" && echo si || echo no)"
@@ -874,7 +771,6 @@ check        "bin/devkit ya al día: update termina bien" 0 "$ESTADO"
 escenario 0.1.0
 printf '[devkit]\ntemplate = "0.2.0"\nproject  = "TEST"\n' > "$TMP/ws/.devkit/devkit.toml"
 cp "$TMP/ws/.devkit/devkit.toml" "$TMP/origin/main.toml"
-printf 'name: devkit-p\n    args:\n      EXTENSIONS: x\n' > "$TMP/root/p/compose.yaml"
 export DEVKIT_TEST_TARBALL_HOST_MARCA="# marca-de-la-release-0.2.0"
 export DEVKIT_TEST_COMPOSE_FAIL=1
 corre update
@@ -942,7 +838,6 @@ escenario 0.1.0
 printf '0.1.0\n' > "$TMP/root/bin/devkit.version"
 printf '[devkit]\ntemplate = "0.2.0"\nproject  = "TEST"\n' > "$TMP/ws/.devkit/devkit.toml"
 cp "$TMP/ws/.devkit/devkit.toml" "$TMP/origin/main.toml"
-printf 'name: devkit-p\n    args:\n      EXTENSIONS: x\n' > "$TMP/root/p/compose.yaml"
 export DEVKIT_TEST_TARBALL_HOST_MARCA="# marca-de-la-release-0.2.0"
 corre update
 unset DEVKIT_TEST_TARBALL_HOST_MARCA
@@ -958,7 +853,6 @@ escenario 0.1.0
 printf '1.2.0\n' > "$TMP/root/bin/devkit.version"
 printf '[devkit]\ntemplate = "0.2.0"\nproject  = "TEST"\n' > "$TMP/ws/.devkit/devkit.toml"
 cp "$TMP/ws/.devkit/devkit.toml" "$TMP/origin/main.toml"
-printf 'name: devkit-p\n    args:\n      EXTENSIONS: x\n' > "$TMP/root/p/compose.yaml"
 export DEVKIT_TEST_TARBALL_HOST_MARCA="# marca-de-la-release-0.2.0"
 corre update
 unset DEVKIT_TEST_TARBALL_HOST_MARCA
@@ -990,287 +884,6 @@ echo '# workspace nuevo' >> "$TMP/ws/devkit/host/devkit.sh"
 printf '9.9.9\n' > "$TMP/root/bin/devkit.version"
 corre update
 check_salida "dev en main gana aunque haya una etiqueta más nueva instalada" "devkit: comando devkit actualizado a dev"
-
-# --- Resolución de extensiones del editor ------------------------------------
-# resolve_extensions: "latest" se resuelve contra Open VSX y queda en .env y
-# extensions.lock; una versión fija no vuelve a resolverse contra la API,
-# pero desde DEVKIT-73 sí se consulta para comprobar engines.vscode contra el
-# editor; sin red se usa la última resolución guardada con aviso; sin red y
-# sin resolución previa el comando se detiene sin construir.
-env_ext() { sed -n 's/^DEVKIT_EXTENSIONS=//p' "$TMP/root/p/.env" | tail -1; }
-lock_ext() { tr '\n' ' ' < "$TMP/root/p/extensions.lock" 2>/dev/null | sed 's/ *$//'; }
-
-export DEVKIT_TEST_OVX_VERSION=2.1.270
-escenario dev; corre recreate
-check        "latest resuelto: queda en .env" "Anthropic.claude-code=2.1.270" "$(env_ext)"
-check        "latest resuelto: queda en extensions.lock" "Anthropic.claude-code=2.1.270" "$(lock_ext)"
-check_docker "latest resuelto: consulta Open VSX" si 'curl -sS -o .* -w %\{http_code\} .*https://open-vsx\.org/api/Anthropic/claude-code/latest'
-check        "latest resuelto: motor compatible no avisa" no \
-             "$(grep -q 'exige VS Code' "$OUT" && echo si || echo no)"
-check        "latest resuelto: termina bien" 0 "$ESTADO"
-unset DEVKIT_TEST_OVX_VERSION
-
-escenario dev
-printf '"Anthropic.claude-code" = "1.2.3"\n' > "$TMP/ws/devkit/vscode/extensions.toml"
-cp "$TMP/ws/devkit/vscode/extensions.toml" "$TMP/root/p/template/vscode/extensions.toml"
-export DEVKIT_TEST_OVX_ENGINE_1_2_3="^1.0.0"
-corre recreate
-unset DEVKIT_TEST_OVX_ENGINE_1_2_3
-check        "versión fija: queda en .env tal cual" "Anthropic.claude-code=1.2.3" "$(env_ext)"
-check_docker "versión fija: sí consulta Open VSX para comprobar el motor" si \
-  'curl -sS -o .* -w %\{http_code\} .*https://open-vsx\.org/api/Anthropic/claude-code/1\.2\.3'
-check        "versión fija compatible: termina bien" 0 "$ESTADO"
-
-escenario dev; printf 'Anthropic.claude-code=9.9.8\n' > "$TMP/root/p/extensions.lock"
-export DEVKIT_TEST_CURL_DOWN=1
-corre recreate
-unset DEVKIT_TEST_CURL_DOWN
-check_salida "sin red con resolución previa: avisa" \
-  'sin red para Open VSX; se usa la última versión resuelta de Anthropic\.claude-code \(9\.9\.8\)'
-check        "sin red con resolución previa: usa la versión guardada" "Anthropic.claude-code=9.9.8" "$(env_ext)"
-check_docker "sin red con resolución previa: igual construye" si 'up -d'
-check        "sin red con resolución previa: termina bien" 0 "$ESTADO"
-
-escenario dev; rm -f "$TMP/root/p/extensions.lock"
-export DEVKIT_TEST_CURL_DOWN=1
-corre recreate
-unset DEVKIT_TEST_CURL_DOWN
-check_salida "sin red sin resolución previa: lo explica" "sin red y sin resolución previa"
-check        "sin red sin resolución previa: se detiene" 1 "$ESTADO"
-check_docker "sin red sin resolución previa: no construye" no 'up -d'
-
-escenario dev
-export DEVKIT_TEST_CURL_404=1
-corre recreate
-unset DEVKIT_TEST_CURL_404
-check_salida "404 de Open VSX: lo explica" "no existe en Open VSX"
-check        "404 de Open VSX: se detiene" 1 "$ESTADO"
-check_docker "404 de Open VSX: no construye" no 'up -d'
-
-escenario dev; printf 'Anthropic.claude-code=9.9.8\n' > "$TMP/root/p/extensions.lock"
-export DEVKIT_TEST_CURL_503=1
-corre recreate
-unset DEVKIT_TEST_CURL_503
-check_salida "503 de Open VSX: lo distingue de sin red" "Open VSX respondió 503; se usa la última versión resuelta de Anthropic\.claude-code \(9\.9\.8\)"
-check        "503 de Open VSX: termina bien" 0 "$ESTADO"
-
-escenario dev; rm -f "$TMP/root/p/extensions.lock"
-export DEVKIT_TEST_CURL_503=1
-corre recreate
-unset DEVKIT_TEST_CURL_503
-check_salida "503 de Open VSX sin resolución previa: lo distingue de sin red" "Open VSX respondió 503 y sin resolución previa"
-check        "503 de Open VSX sin resolución previa: se detiene" 1 "$ESTADO"
-
-# --- Chequeo de motor (engines.vscode) contra el editor (DEVKIT-73) ---------
-# La imagen de prueba trae openvscode-server 1.109.5 (ARG del Dockerfile que
-# escribe `escenario`). "^2.0.0" no lo admite; "^1.0.0" sí.
-escenario dev
-export DEVKIT_TEST_OVX_ENGINE="^2.0.0"
-export DEVKIT_TEST_OVX_ALLVERSIONS='"9.9.9":"https://open-vsx.org/api/Anthropic/claude-code/9.9.9","9.9.8":"https://open-vsx.org/api/Anthropic/claude-code/9.9.8"'
-export DEVKIT_TEST_OVX_ENGINE_9_9_9="^2.0.0"
-export DEVKIT_TEST_OVX_ENGINE_9_9_8="^1.0.0"
-corre recreate
-check_salida "latest incompatible con fallback: avisa y dice cuál usa" \
-  'exige VS Code \^2\.0\.0; la imagen lleva 1\.109\.5; se usa 9\.9\.8 \(VS Code \^1\.0\.0\)'
-check        "latest incompatible con fallback: usa la versión que sí calza" \
-  "Anthropic.claude-code=9.9.8" "$(env_ext)"
-check        "latest incompatible con fallback: termina bien" 0 "$ESTADO"
-unset DEVKIT_TEST_OVX_ENGINE_9_9_9 DEVKIT_TEST_OVX_ENGINE_9_9_8
-
-escenario dev
-export DEVKIT_TEST_OVX_ENGINE="^2.0.0"
-export DEVKIT_TEST_OVX_ALLVERSIONS='"9.9.9":"https://open-vsx.org/api/Anthropic/claude-code/9.9.9"'
-export DEVKIT_TEST_OVX_ENGINE_9_9_9="^2.0.0"
-corre recreate
-check_salida "latest incompatible sin ninguna que calce: lo explica" \
-  "exige VS Code \^2\.0\.0; la imagen lleva 1\.109\.5 y no hay ninguna versión publicada que calce"
-check        "latest incompatible sin ninguna que calce: se detiene" 1 "$ESTADO"
-check_docker "latest incompatible sin ninguna que calce: no construye" no 'up -d'
-unset DEVKIT_TEST_OVX_ENGINE_9_9_9 DEVKIT_TEST_OVX_ENGINE DEVKIT_TEST_OVX_ALLVERSIONS
-
-escenario dev
-printf '"Anthropic.claude-code" = "1.2.3"\n' > "$TMP/ws/devkit/vscode/extensions.toml"
-cp "$TMP/ws/devkit/vscode/extensions.toml" "$TMP/root/p/template/vscode/extensions.toml"
-export DEVKIT_TEST_OVX_ENGINE_1_2_3="^2.0.0"
-export DEVKIT_TEST_OVX_ENGINE="^1.0.0"
-export DEVKIT_TEST_OVX_ALLVERSIONS='"1.2.3":"https://open-vsx.org/api/Anthropic/claude-code/1.2.3","1.2.2":"https://open-vsx.org/api/Anthropic/claude-code/1.2.2"'
-export DEVKIT_TEST_OVX_ENGINE_1_2_2="^1.0.0"
-corre recreate
-check_salida "versión fija incompatible: se detiene antes del build" \
-  'Anthropic\.claude-code 1\.2\.3 exige VS Code \^2\.0\.0; la imagen lleva 1\.109\.5'
-check_salida "versión fija incompatible: sugiere una que sí calza" \
-  "sugerencia: 1\.2\.2 sí calza con VS Code 1\.109\.5"
-check        "versión fija incompatible: se detiene" 1 "$ESTADO"
-check_docker "versión fija incompatible: no construye" no 'up -d'
-unset DEVKIT_TEST_OVX_ENGINE_1_2_3 DEVKIT_TEST_OVX_ENGINE DEVKIT_TEST_OVX_ALLVERSIONS DEVKIT_TEST_OVX_ENGINE_1_2_2
-
-escenario dev
-printf '"Anthropic.claude-code" = "1.2.3"\n' > "$TMP/ws/devkit/vscode/extensions.toml"
-cp "$TMP/ws/devkit/vscode/extensions.toml" "$TMP/root/p/template/vscode/extensions.toml"
-export DEVKIT_TEST_OVX_ENGINE_1_2_3="~1.2.3"
-corre recreate
-check_salida "rango de motor desconocido: avisa y no rechaza" \
-  'declara engines\.vscode "~1\.2\.3", un formato que no reconozco; se instala sin verificar'
-check        "rango de motor desconocido: igual se instala" \
-  "Anthropic.claude-code=1.2.3" "$(env_ext)"
-check        "rango de motor desconocido: termina bien" 0 "$ESTADO"
-unset DEVKIT_TEST_OVX_ENGINE_1_2_3
-
-# --- Reintentos ante un 5xx de Open VSX (DEVKIT-73) --------------------------
-# Con --retry 5 (6 intentos en total), un Open VSX que solo falla en el
-# primero se recupera solo; devkit.sh no ve más que el 200 final.
-escenario dev; export DEVKIT_TEST_CURL_503_COUNT=1
-corre recreate
-unset DEVKIT_TEST_CURL_503_COUNT
-check        "503 una vez y luego 200: se recupera sin avisar de sin red" no \
-             "$(grep -qE 'sin red|Open VSX respondió' "$OUT" && echo si || echo no)"
-check        "503 una vez y luego 200: resuelve normal" "Anthropic.claude-code=9.9.9" "$(env_ext)"
-check        "503 una vez y luego 200: termina bien" 0 "$ESTADO"
-check_docker "503 una vez y luego 200: construye" si 'up -d'
-
-# Si el número de intentos de --retry no alcanza a que Open VSX se recupere,
-# se comporta como un 503 persistente (H8, DEVKIT-67): se distingue de "sin
-# red" y, sin resolución previa, se detiene nombrando a Open VSX.
-escenario dev; export DEVKIT_TEST_CURL_503_COUNT=999
-corre recreate
-unset DEVKIT_TEST_CURL_503_COUNT
-check_salida "503 persistente tras reintentar: nombra a Open VSX" "Open VSX respondió 503"
-check        "503 persistente tras reintentar: se detiene" 1 "$ESTADO"
-
-# --- ARG OPENVSCODE_VERSION ausente del Dockerfile ---------------------------
-escenario dev; printf '' > "$TMP/ws/devkit/Dockerfile"; cp "$TMP/ws/devkit/Dockerfile" "$TMP/root/p/template/Dockerfile"
-corre recreate
-check_salida "sin ARG OPENVSCODE_VERSION: lo explica" "no se encontró ARG OPENVSCODE_VERSION"
-check        "sin ARG OPENVSCODE_VERSION: se detiene" 1 "$ESTADO"
-
-# --- Línea inválida en extensions.toml (H5, DEVKIT-67) -----------------------
-# Una línea que no calza con "id" = "versión" (comilla simple, sin comillas,
-# sangría...) se ignoraba en silencio y la extensión desaparecía sin aviso.
-escenario dev
-printf '"Anthropic.claude-code" = "1.2.3"\n  '"'"'ms.otra'"'"' = '"'"'1.0.0'"'"'\n' > "$TMP/ws/devkit/vscode/extensions.toml"
-export DEVKIT_TEST_OVX_ENGINE_1_2_3="^1.0.0"
-corre recreate
-unset DEVKIT_TEST_OVX_ENGINE_1_2_3
-check_salida "línea inválida de extensions.toml avisa" 'no calzan con'
-check        "línea inválida no impide construir con la extensión válida" \
-             "Anthropic.claude-code=1.2.3" "$(env_ext)"
-check        "línea inválida: termina bien" 0 "$ESTADO"
-
-# --- Línea válida con comentario al final (H9, DEVKIT-67) --------------------
-# El `sed` que extrae ya toleraba un comentario al final de la línea; la
-# validación no, y avisaba "se ignoran" de una línea que sí se usaba.
-escenario dev
-printf '"Anthropic.claude-code" = "1.2.3"  # fija\n' > "$TMP/ws/devkit/vscode/extensions.toml"
-export DEVKIT_TEST_OVX_ENGINE_1_2_3="^1.0.0"
-corre recreate
-unset DEVKIT_TEST_OVX_ENGINE_1_2_3
-check        "línea con comentario al final no avisa" no \
-             "$(grep -q 'no calzan con' "$OUT" && echo si || echo no)"
-check        "línea con comentario al final se usa igual" \
-             "Anthropic.claude-code=1.2.3" "$(env_ext)"
-
-# --- extensions de .devkit/devkit.toml (DEVKIT-181) --------------------------
-# `extensions` en .devkit/devkit.toml se suma a devkit/vscode/extensions.toml
-# del template, el mismo patrón que `apt` y `domains`. sync_toml_env (que
-# corre antes que resolve_extensions en recreate/rebuild/update) la deja
-# cruda en DEVKIT_PROJECT_EXTENSIONS; resolve_extensions la une, resolviendo
-# todo contra Open VSX igual que antes.
-escenario dev
-printf 'extensions = ["ms.otra@1.0.0"]\n' | tee -a "$TMP/ws/.devkit/devkit.toml" "$TMP/origin/main.toml" >/dev/null
-export DEVKIT_TEST_OVX_ENGINE_1_0_0="^1.0.0"
-export DEVKIT_TEST_OVX_VERSION=2.1.270
-corre recreate
-unset DEVKIT_TEST_OVX_ENGINE_1_0_0 DEVKIT_TEST_OVX_VERSION
-check        "unión: incluye la del proyecto y la del template resuelta" \
-             "ms.otra=1.0.0 Anthropic.claude-code=2.1.270" "$(env_ext)"
-check        "unión: termina bien" 0 "$ESTADO"
-
-escenario dev
-printf 'extensions = ["Anthropic.claude-code@1.2.3"]\n' | tee -a "$TMP/ws/.devkit/devkit.toml" "$TMP/origin/main.toml" >/dev/null
-export DEVKIT_TEST_OVX_ENGINE_1_2_3="^1.0.0"
-corre recreate
-unset DEVKIT_TEST_OVX_ENGINE_1_2_3
-check        "duplicado: gana la versión del proyecto" \
-             "Anthropic.claude-code=1.2.3" "$(env_ext)"
-check_docker "duplicado: no consulta el /latest del template para esa id" no \
-             'open-vsx\.org/api/Anthropic/claude-code/latest'
-check        "duplicado: termina bien" 0 "$ESTADO"
-
-# Open VSX no distingue mayúsculas en el id: un duplicado con otra
-# capitalización también debe deduplicarse a favor del proyecto (H2, DEVKIT-181).
-escenario dev
-printf 'extensions = ["anthropic.claude-code@1.2.3"]\n' | tee -a "$TMP/ws/.devkit/devkit.toml" "$TMP/origin/main.toml" >/dev/null
-export DEVKIT_TEST_OVX_ENGINE_1_2_3="^1.0.0"
-corre recreate
-unset DEVKIT_TEST_OVX_ENGINE_1_2_3
-check        "duplicado con otra capitalización: gana la versión del proyecto" \
-             "anthropic.claude-code=1.2.3" "$(env_ext)"
-check_docker "duplicado con otra capitalización: no consulta el /latest del template" no \
-             'open-vsx\.org/api/Anthropic/claude-code/latest'
-check        "duplicado con otra capitalización: termina bien" 0 "$ESTADO"
-
-escenario dev
-printf 'extensions = ["ms.rota@9.9.9"]\n' | tee -a "$TMP/ws/.devkit/devkit.toml" "$TMP/origin/main.toml" >/dev/null
-corre recreate
-check_salida "404 de una extensión del proyecto: lo explica y nombra el origen" \
-             'extensión ms\.rota 9\.9\.9 no existe en Open VSX \(404\) \(declarada en el proyecto\)'
-check        "404 de una extensión del proyecto: se detiene" 1 "$ESTADO"
-check_docker "404 de una extensión del proyecto: no construye" no 'up -d'
-
-# Elemento inválido en extensions del proyecto: se avisa y se ignora, sin
-# impedir que las extensiones válidas (del proyecto y del template) resuelvan
-# (H4, DEVKIT-181).
-escenario dev
-printf 'extensions = ["sinpunto", "ms.valida@1.0.0"]\n' | tee -a "$TMP/ws/.devkit/devkit.toml" "$TMP/origin/main.toml" >/dev/null
-export DEVKIT_TEST_OVX_ENGINE_1_0_0="^1.0.0"
-export DEVKIT_TEST_OVX_VERSION=2.1.270
-corre recreate
-unset DEVKIT_TEST_OVX_ENGINE_1_0_0 DEVKIT_TEST_OVX_VERSION
-check_salida "elemento inválido de extensions del proyecto avisa" \
-             'extensions de \.devkit/devkit\.toml tiene elementos que no calzan'
-check        "elemento inválido no impide construir con las válidas" \
-             "ms.valida=1.0.0 Anthropic.claude-code=2.1.270" "$(env_ext)"
-check        "elemento inválido: termina bien" 0 "$ESTADO"
-
-# Motor incompatible de una extensión fija del proyecto: se detiene y nombra
-# el origen, igual que el 404 de arriba (H5, DEVKIT-181).
-escenario dev
-printf 'extensions = ["ms.vieja@1.2.3"]\n' | tee -a "$TMP/ws/.devkit/devkit.toml" "$TMP/origin/main.toml" >/dev/null
-export DEVKIT_TEST_OVX_ENGINE_1_2_3="^2.0.0"
-corre recreate
-unset DEVKIT_TEST_OVX_ENGINE_1_2_3
-check_salida "motor incompatible de una extensión del proyecto nombra el origen" \
-             'ms\.vieja 1\.2\.3 exige VS Code \^2\.0\.0; la imagen lleva 1\.109\.5 \(declarada en el proyecto\)'
-check        "motor incompatible de una extensión del proyecto: se detiene" 1 "$ESTADO"
-check_docker "motor incompatible de una extensión del proyecto: no construye" no 'up -d'
-
-# "latest" declarado por el proyecto, sin @versión: se resuelve contra Open
-# VSX igual que "latest" del template (H5, DEVKIT-181).
-escenario dev
-printf 'extensions = ["ms.nueva"]\n' | tee -a "$TMP/ws/.devkit/devkit.toml" "$TMP/origin/main.toml" >/dev/null
-export DEVKIT_TEST_OVX_ENGINE="^1.0.0"
-export DEVKIT_TEST_OVX_VERSION=3.0.0
-corre recreate
-unset DEVKIT_TEST_OVX_ENGINE DEVKIT_TEST_OVX_VERSION
-check        "latest del proyecto sin versión se resuelve" \
-             "ms.nueva=3.0.0 Anthropic.claude-code=3.0.0" "$(env_ext)"
-check        "latest del proyecto sin versión: termina bien" 0 "$ESTADO"
-
-# `update` corre sync_toml_env antes de resolve_extensions: sin ese orden,
-# DEVKIT_PROJECT_EXTENSIONS quedaría con el valor de antes (o vacío) y la
-# extensión declarada en .devkit/devkit.toml no llegaría a la imagen
-# (H5, DEVKIT-181).
-escenario 0.1.0
-printf '[devkit]\ntemplate = "0.2.0"\nproject  = "TEST"\nextensions = ["ms.nueva@1.0.0"]\n' > "$TMP/ws/.devkit/devkit.toml"
-cp "$TMP/ws/.devkit/devkit.toml" "$TMP/origin/main.toml"
-printf 'name: devkit-p\n    args:\n      EXTENSIONS: x\n' > "$TMP/root/p/compose.yaml"
-export DEVKIT_TEST_OVX_ENGINE_1_0_0="^1.0.0"
-export DEVKIT_TEST_OVX_VERSION=2.1.270
-corre update
-unset DEVKIT_TEST_OVX_ENGINE_1_0_0 DEVKIT_TEST_OVX_VERSION
-check        "update resuelve las extensions del proyecto (sync_toml_env corre antes)" \
-             "ms.nueva=1.0.0 Anthropic.claude-code=2.1.270" "$(env_ext)"
-check        "update con extensions del proyecto: termina bien" 0 "$ESTADO"
 
 # --- case dentro de $( ) sin "(" de apertura (DEVKIT-265) --------------------
 # El bash 3.2 de macOS (/bin/sh del Mac) cuenta paréntesis al leer $( ... ) y
@@ -1486,14 +1099,14 @@ check_salida "reset: lista el agente vivo" "DEVKIT-46.*task-fix"
 check_docker "reset: con agente vivo no borra el volumen" no 'volume rm'
 check_docker "reset: con agente vivo no quita el contenedor" no ' rm -s -f dev'
 check        "reset: con agente vivo el workspace sigue" si "$(existe sucio.txt)"
-DEVKIT_TEST_AGENTES_VIVOS="$(printf '4242\tDEVKIT-46\ttask-fix')" corre reset-workspace 0 "" --force
+DEVKIT_TEST_AGENTES_VIVOS="$(printf '4242\tDEVKIT-46\ttask-fix')" corre reset-workspace 0 --force
 check        "reset: --force no salta un agente vivo" 1 "$ESTADO"
 check_docker "reset: --force con agente vivo no borra el volumen" no 'volume rm'
 
 EPICA='{"clave":"TEST-1","estado":"En progreso","nivel":"Épica"}'
 TAREA='{"clave":"TEST-7","estado":"En progreso","nivel":"Tarea"}'
 escenario_volumen
-DEVKIT_TEST_ACTIVAS="[$EPICA,$TAREA]" corre reset-workspace 0 "" --force
+DEVKIT_TEST_ACTIVAS="[$EPICA,$TAREA]" corre reset-workspace 0 --force
 check        "reset: card En progreso lo detiene, también con --force" 1 "$ESTADO"
 check_salida "reset: nombra la card en curso" "TEST-7"
 check        "reset: no nombra la Épica como card en curso" no \
@@ -1592,14 +1205,14 @@ check        "reset: y el workspace sigue" si "$(existe sucio.txt)"
 escenario_volumen; DEVKIT_TEST_NOTION_FAIL=1 corre reset-workspace
 check        "reset: sin poder consultar las cards se detiene" 1 "$ESTADO"
 check_docker "reset: sin consulta de cards no borra" no 'volume rm'
-escenario_volumen; DEVKIT_TEST_NOTION_FAIL=1 corre reset-workspace 0 "" --force
+escenario_volumen; DEVKIT_TEST_NOTION_FAIL=1 corre reset-workspace 0 --force
 check        "reset: --force salta lo que no se puede comprobar" 0 "$ESTADO"
 check        "reset: --force vacía el workspace" no "$(existe sucio.txt)"
 
 escenario_volumen; corre reset-workspace 1
 check        "reset: contenedor apagado, se detiene" 1 "$ESTADO"
 check_docker "reset: contenedor apagado, no borra" no 'volume rm'
-escenario_volumen; corre reset-workspace 1 "" --force
+escenario_volumen; corre reset-workspace 1 --force
 check        "reset: contenedor apagado con --force sigue" 0 "$ESTADO"
 check_salida "reset: apagado, dice que no puede listar" "no se puede listar"
 check        "reset: apagado, vacía y clona" no "$(existe sucio.txt)"
@@ -1624,18 +1237,14 @@ aviso_version 0.10.0 0.9.0
 check_salida "arranque: imagen atrasada, pide devkit update" "ejecuta .devkit update p."
 unset DEVKIT_TEST_REPO DEVKIT_TEST_ENTRYPOINT
 
-# --- devkit code -------------------------------------------------------------
-# DEVKIT-461: el editor se retiró. `code` lo dice y manda a `devkit shell`, sin
-# tocar el contenedor, así que responde igual con él apagado.
+# --- devkit code (retirado, DEVKIT-463) ---------------------------------------
 escenario dev; corre code
-check        "code: el editor retirado sale con 1" 1 "$ESTADO"
-check_salida "code: dice que se retiró y cómo entrar" \
-             "el editor VS Code fue retirado; entra con 'devkit shell p'"
+check        "code: ya no es un comando, sale con 1" 1 "$ESTADO"
+check_salida "code: muestra la ayuda" "devkit shell <proyecto>"
+check        "code: la ayuda no lo lista" no \
+             "$(grep -q 'devkit code' "$OUT" && echo si || echo no)"
 check        "code: no llama a docker" no \
              "$([ -s "$DEVKIT_TEST_LOG" ] && echo si || echo no)"
-
-escenario dev; corre code 1
-check_salida "code con el contenedor apagado: el mismo aviso" "el editor VS Code fue retirado"
 
 # --- wait_ready (DEVKIT-159) --------------------------------------------------
 # `devkit shell` espera el arranque hasta 10 min mostrando el
@@ -1742,208 +1351,6 @@ check_docker "awake sin caffeinate no espera al contenedor" no 'docker wait'
 
 corre nada
 check_salida "la ayuda lista awake" "devkit awake <proyecto>"
-
-# --- Shim del proxy: cookie, endpoint de la clave y WebSocket (DEVKIT-259) --
-# A diferencia de todo lo anterior, esto no dobla `docker`: corre el shim de
-# verdad (devkit/proxy/proxy-shim.sh) con socat real contra dobles de dev (un
-# HTTP mínimo y el endpoint de dígesto de dev:$DIGEST_PORT), en puertos altos
-# propios. Nunca toca el proxy real del contenedor. Puertos derivados del PID
-# para no chocar entre corridas concurrentes.
-if ! command -v socat >/dev/null 2>&1 || ! command -v sha256sum >/dev/null 2>&1 \
-    || ! command -v timeout >/dev/null 2>&1 || ! command -v mkfifo >/dev/null 2>&1; then
-  echo "skip shim: falta socat, sha256sum, timeout o mkfifo"
-# El shim corre por su shebang #!/bin/bash y usa ${x,,} (bash 4+). En macOS
-# /bin/bash es 3.2: sin este guard, los casos fallarían con "bad
-# substitution" en vez de saltarse (DEVKIT-259, H10). Alpine trae bash 5.
-elif ! /bin/bash -c 'x=A; : "${x,,}"' 2>/dev/null; then
-  echo "skip shim: /bin/bash < 4"
-else
-  base=$((21000 + ($$ % 400) * 10))
-  shim_port=$base
-  dev_port=$((base + 1))
-  digest_port=$((base + 2))
-  ws_port=$((base + 3))
-  SHIM="$HERE/../proxy/proxy-shim.sh"
-  sw="$TMP/shim"
-  mkdir -p "$sw"
-  printf 'token-de-prueba-devkit-259' > "$sw/token"
-  digest_esperado="$(sha256sum "$sw/token" | cut -c1-64)"
-
-  cat > "$sw/dev_http.sh" <<'FIN'
-#!/bin/bash
-read -r reqline
-path="${reqline#* }"; path="${path%% *}"
-while IFS= read -r l; do l="${l%$'\r'}"; [ -z "$l" ] && break; done
-# La raíz imita a Node con httpAllowHalfOpen=false (DEVKIT-259, H1 y H9): si
-# el shim cierra su lado de escritura (EOF) antes de la respuesta, no
-# responde. Solo si la espera se agota (código >128) sigue y responde.
-if [ "$path" = / ]; then
-  read -r -t 1.5 _
-  [ $? -gt 128 ] || exit 0
-fi
-body="cuerpo-$path"
-len=${#body}
-printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' "$len" "$body"
-FIN
-  # dev:$DIGEST_PORT no se dobla: corre el mismo script que lanza
-  # entrypoint.sh, para que un error en él haga fallar la suite (DEVKIT-259,
-  # H8).
-  DIGEST="$HERE/../scripts/vscode-secret-digest.sh"
-  cat > "$sw/dev_ws.sh" <<'FIN'
-#!/bin/bash
-read -r reqline
-while IFS= read -r l; do l="${l%$'\r'}"; [ -z "$l" ] && break; done
-printf 'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'
-while IFS= read -r -t 5 frame; do printf 'ECHO:%s\n' "$frame"; done
-FIN
-  chmod +x "$sw/dev_http.sh" "$sw/dev_ws.sh"
-
-  shim_pids=()
-  socat TCP-LISTEN:$dev_port,fork,reuseaddr "EXEC:$sw/dev_http.sh" >"$sw/dev_http.log" 2>&1 & shim_pids+=("$!")
-  socat TCP-LISTEN:$digest_port,fork,reuseaddr "EXEC:$DIGEST $sw/token" >"$sw/dev_digest.log" 2>&1 & shim_pids+=("$!")
-  socat TCP-LISTEN:$ws_port,fork,reuseaddr "EXEC:$sw/dev_ws.sh" >"$sw/dev_ws.log" 2>&1 & shim_pids+=("$!")
-  sleep 0.3
-  env DEVKIT_SHIM_UPSTREAM=127.0.0.1 DEVKIT_SHIM_UPSTREAM_PORT="$dev_port" DEVKIT_SHIM_DIGEST_PORT="$digest_port" \
-    socat TCP-LISTEN:$shim_port,fork,reuseaddr "EXEC:$SHIM" >"$sw/shim.log" 2>&1 & shim_pids+=("$!")
-  sleep 0.3
-
-  "$REAL_CURL" -s --max-time 4 -D "$sw/root.hdr" "http://127.0.0.1:$shim_port/" -o "$sw/root.body"
-  check_hdr() { grep -qE "$2" "$1" && printf 'ok   %-58s\n' "$3" || { printf 'FAIL %-58s no aparece /%s/ en %s\n' "$3" "$2" "$1"; fail=1; }; }
-  check_hdr "$sw/root.hdr" "^Set-Cookie: vscode-secret-key-path=/devkit/secret-key; Path=/; SameSite=Lax" \
-    "shim: la raíz agrega la cookie del almacén de secretos"
-  check "shim: la raíz conserva el cuerpo de dev" "cuerpo-/" "$(cat "$sw/root.body")"
-
-  "$REAL_CURL" -s --max-time 4 -D "$sw/asset.hdr" "http://127.0.0.1:$shim_port/assets/foo.js" -o "$sw/asset.body"
-  check "shim: un asset pasa transparente" "cuerpo-/assets/foo.js" "$(cat "$sw/asset.body")"
-  if grep -qi '^Set-Cookie:' "$sw/asset.hdr"; then
-    printf 'FAIL %-58s trae Set-Cookie, solo la raíz debería\n' "shim: un asset no agrega la cookie"; fail=1
-  else
-    printf 'ok   %-58s\n' "shim: un asset no agrega la cookie"
-  fi
-
-  "$REAL_CURL" -s --max-time 4 -X POST -H "Cookie: vscode-tkn=token-de-prueba-devkit-259" \
-    "http://127.0.0.1:$shim_port/devkit/secret-key" -o "$sw/key1.bin"
-  check "shim: la clave mide 32 bytes" "32" "$(wc -c < "$sw/key1.bin")"
-  check "shim: la clave es el SHA-256 del token" "$digest_esperado" "$(od -An -tx1 "$sw/key1.bin" | tr -d ' \n')"
-
-  # Sonda del criterio 2 (DEVKIT-259, H2): guarda un secreto cifrado con la
-  # clave que entregó el shim y lo lee de nuevo tras una recarga (otra
-  # petición de la clave al mismo shim) y tras un recreate (shim y dígesto
-  # relanzados, más abajo). Es un doble del workbench, no su cifrado interno,
-  # que además mezcla una clave propia del navegador: prueba la parte que
-  # agrega este PR, que la clave del servidor no cambie y que con ella se
-  # recupere lo guardado.
-  sonda_iv=000102030405060708090a0b0c0d0e0f
-  sonda_leer() { # $1: archivo con la clave; imprime el secreto descifrado
-    openssl enc -d -aes-256-cbc -K "$(od -An -tx1 "$1" | tr -d ' \n')" -iv "$sonda_iv" \
-      -in "$sw/secreto.enc" 2>/dev/null
-  }
-  if command -v openssl >/dev/null 2>&1; then
-    printf 'sesion-github-de-prueba' | openssl enc -aes-256-cbc \
-      -K "$(od -An -tx1 "$sw/key1.bin" | tr -d ' \n')" -iv "$sonda_iv" -out "$sw/secreto.enc"
-    "$REAL_CURL" -s --max-time 4 -X POST -H "Cookie: vscode-tkn=token-de-prueba-devkit-259" \
-      "http://127.0.0.1:$shim_port/devkit/secret-key" -o "$sw/key_recarga.bin"
-    check "sonda: el secreto se recupera tras recargar" "sesion-github-de-prueba" "$(sonda_leer "$sw/key_recarga.bin")"
-  else
-    echo "skip sonda: falta openssl"
-  fi
-
-  # H4, DEVKIT-259: sin la cookie de sesión, o con una que no coincide con el
-  # token de conexión, dev nunca entrega el dígesto y el shim responde 403.
-  "$REAL_CURL" -s --max-time 4 -X POST "http://127.0.0.1:$shim_port/devkit/secret-key" \
-    -D "$sw/key_sin_cookie.hdr" -o "$sw/key_sin_cookie.bin"
-  check_hdr "$sw/key_sin_cookie.hdr" "^HTTP/1\.1 403 Forbidden" "shim: sin cookie de sesión, 403"
-  check "shim: sin cookie de sesión, cuerpo vacío" "0" "$(wc -c < "$sw/key_sin_cookie.bin")"
-
-  "$REAL_CURL" -s --max-time 4 -X POST -H "Cookie: vscode-tkn=otro-token" \
-    "http://127.0.0.1:$shim_port/devkit/secret-key" -D "$sw/key_mal.hdr" -o "$sw/key_mal.bin"
-  check_hdr "$sw/key_mal.hdr" "^HTTP/1\.1 403 Forbidden" "shim: cookie de sesión que no coincide, 403"
-
-  # DEVKIT-263: con más de una cookie el bucle del encabezado Cookie no
-  # terminaba (un espacio inicial sobrevivía en cookie_rest) y la petición
-  # quedaba colgada con el bash al 100 % de CPU. El navegador ya manda dos
-  # desde el 302 del token, porque el shim siembra la segunda. Cada caso
-  # exige 200 con timeout 5, y al final que no quede ningún shim vivo. Se busca
-  # por la ruta del shim de este checkout ($SHIM), no por el nombre, y solo los
-  # procesos bash, no el socat que escucha (su línea también la trae): en un host
-  # con Docker nativo el shim real del proxy también se ve desde aquí.
-  shim_vivos() { pgrep -f -- "^/bin/bash $SHIM" 2>/dev/null | wc -l | tr -d ' '; }
-  cookie_caso() { # $1: nombre, $2: método, $3: ruta, $4: encabezado Cookie
-    local codigo
-    codigo="$("$REAL_CURL" -s --max-time 5 -o /dev/null -w '%{http_code}' -X "$2" -H "Cookie: $4" \
-      "http://127.0.0.1:$shim_port$3")"
-    check "$1" "200" "$codigo"
-  }
-  tkn="vscode-tkn=token-de-prueba-devkit-259"
-  sk="vscode-secret-key-path=/devkit/secret-key"
-  cookie_caso "shim: GET / con vscode-tkn y otra cookie" GET / "$tkn; $sk"
-  cookie_caso "shim: GET / con la otra cookie primero" GET / "$sk; $tkn"
-  cookie_caso "shim: POST clave con vscode-tkn y otra cookie" POST /devkit/secret-key "$tkn; $sk"
-  cookie_caso "shim: POST clave con la otra cookie primero" POST /devkit/secret-key "$sk; $tkn"
-  cookie_caso "shim: GET / con tres cookies" GET / "a=1; $tkn; $sk"
-  cookie_caso "shim: POST clave con tres cookies" POST /devkit/secret-key "a=1; $sk; $tkn"
-  sleep 0.3
-  vivos="$(shim_vivos)"
-  [ "$vivos" = 0 ] || pkill -f -- "^/bin/bash $SHIM" 2>/dev/null
-  check "shim: ninguna petición con cookies deja un shim vivo" "0" "$vivos"
-
-  # DEVKIT-264: con EXEC a secas (socketpair) y socat 1.8.1.3 (alpine, OrbStack)
-  # el socat interno del shim no lee la petición hasta que el cliente cierra la
-  # conexión, y el navegador nunca la cierra: la pestaña queda cargando. En
-  # Ubuntu (socat 1.8.0.x) con socketpair pasa, así que ningún caso de arriba
-  # lo vio: curl y `printf | socat` cierran su lado de escritura al terminar de
-  # enviar. Este caso es el único que lo atrapa. Lanza el shim con la misma
-  # línea de socat que devkit/proxy/entrypoint.sh (,pipes incluido: NO se quita
-  # por "redundante", falla en OrbStack) y un cliente que envía GET y mantiene
-  # la conexión abierta 3 s; la respuesta debe llegar en menos de 2 s. Usa un
-  # asset y no la raíz: el doble de dev espera 1,5 s antes de responder la
-  # raíz, y eso dejaría poco margen sobre el umbral.
-  prod_port=$((base + 4))
-  env DEVKIT_SHIM_UPSTREAM=127.0.0.1 DEVKIT_SHIM_UPSTREAM_PORT="$dev_port" DEVKIT_SHIM_DIGEST_PORT="$digest_port" \
-    socat TCP-LISTEN:$prod_port,fork,reuseaddr,bind=0.0.0.0 EXEC:$SHIM,pipes >"$sw/shim_prod.log" 2>&1 & shim_pids+=("$!")
-  sleep 0.3
-  rm -f "$sw/abierta.out"
-  ( printf 'GET /assets/foo.js HTTP/1.1\r\nHost: x\r\n\r\n'; sleep 3 ) \
-    | socat -t 1 - TCP:127.0.0.1:$prod_port | head -n 1 > "$sw/abierta.out" &
-  abierta_pid=$!
-  for _ in $(seq 20); do [ -s "$sw/abierta.out" ] && break; sleep 0.1; done
-  check "shim: responde con la conexión del cliente abierta (<2 s)" "HTTP/1.1 200 OK" \
-    "$(tr -d '\r' < "$sw/abierta.out")"
-  wait "$abierta_pid" 2>/dev/null
-
-  # Recreate (proxy y dev, sin volumen propio): otro shim y otro endpoint de
-  # dígesto, mismo token en dev, misma clave. Prueba que se deriva de nuevo y
-  # no se cachea (DEVKIT-259).
-  kill "${shim_pids[3]}" "${shim_pids[1]}" 2>/dev/null
-  sleep 0.2
-  socat TCP-LISTEN:$digest_port,fork,reuseaddr "EXEC:$DIGEST $sw/token" >"$sw/dev_digest2.log" 2>&1 & shim_pids[1]="$!"
-  env DEVKIT_SHIM_UPSTREAM=127.0.0.1 DEVKIT_SHIM_UPSTREAM_PORT="$dev_port" DEVKIT_SHIM_DIGEST_PORT="$digest_port" \
-    socat TCP-LISTEN:$shim_port,fork,reuseaddr "EXEC:$SHIM" >"$sw/shim2.log" 2>&1 & shim_pids[3]="$!"
-  sleep 0.3
-  "$REAL_CURL" -s --max-time 4 -X POST -H "Cookie: vscode-tkn=token-de-prueba-devkit-259" \
-    "http://127.0.0.1:$shim_port/devkit/secret-key" -o "$sw/key2.bin"
-  check "shim: recreate deriva la misma clave" "$digest_esperado" "$(od -An -tx1 "$sw/key2.bin" | tr -d ' \n')"
-  if [ -s "$sw/secreto.enc" ]; then
-    check "sonda: el secreto se recupera tras recreate" "sesion-github-de-prueba" "$(sonda_leer "$sw/key2.bin")"
-  fi
-
-  # WebSocket: sube, y lo que el navegador mande después del upgrade llega a
-  # dev y su eco vuelve, todo en la misma conexión (prueba el relé de dos vías
-  # de DEVKIT-259, no solo el intercambio de un tiro de arriba).
-  mkfifo "$sw/ws_in"
-  ( printf 'GET /ws HTTP/1.1\r\nHost: h\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'
-    sleep 0.3; printf 'hola\n'; sleep 0.3; printf 'mundo\n'; sleep 1 ) > "$sw/ws_in" &
-  ws_writer=$!
-  env DEVKIT_SHIM_UPSTREAM=127.0.0.1 DEVKIT_SHIM_UPSTREAM_PORT="$ws_port" DEVKIT_SHIM_DIGEST_PORT="$digest_port" \
-    timeout 4 bash "$SHIM" < "$sw/ws_in" > "$sw/ws.out" 2>"$sw/ws.err"
-  kill "$ws_writer" 2>/dev/null
-  check_hdr "$sw/ws.out" "^HTTP/1\.1 101 Switching Protocols" "shim: el upgrade de WebSocket pasa (101)"
-  check_hdr "$sw/ws.out" "^ECHO:hola$" "shim: un frame del navegador llega a dev y su eco vuelve"
-  check_hdr "$sw/ws.out" "^ECHO:mundo$" "shim: un segundo frame en la misma conexión también llega"
-
-  for p in "${shim_pids[@]}"; do kill "$p" 2>/dev/null; done
-fi
-
 
 # --- Proyecto recién instanciado trae .devkit/verify.sh (DEVKIT-447) ----------
 # El arranque (entrypoint.sh) crea .devkit/devkit.toml en un repo nuevo y, en

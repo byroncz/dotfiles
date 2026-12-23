@@ -4,7 +4,6 @@
 #
 #   devkit up <proyecto>        levantar (construye la imagen si falta)
 #   devkit shell <proyecto>     abrir una shell dentro del contenedor
-#   devkit code <proyecto>      retirado: el editor ya no arranca; usa devkit shell
 #   devkit stop <proyecto>      detener sin perder nada
 #   devkit down <proyecto>      destruir el contenedor (/workspace es un volumen y se
 #                               conserva)
@@ -14,8 +13,8 @@
 #                               con el devkit/ del workspace). Se niega si hay un
 #                               agente en curso dentro del contenedor; --force lo salta.
 #                               Antes de pedir confirmación dice de dónde sale el
-#                               apt, domains y extensions (origin/<rama> del
-#                               proyecto) y avisa si el .devkit/devkit.toml del
+#                               apt y domains (origin/<rama> del proyecto)
+#                               y avisa si el .devkit/devkit.toml del
 #                               contenedor difiere. /workspace se conserva
 #   devkit rebuild <proyecto> [--force]
 #                               reconstruir las imágenes desde cero y recrear; misma
@@ -56,7 +55,7 @@ for arg in "$@"; do
 done
 set -- $resto
 cmd="${1:-}"; proj="${2:-}"
-usage() { sed -n '2,41p' "$0"; exit 1; }  # el bloque de comentario de la cabecera
+usage() { sed -n '2,40p' "$0"; exit 1; }  # el bloque de comentario de la cabecera
 [ -n "$cmd" ] || usage
 if [ "$cmd" = "ls" ]; then ls -1 "$ROOT" 2>/dev/null | grep -v -e '^bin$' -e '^bws-token$' -e '^cache$'; exit 0; fi
 [ -n "$proj" ] || usage
@@ -69,30 +68,26 @@ toml_list() {
   sed -n "s/^$1[[:space:]]*=[[:space:]]*\\[\\(.*\\)\\].*/\\1/p" \
     | tr ',' '\n' | sed -E 's/^[[:space:]"]*//; s/[[:space:]"]*$//' | tr '\n' ' ' | sed 's/ *$//'
 }
-# `apt`, `domains` y `extensions` de .devkit/devkit.toml alimentan el build y
+# `apt` y `domains` de .devkit/devkit.toml alimentan el build y
 # el proxy vía compose, que los interpola desde este .env: sin esto, editar
 # devkit.toml no hacía nada (DEVKIT-6). Salen de origin/<rama>
 # (leer_toml_origin) y no del checkout vivo: un PR -0 (dk --declarar) no hace
 # pull en /workspace, y con una card en curso el checkout vivo es la rama de la
 # card, así que el primer recreate tras el merge aplicaba la lista vieja
 # (DEVKIT-270).
-# `extensions` (DEVKIT-181) sale cruda (sin resolver contra Open VSX): la deja
-# en DEVKIT_PROJECT_EXTENSIONS para que resolve_extensions la una con la del
-# template sin leer el contenedor por su cuenta.
 # Solo si el contenedor responde: en el primer `up` el proyecto aún no está
 # clonado. Si responde pero origin/<rama> no se lee, sale con 1 antes de
 # recrear: seguir con la lista del checkout vivo es justo el error de arriba.
 sync_toml_env() {
   docker exec "devkit-$proj" true 2>/dev/null || return 0
   leer_toml_origin || {
-    echo "devkit: no se pudo leer .devkit/devkit.toml de origin/$(repo_ref); no se recrea con una lista de apt, domains o extensions que no salga de ahí" >&2
+    echo "devkit: no se pudo leer .devkit/devkit.toml de origin/$(repo_ref); no se recrea con una lista de apt o domains que no salga de ahí" >&2
     return 1
   }
   apt="$(printf '%s\n' "$TOML_ORIGIN" | toml_list apt)"
   domains="$(printf '%s\n' "$TOML_ORIGIN" | toml_list domains)"
-  extensions="$(printf '%s\n' "$TOML_ORIGIN" | toml_list extensions)"
-  grep -v -e '^DEVKIT_EXTRA_APT=' -e '^DEVKIT_ALLOW_DOMAINS=' -e '^DEVKIT_PROJECT_EXTENSIONS=' "$dir/.env" > "$dir/.env.tmp" 2>/dev/null || : > "$dir/.env.tmp"
-  { cat "$dir/.env.tmp"; printf 'DEVKIT_EXTRA_APT=%s\n' "$apt"; printf 'DEVKIT_ALLOW_DOMAINS=%s\n' "$domains"; printf 'DEVKIT_PROJECT_EXTENSIONS=%s\n' "$extensions"; } > "$dir/.env"
+  grep -v -e '^DEVKIT_EXTRA_APT=' -e '^DEVKIT_ALLOW_DOMAINS=' "$dir/.env" > "$dir/.env.tmp" 2>/dev/null || : > "$dir/.env.tmp"
+  { cat "$dir/.env.tmp"; printf 'DEVKIT_EXTRA_APT=%s\n' "$apt"; printf 'DEVKIT_ALLOW_DOMAINS=%s\n' "$domains"; } > "$dir/.env"
   rm -f "$dir/.env.tmp"
 }
 # Rama que el entrypoint clona cuando /workspace está vacío (primer arranque o
@@ -134,9 +129,9 @@ leer_toml_origin() {
 }
 # Antes de recrear/actualizar: dice de qué origin/<rama> sale la lista de
 # domains/apt que sync_toml_env va a escribir en .env (DEVKIT-270). Si el
-# checkout vivo difiere de origin/<rama> en domains, apt o extensions (cambios
+# checkout vivo difiere de origin/<rama> en domains o apt (cambios
 # sin commit, o una rama de card que aún no llegó a origin/<rama>), avisa con
-# el diff de esos tres campos. Con /workspace en un volumen (DEVKIT-478) el
+# el diff de esos dos campos. Con /workspace en un volumen (DEVKIT-478) el
 # checkout vivo se conserva y solo no vale para .env; sin volumen se pierde al
 # recrear (DEVKIT-183) y deja FUENTE_DIFIERE en 1 para que quien llame exija
 # una confirmación aparte. Sin --efectivo, si origin/<rama>
@@ -169,7 +164,7 @@ mostrar_fuente_toml() {  # mostrar_fuente_toml [--efectivo]
       echo "devkit: aviso: no se pudo leer origin/$ref; no se puede confirmar qué .devkit/devkit.toml quedará tras recrear" >&2
       return 0
     fi
-    echo "devkit: no se pudo leer .devkit/devkit.toml de origin/$ref; no se recrea con una lista de apt, domains o extensions que no salga de ahí" >&2
+    echo "devkit: no se pudo leer .devkit/devkit.toml de origin/$ref; no se recrea con una lista de apt o domains que no salga de ahí" >&2
     return 1
   fi
   sha_ref="$SHA_ORIGIN"; toml_ref="$TOML_ORIGIN"
@@ -182,13 +177,13 @@ mostrar_fuente_toml() {  # mostrar_fuente_toml [--efectivo]
   persiste=0
   workspace_persiste && persiste=1
   if [ "$persiste" = 1 ]; then
-    echo "devkit: al recrear, /workspace se conserva; domains, apt y extensions salen de origin/$ref @$sha_ref"
+    echo "devkit: al recrear, /workspace se conserva; domains y apt salen de origin/$ref @$sha_ref"
   else
     echo "devkit: al recrear, /workspace se clona de nuevo desde origin/$ref @$sha_ref: ese será el .devkit/devkit.toml"
   fi
   [ "$toml_ref" = "$toml_vivo" ] && return 0
   dif=""
-  for campo in domains apt extensions; do
+  for campo in domains apt; do
     v_vivo="$(printf '%s\n' "$toml_vivo" | toml_list "$campo")"
     v_ref="$(printf '%s\n' "$toml_ref" | toml_list "$campo")"
     [ "$v_vivo" = "$v_ref" ] && continue
@@ -235,7 +230,7 @@ sync_tz_env() {
 # new-project.sh y `devkit update` refrescan. En modo dev el template es el
 # `devkit/` del workspace, que vive únicamente dentro del contenedor: no hay
 # bind mount desde el Mac, así que `docker cp` es la única vía para llevarlo al
-# contexto. Sin esto, un cambio en zsh/, proxy/, vscode/ o el Dockerfile
+# contexto. Sin esto, un cambio en zsh/, proxy/ o el Dockerfile
 # se mergeaba y la imagen seguía construyéndose con la copia vieja (DEVKIT-30).
 sync_dev_template() {
   [ "$(sed -n 's/^DEVKIT_VERSION=//p' "$dir/.env" | head -1)" = dev ] || return 0
@@ -251,265 +246,6 @@ sync_dev_template() {
     rm -rf "$dir/template.tmp"
     echo "devkit: aviso: no se pudo copiar devkit/ del workspace; se construye con la copia de $dir/template" >&2
   fi
-}
-# curl_ovx <url> <archivo-salida>: imprime el código HTTP; 000 si no hubo
-# forma de conectar. --retry reintenta un 5xx de Open VSX antes de rendirse
-# (curl trata un 5xx como error transitorio y lo reintenta aunque no se pida
-# -f); un 000 solo ocurre si el propio curl no pudo ni conectar (sin red),
-# igual que antes de DEVKIT-73.
-curl_ovx() {
-  code="$(curl -sS -o "$2" -w '%{http_code}' --retry 5 --retry-delay 3 "$1" 2>/dev/null)" || code=000
-  printf '%s' "${code:-000}"
-}
-# json_field <clave> <archivo>: valor de "<clave>":"<valor>" en un JSON de
-# Open VSX (una línea, sin anidar objetos salvo "engines").
-json_field() {
-  grep -o "\"$1\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" "$2" | head -1 | sed -E 's/.*"([^"]*)"$/\1/'
-}
-# json_engine_vscode <archivo>: "vscode" dentro del objeto "engines" de la
-# respuesta de Open VSX, p. ej. de {"engines":{"node":">=20","vscode":"^1.137.0"}}.
-json_engine_vscode() {
-  grep -o '"engines"[[:space:]]*:[[:space:]]*{[^}]*}' "$1" | head -1 \
-    | grep -o '"vscode"[[:space:]]*:[[:space:]]*"[^"]*"' | sed -E 's/.*"([^"]*)"$/\1/'
-}
-# engine_check <rango-engines.vscode> <versión-editor>: "ok", "no" o
-# "desconocido". Open VSX solo usa "^X.Y.Z" (semver de npm: compatible desde
-# X.Y.Z hasta antes de (X+1).0.0) y ">=X.Y.Z" para engines.vscode; cualquier
-# otro formato se acepta con aviso, no se rechaza (DEVKIT-73).
-engine_check() {
-  awk -v range="$1" -v ed="$2" '
-    function parte(v,   n, a) { n = split(v, a, "."); return (a[1]+0)*1000000 + (a[2]+0)*1000 + (a[3]+0) }
-    BEGIN {
-      e = parte(ed)
-      if (range ~ /^\^[0-9]+\.[0-9]+\.[0-9]+$/) {
-        split(substr(range, 2), p, ".")
-        print (e >= parte(substr(range, 2)) && e < (p[1] + 1) * 1000000) ? "ok" : "no"
-      } else if (range ~ /^>=[0-9]+\.[0-9]+\.[0-9]+$/) {
-        print (e >= parte(substr(range, 3))) ? "ok" : "no"
-      } else {
-        print "desconocido"
-      }
-    }'
-}
-# ultima_compatible <ns> <ext> <archivo-de-/latest>: recorre "allVersions" del
-# JSON de /latest (solo versiones estables X.Y.Z, ordenadas aquí mismo de la
-# más nueva a la más vieja, sin depender del orden en que las entregue Open
-# VSX) y consulta cada una hasta encontrar la primera cuyo engines.vscode
-# admite $editor. Imprime "versión motor"; sale en 1 si ninguna calza o si
-# Open VSX no responde.
-ultima_compatible() {
-  ns="$1"; ext="$2"; archivo="$3"
-  versiones="$(grep -o '"[0-9][0-9.]*"[[:space:]]*:[[:space:]]*"https://open-vsx\.org/api/[^"]*"' "$archivo" \
-    | sed -E 's/^"([0-9.]+)".*/\1/' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' \
-    | sort -t. -k1,1nr -k2,2nr -k3,3nr)"
-  for v in $versiones; do
-    resp="$(mktemp)"
-    http_code="$(curl_ovx "https://open-vsx.org/api/$ns/$ext/$v" "$resp")"
-    motor=""
-    [ "$http_code" = 200 ] && motor="$(json_engine_vscode "$resp")"
-    rm -f "$resp"
-    [ -n "$motor" ] || continue
-    [ "$(engine_check "$motor" "$editor")" != no ] && { printf '%s %s\n' "$v" "$motor"; return 0; }
-  done
-  return 1
-}
-# origen_sufijo <id>: " (declarada en el proyecto)" si $id vino de
-# `extensions` en .devkit/devkit.toml, vacío si es del template. resolve_extensions
-# fija $ids_proyecto (en minúsculas) antes de usar esta función; Open
-# VSX no distingue mayúsculas en el id, así que la comparación tampoco.
-origen_sufijo() {
-  case "$ids_proyecto" in
-    *" $(printf '%s' "$1" | tr 'A-Z' 'a-z') "*) printf ' (declarada en el proyecto)' ;;
-  esac
-}
-# devkit/vscode/extensions.toml declara las extensiones del editor: una
-# versión fija se instala tal cual, "latest" se resuelve aquí contra Open VSX
-# antes de construir. La resolución queda en $dir/extensions.lock (una por
-# proyecto) para poder seguir construyendo sin red, y se pasa a compose como
-# DEVKIT_EXTENSIONS, igual que DEVKIT_EXTRA_APT. Corre después de
-# sync_dev_template (o de bajar la etiqueta destino en `update`), así que
-# $dir/template/vscode/extensions.toml ya está al día.
-#
-# El proyecto suma las suyas sin tocar el template: `extensions` en
-# .devkit/devkit.toml, una lista de "ns.ext" o "ns.ext@versión" (sin versión,
-# "latest"), que sync_toml_env deja cruda en DEVKIT_PROJECT_EXTENSIONS. Si un
-# id aparece en los dos lados, gana la versión del proyecto (DEVKIT-181).
-#
-# Además, cada extensión (fija o "latest"), venga del template o del
-# proyecto, se comprueba contra engines.vscode en Open VSX frente a $editor,
-# la versión de openvscode-server que trae la imagen: instalar una que exige
-# un VS Code más nuevo tumbaba el build a mitad del Dockerfile, con el error
-# de openvscode-server, no antes (DEVKIT-73). Sin red para esa comprobación,
-# una versión fija se instala sin verificar, igual que antes de DEVKIT-73.
-resolve_extensions() {
-  toml="$dir/template/vscode/extensions.toml"
-  proyecto_raw="$(sed -n 's/^DEVKIT_PROJECT_EXTENSIONS=//p' "$dir/.env" 2>/dev/null | tail -1)"
-  # Un elemento que no calce con "ns.ext" o "ns.ext@versión" se ignora en vez
-  # de colarse mal formado: sin punto, ns y ext quedarían iguales; con "@"
-  # pero sin versión, la consulta a Open VSX y el ARG del Dockerfile
-  # quedarían vacíos (H4, DEVKIT-181).
-  patron_extension='^[^.@[:space:]]+\.[^@[:space:]]+(@[^@[:space:]]+)?$'
-  malas_proyecto="$(
-    printf '%s\n' "$proyecto_raw" | tr ' ' '\n' | grep -v '^$' | grep -vE "$patron_extension"
-  )"
-  if [ -n "$malas_proyecto" ]; then
-    echo "devkit: aviso: extensions de .devkit/devkit.toml tiene elementos que no calzan con \"ns.ext\" o \"ns.ext@versión\" y se ignoran:" >&2
-    printf '%s\n' "$malas_proyecto" | sed 's/^/  /' >&2
-  fi
-  # Patrones del case con "(" de apertura: el bash 3.2 de macOS cuenta
-  # paréntesis dentro de $( ) y sin él aborta (DEVKIT-265). Este comentario
-  # va fuera de la sustitución: dentro, un ")" suelto o un apóstrofo también
-  # la romperían en el Mac (H2).
-  declarados_proyecto="$(
-    printf '%s\n' "$proyecto_raw" | tr ' ' '\n' | grep -v '^$' | grep -E "$patron_extension" | while IFS= read -r item; do
-      case "$item" in
-        (*@*) printf '%s %s\n' "${item%@*}" "${item#*@}" ;;
-        (*)   printf '%s latest\n' "$item" ;;
-      esac
-    done
-  )"
-  if [ ! -f "$toml" ] && [ -z "$declarados_proyecto" ]; then
-    echo "devkit: aviso: no hay $toml; se construye sin extensiones" >&2
-    grep -v '^DEVKIT_EXTENSIONS=' "$dir/.env" > "$dir/.env.tmp" 2>/dev/null || : > "$dir/.env.tmp"
-    mv "$dir/.env.tmp" "$dir/.env"
-    return 0
-  fi
-  # $dir/template/Dockerfile es la única fuente de la versión del editor: si
-  # se duplicara a mano aquí, subir OPENVSCODE_VERSION en el Dockerfile y
-  # olvidar este archivo dejaría el chequeo comparando contra una versión
-  # vieja sin avisar (DEVKIT-73).
-  editor="$(sed -n 's/^ARG OPENVSCODE_VERSION=\([0-9.]*\).*/\1/p' "$dir/template/Dockerfile" | head -1)"
-  [ -n "$editor" ] || { echo "devkit: no se encontró ARG OPENVSCODE_VERSION en $dir/template/Dockerfile" >&2; return 1; }
-  lock="$dir/extensions.lock"
-  declarados_template=""
-  if [ -f "$toml" ]; then
-    # Una línea no vacía y sin comentario que no calce con "id" = "versión" se
-    # ignoraba en silencio y la extensión desaparecía de la imagen sin aviso
-    # (H5, DEVKIT-67); gen-stack.sh repite este mismo aviso al generar la lista.
-    # El comentario final es opcional: el `sed` de abajo ya lo tolera (H9,
-    # DEVKIT-67), así que la validación admite el mismo formato o avisaría de
-    # una línea que sí se usa.
-    malas="$(grep -vE '^[[:space:]]*(#.*)?$' "$toml" | grep -vE '^"[^"]*"[[:space:]]*=[[:space:]]*"[^"]*"[[:space:]]*(#.*)?$')"
-    if [ -n "$malas" ]; then
-      echo "devkit: aviso: $toml tiene líneas que no calzan con \"id\" = \"versión\" y se ignoran:" >&2
-      printf '%s\n' "$malas" | sed 's/^/  /' >&2
-    fi
-    declarados_template="$(sed -n 's/^"\([^"]*\)"[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1 \2/p' "$toml")"
-  fi
-  # Un id del proyecto que repite uno del template gana: va primero en la
-  # concatenación y `awk` solo se queda con la primera ocurrencia de cada id,
-  # sin distinguir mayúsculas (Open VSX tampoco lo hace en el id).
-  ids_proyecto=" $(printf '%s\n' "$declarados_proyecto" | awk 'NF{print tolower($1)}' | tr '\n' ' ')"
-  declarados="$(
-    { printf '%s\n' "$declarados_proyecto"; printf '%s\n' "$declarados_template"; } \
-      | awk 'NF && !seen[tolower($1)]++'
-  )"
-  resuelto=""
-  while IFS= read -r linea; do
-    [ -n "$linea" ] || continue
-    id="${linea%% *}"; version="${linea#* }"
-    ns="${id%%.*}"; ext="${id#*.}"
-    if [ "$version" = latest ]; then
-      resp="$(mktemp)"
-      http_code="$(curl_ovx "https://open-vsx.org/api/$ns/$ext/latest" "$resp")"
-      if [ "$http_code" = 404 ]; then
-        rm -f "$resp"
-        echo "devkit: extensión $id no existe en Open VSX (404)$(origen_sufijo "$id")" >&2
-        return 1
-      fi
-      fetched=""; motor=""
-      if [ "$http_code" = 200 ]; then
-        fetched="$(json_field version "$resp")"
-        motor="$(json_engine_vscode "$resp")"
-      fi
-      if [ -n "$fetched" ]; then
-        if [ -z "$motor" ]; then
-          echo "devkit: aviso: $id no declara engines.vscode; se instala sin verificar" >&2
-        else
-          estado="$(engine_check "$motor" "$editor")"
-          if [ "$estado" = no ]; then
-            if alt="$(ultima_compatible "$ns" "$ext" "$resp")"; then
-              echo "devkit: aviso: $id $fetched exige VS Code $motor; la imagen lleva $editor; se usa ${alt% *} (VS Code ${alt#* })" >&2
-              [ "$(engine_check "${alt#* }" "$editor")" = desconocido ] && \
-                echo "devkit: aviso: ${alt% *} trae engines.vscode \"${alt#* }\", un formato que no reconozco; no se verificó del todo" >&2
-              fetched="${alt% *}"
-            else
-              rm -f "$resp"
-              echo "devkit: $id $fetched exige VS Code $motor; la imagen lleva $editor y no hay ninguna versión publicada que calce$(origen_sufijo "$id")" >&2
-              return 1
-            fi
-          elif [ "$estado" = desconocido ]; then
-            echo "devkit: aviso: $id declara engines.vscode \"$motor\", un formato que no reconozco; se instala sin verificar" >&2
-          fi
-        fi
-        rm -f "$resp"
-        version="$fetched"
-      else
-        rm -f "$resp"
-        cached="$(awk -F= -v id="$id" '$1==id{print substr($0, length(id)+2); exit}' "$lock" 2>/dev/null)"
-        # 000 es curl sin poder ni conectar (sin red); cualquier otro código
-        # (5xx, 429) sí llegó a Open VSX, así que el aviso lo distingue de un
-        # Mac sin red (H8, DEVKIT-67).
-        if [ "$http_code" = 000 ]; then
-          razon_aviso="sin red para Open VSX"; razon_seco="sin red"
-        else
-          razon_aviso="Open VSX respondió $http_code"; razon_seco="$razon_aviso"
-        fi
-        if [ -n "$cached" ]; then
-          echo "devkit: aviso: $razon_aviso; se usa la última versión resuelta de $id ($cached)" >&2
-          version="$cached"
-        else
-          sufijo="$(origen_sufijo "$id")"
-          if [ -n "$sufijo" ]; then
-            sugerencia="fija su versión con @versión en extensions de .devkit/devkit.toml"
-          else
-            sugerencia="fija su versión en extensions.toml"
-          fi
-          echo "devkit: $razon_seco y sin resolución previa para $id; construye una vez con red o $sugerencia$sufijo" >&2
-          return 1
-        fi
-      fi
-    else
-      resp="$(mktemp)"
-      http_code="$(curl_ovx "https://open-vsx.org/api/$ns/$ext/$version" "$resp")"
-      if [ "$http_code" = 404 ]; then
-        rm -f "$resp"
-        echo "devkit: extensión $id $version no existe en Open VSX (404)$(origen_sufijo "$id")" >&2
-        return 1
-      fi
-      if [ "$http_code" = 200 ]; then
-        motor="$(json_engine_vscode "$resp")"
-        rm -f "$resp"
-        if [ -z "$motor" ]; then
-          echo "devkit: aviso: $id no declara engines.vscode; se instala sin verificar" >&2
-        else
-          estado="$(engine_check "$motor" "$editor")"
-          if [ "$estado" = no ]; then
-            echo "devkit: $id $version exige VS Code $motor; la imagen lleva $editor$(origen_sufijo "$id")" >&2
-            resp2="$(mktemp)"
-            if lhttp="$(curl_ovx "https://open-vsx.org/api/$ns/$ext/latest" "$resp2")" && [ "$lhttp" = 200 ] \
-               && alt="$(ultima_compatible "$ns" "$ext" "$resp2")"; then
-              echo "devkit: sugerencia: ${alt% *} sí calza con VS Code $editor" >&2
-            fi
-            rm -f "$resp2"
-            return 1
-          elif [ "$estado" = desconocido ]; then
-            echo "devkit: aviso: $id declara engines.vscode \"$motor\", un formato que no reconozco; se instala sin verificar" >&2
-          fi
-        fi
-      else
-        rm -f "$resp"
-        echo "devkit: aviso: no se pudo verificar el motor de $id $version ($http_code); se instala sin comprobar" >&2
-      fi
-    fi
-    resuelto="$resuelto${resuelto:+ }$id=$version"
-  done <<EOF_DECLARADOS
-$declarados
-EOF_DECLARADOS
-  printf '%s\n' "$resuelto" | tr ' ' '\n' > "$lock"
-  grep -v '^DEVKIT_EXTENSIONS=' "$dir/.env" > "$dir/.env.tmp" 2>/dev/null || : > "$dir/.env.tmp"
-  { cat "$dir/.env.tmp"; printf 'DEVKIT_EXTENSIONS=%s\n' "$resuelto"; } > "$dir/.env"
-  rm -f "$dir/.env.tmp"
 }
 # bin/devkit es un solo comando para todos los proyectos del Mac (ROOT, no
 # $dir), pero el refresco y este aviso comparaban solo contra el template de
@@ -653,12 +389,6 @@ wait_ready() {
   return 0
 }
 shell() { wait_ready && docker exec -it "devkit-$proj" zsh; }
-# El editor se retiró (DEVKIT-461). El comando sigue existiendo para decirlo, en
-# vez de abrir una URL que ya nadie atiende.
-code() {
-  echo "devkit: el editor VS Code fue retirado; entra con 'devkit shell $proj'" >&2
-  return 1
-}
 # macOS suspende el Mac por inactividad y con él la VM de Docker: los bucles del
 # contenedor dejan de correr. `caffeinate -i` sostiene una aserción contra ese
 # reposo mientras vive el proceso que envuelve; `docker wait` vive lo mismo que
@@ -903,14 +633,13 @@ case "$cmd" in
     # `up` recrea el contenedor si compose.yaml cambió: el paso al volumen
     # (DEVKIT-478) no puede borrar /workspace sin que nadie lo confirme.
     if primer_volumen; then confirm || { echo "devkit: cancelado" >&2; exit 1; }; fi
-    mostrar_fuente_toml --efectivo; sync_tz_env; sync_dev_template; warn_host_stale; resolve_extensions && compose up -d --build ;;
+    mostrar_fuente_toml --efectivo; sync_tz_env; sync_dev_template; warn_host_stale; compose up -d --build ;;
   shell)    shell ;;
-  code)     code ;;
   awake)    awake ;;
   stop)     compose stop ;;
   down)     confirm && compose down ;;
-  recreate) guarda_agentes_vivos && confirm_recreate && sync_tz_env && sync_toml_env && sync_dev_template && warn_host_stale && resolve_extensions && compose up -d --build --force-recreate ;;
-  rebuild)  guarda_agentes_vivos && confirm_recreate && sync_tz_env && sync_toml_env && sync_dev_template && warn_host_stale && resolve_extensions && compose build --no-cache && compose up -d --force-recreate ;;
+  recreate) guarda_agentes_vivos && confirm_recreate && sync_tz_env && sync_toml_env && sync_dev_template && warn_host_stale && compose up -d --build --force-recreate ;;
+  rebuild)  guarda_agentes_vivos && confirm_recreate && sync_tz_env && sync_toml_env && sync_dev_template && warn_host_stale && compose build --no-cache && compose up -d --force-recreate ;;
   update)
     # La versión destino sale de origin/<rama> (leer_toml_origin), no del
     # checkout vivo: con una card en curso el checkout es la rama de la card, y
@@ -952,14 +681,6 @@ case "$cmd" in
       fi
       exit 0
     fi
-    # $dir/compose.yaml es del Mac: solo new-project.sh lo escribe, `update`
-    # trae devkit/ pero nunca lo toca. Si quedó de antes de DEVKIT-67, no
-    # declara el ARG EXTENSIONS y la imagen se reconstruye sin extensiones,
-    # sin aviso: warn_host_stale compara el compose.yaml completo contra el
-    # template, no si declara este ARG en particular. Se detiene en vez de
-    # construir un editor incompleto.
-    grep -q 'EXTENSIONS:' "$dir/compose.yaml" 2>/dev/null \
-      || { echo "devkit: $dir/compose.yaml no declara EXTENSIONS; reinstala con 'new-project.sh $proj --version $target' antes de actualizar" >&2; exit 1; }
     # El aviso y la confirmación van después de los chequeos de arriba (H2,
     # DEVKIT-183): antes, un proyecto ya en la versión destino o en modo dev
     # pedía aceptar una pérdida y después salía sin recrear nada.
@@ -988,7 +709,7 @@ case "$cmd" in
     # refresh_host_devkit sigue corriendo el refresco de bin/devkit y la
     # limpieza de $tmp igual.
     refresh_host_devkit "$target" "$dir/template/host/devkit.sh"
-    sync_toml_env && resolve_extensions && sync_tz_env && compose up -d --build --force-recreate
+    sync_toml_env && sync_tz_env && compose up -d --build --force-recreate
     ;;
   reset-workspace) reset_workspace ;;
   logs)     compose logs -f --tail 100 ;;

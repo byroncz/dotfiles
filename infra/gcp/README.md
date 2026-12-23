@@ -99,10 +99,10 @@ levanta los contenedores. Lo que hace depende de si `dev` ya existe:
 | `dev` existe y falta `proxy`, o quedó en `net-open` | Recrea solo `proxy`, con la lista blanca, y arranca `dev`. |
 | `dev` no existe | `devkit up`, como el dueño de `~/.devkit`. |
 
-El arranque no aplica cambios del template, de `apt` ni de extensiones. Para
-eso corre `devkit up` o `devkit recreate` a mano. `/workspace` es un volumen y
-sobrevive aunque `dev` se recree, pero `apt`, `domains` y `extensions` salen de
-`origin/<rama>`: commitea y pushea antes los cambios que quieras aplicar.
+El arranque no aplica cambios del template ni de `apt`. Para eso corre `devkit
+up` o `devkit recreate` a mano. `/workspace` es un volumen y sobrevive aunque
+`dev` se recree, pero `apt` y `domains` salen de `origin/<rama>`: commitea y
+pushea antes los cambios que quieras aplicar.
 
 El script que corre la VM está en sus metadatos, no en el disco: un cambio en
 `startup.sh` llega con `terraform apply`, que actualiza la VM sin recrearla.

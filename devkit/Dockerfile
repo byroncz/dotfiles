@@ -18,7 +18,6 @@ ARG GH_VERSION=2.100.0
 ARG RCLONE_VERSION=1.75.1
 ARG BWS_VERSION=2.1.0
 ARG STARSHIP_VERSION=1.24.2
-ARG OPENVSCODE_VERSION=1.109.5
 ARG USERNAME=dev
 ARG USER_UID=1000
 ARG USER_GID=1000
@@ -50,8 +49,8 @@ RUN apt-get update \
 RUN set -eux; \
     arch="$(uname -m)"; \
     case "$arch" in \
-      x86_64)  gh_arch=amd64; rc_arch=amd64; triple=x86_64-unknown-linux-gnu; st_triple=x86_64-unknown-linux-musl; ovs_arch=x64 ;; \
-      aarch64) gh_arch=arm64; rc_arch=arm64; triple=aarch64-unknown-linux-gnu; st_triple=aarch64-unknown-linux-musl; ovs_arch=arm64 ;; \
+      x86_64)  gh_arch=amd64; rc_arch=amd64; triple=x86_64-unknown-linux-gnu; st_triple=x86_64-unknown-linux-musl ;; \
+      aarch64) gh_arch=arm64; rc_arch=arm64; triple=aarch64-unknown-linux-gnu; st_triple=aarch64-unknown-linux-musl ;; \
       *) echo "arquitectura no soportada: $arch" >&2; exit 1 ;; \
     esac; \
     tmp="$(mktemp -d)"; cd "$tmp"; \
@@ -72,14 +71,9 @@ RUN set -eux; \
     curl -fsSLo starship.tar.gz "https://github.com/starship/starship/releases/download/v${STARSHIP_VERSION}/starship-${st_triple}.tar.gz"; \
     tar -xzf starship.tar.gz; install -m 0755 starship /usr/local/bin/starship; \
     \
-    # openvscode-server (editor VS Code en el navegador, ver DEVKIT-38)
-    curl -fsSLo ovs.tar.gz "https://github.com/gitpod-io/openvscode-server/releases/download/openvscode-server-v${OPENVSCODE_VERSION}/openvscode-server-v${OPENVSCODE_VERSION}-linux-${ovs_arch}.tar.gz"; \
-    tar -xzf ovs.tar.gz; mv "openvscode-server-v${OPENVSCODE_VERSION}-linux-${ovs_arch}" /opt/openvscode-server; \
-    ln -s /opt/openvscode-server/bin/openvscode-server /usr/local/bin/openvscode-server; \
-    \
     cd /; rm -rf "$tmp"; \
     gh --version | head -1; rclone version | head -1; \
-    bws --version; starship --version | head -1; openvscode-server --version
+    bws --version; starship --version | head -1
 
 # --- Plugins de zsh (en la imagen, no en el home) --------------------------
 RUN git clone --depth 1 https://github.com/zsh-users/zsh-autosuggestions /opt/zsh/zsh-autosuggestions \
@@ -91,10 +85,10 @@ RUN groupadd --gid "$USER_GID" "$USERNAME" \
 
 # Puntos de montaje pre-creados con el owner correcto. Docker los crearía
 # como root si no existieran en la imagen.
-RUN mkdir -p "/home/$USERNAME/.claude" "/home/$USERNAME/.openvscode-server/data" /commandhistory /workspace /opt/devkit /run/devkit \
+RUN mkdir -p "/home/$USERNAME/.claude" /commandhistory /workspace /opt/devkit /run/devkit \
  && touch /commandhistory/.zsh_history \
  && chown -R "$USER_UID:$USER_GID" "/home/$USERNAME" /commandhistory /workspace /opt/devkit /run/devkit \
- && chmod 700 "/home/$USERNAME/.claude" "/home/$USERNAME/.openvscode-server/data" /run/devkit
+ && chmod 700 "/home/$USERNAME/.claude" /run/devkit
 
 USER $USERNAME
 ENV HOME="/home/${USERNAME}" \
@@ -111,151 +105,11 @@ RUN curl -fsSL https://claude.ai/install.sh | bash \
  && claude --version \
  && rm -f "$CLAUDE_CONFIG_DIR/.claude.json"
 
-# --- Extensiones del editor, desde Open VSX ---------------------------------
-# Versionadas en el template (devkit/vscode/extensions.toml) y, si el proyecto
-# suma las suyas con `extensions` en .devkit/devkit.toml (DEVKIT-181), también
-# esas: resueltas al construir por devkit.sh (resolve_extensions) y pasadas
-# aquí ya fijas, como "ns.ext=versión" separadas por espacio: nunca "latest" a
-# esta altura, y nunca una extensión a mano en el contenedor. Por cada una se
-# prueba primero el paquete de su plataforma (Open VSX no publica todas así)
-# y, si no existe, el universal. El build baja los paquetes con la red del
-# host, no por el proxy en vivo del contenedor: `open-vsx.org` y
-# `openvsx.eclipsecontent.org` (redirección de descarga) solo hacen falta en
-# `domains` de .devkit/devkit.toml si se quiere Open VSX en vivo, no para el
-# build.
-# --retry reintenta un 5xx de Open VSX (un 404 del paquete de plataforma no
-# es un error transitorio, así que cae al universal sin reintentar).
-# --retry-all-errors va solo en el paquete universal: ahí un corte de
-# conexión a mitad de descarga sí debe reintentarse porque no hay más
-# alternativas (DEVKIT-73: un 503 intermitente de Open VSX tumbó un build a
-# medias); en el paquete de plataforma dejaría al 404 esperado
-# reintentando en vano antes de caer al universal.
-# Al final se comprueba que cada id de EXTENSIONS quedó instalado en la
-# versión declarada, y que cada extensionDependencies de lo instalado también
-# está en la lista: el .vsix declarado se baja directo de Open VSX, pero sus
-# extensionDependencies se resuelven por extensionsGallery de product.json
-# (quitada después de este bloque, DEVKIT-260, para no perder esas
-# dependencias; ver el comentario de ese RUN).
-# ARG EXTENSIONS se declara aquí, no arriba con los demás: Docker mete todo
-# ARG en el entorno de cada RUN posterior a su declaración, así que si
-# viviera arriba, cada versión nueva de una extensión invalidaría la caché
-# desde el primer RUN (apt, gh, rclone, zsh, claude...), no solo esta capa.
-ARG EXTENSIONS=""
-RUN set -eux; \
-    case "$(uname -m)" in \
-      x86_64)  ovx_platform=linux-x64 ;; \
-      aarch64) ovx_platform=linux-arm64 ;; \
-      *) echo "arquitectura no soportada: $(uname -m)" >&2; exit 1 ;; \
-    esac; \
-    for entry in ${EXTENSIONS}; do \
-      id="${entry%%=*}"; version="${entry#*=}"; \
-      ns="${id%%.*}"; ext="${id#*.}"; \
-      curl --retry 5 --retry-delay 3 -fsSLo /tmp/ext.vsix \
-        "https://open-vsx.org/api/${ns}/${ext}/${ovx_platform}/${version}/file/${ns}.${ext}-${version}@${ovx_platform}.vsix" \
-      || curl --retry 5 --retry-delay 3 --retry-all-errors -fsSLo /tmp/ext.vsix \
-        "https://open-vsx.org/api/${ns}/${ext}/${version}/file/${ns}.${ext}-${version}.vsix"; \
-      openvscode-server --install-extension /tmp/ext.vsix \
-        --server-data-dir "$HOME/.openvscode-server/data" \
-        --extensions-dir "$HOME/.openvscode-server/extensions"; \
-      rm -f /tmp/ext.vsix; \
-    done; \
-    lista="$(openvscode-server --list-extensions --show-versions \
-      --extensions-dir "$HOME/.openvscode-server/extensions")"; \
-    echo "$lista"; \
-    for entry in ${EXTENSIONS}; do \
-      id="${entry%%=*}"; version="${entry#*=}"; \
-      entry_regex="$(printf '%s@%s' "$id" "$version" | sed 's/\./\\./g')"; \
-      echo "$lista" | grep -qi "^${entry_regex}$" \
-        || { echo "extensión declarada $id no quedó instalada en la versión $version" >&2; exit 1; }; \
-    done; \
-    integradas="$(jq -r '"\(.publisher).\(.name)"' \
-      /opt/openvscode-server/extensions/*/package.json 2>/dev/null)"; \
-    for pkg in "$HOME/.openvscode-server/extensions"/*/package.json; do \
-      [ -f "$pkg" ] || continue; \
-      for dep in $(jq -r '(.extensionDependencies // [])[]' "$pkg" 2>/dev/null); do \
-        dep_regex="$(printf '%s' "$dep" | sed 's/\./\\./g')"; \
-        { echo "$lista" | grep -qi "^${dep_regex}@"; } \
-          || { echo "$integradas" | grep -qix "$dep"; } \
-          || { echo "dependencia $dep de $(basename "$(dirname "$pkg")") no quedó instalada" >&2; exit 1; }; \
-      done; \
-    done
-
-# --- Editor sin tienda de extensiones (DEVKIT-260) --------------------------
-# product.json trae de fábrica extensionsGallery apuntando a Open VSX
-# (https://open-vsx.org/vscode/gallery); el build sí lo alcanza porque baja
-# con la red del host, pero el proxy en vivo del contenedor solo deja pasar
-# lo que está en `allowlist.base` más `domains` de .devkit/devkit.toml: buscar
-# una extensión desde la vista de Extensiones y pulsar "Instalar" no descarga
-# nada ni avisa del error. Se quita la clave para que VS Code muestre en su
-# lugar el aviso nativo de que no hay galería configurada.
-# Va después de instalar EXTENSIONS (arriba), no antes: con la galería ya
-# apagada, `--install-extension` no resuelve extensionDependencies ni
-# extensionPack (getAllDepsAndPackExtensions devuelve [] si la galería está
-# deshabilitada), así que quitarla antes dejaría instaladas las extensiones
-# sin sus dependencias. Las extensiones siguen entrando por `extensions` de
-# .devkit/devkit.toml (o extensions.toml del template) más
-# `devkit rebuild <proyecto>`, que instala directo desde Open VSX (arriba)
-# sin pasar por product.json. El `jq -e 'has(...)'` antes de borrar corta el
-# build si una versión nueva de openvscode-server ya no trae la clave, en
-# vez de dejar un `del` sobre algo que ya no está sin que nadie lo note.
-# product.json es de root; USER $USERNAME (arriba) no puede escribirlo.
-# DEVKIT-266: quitar la galería no apaga la sección "Recomendadas" de la
-# vista de Extensiones: VS Code la arma sin consultar la tienda, con cuatro
-# claves más de product.json, y ofrecería "Instalar" sobre extensiones que
-# no pueden bajarse. Se quitan igual, cada una con su guarda:
-#   - configBasedExtensionTips: sugerencias por archivos de configuración del
-#     workspace (.git/config -> GitLens y GitHub Pull Requests,
-#     pyproject.toml/setup.cfg/tox.ini -> ruff y formateadores).
-#   - extensionRecommendations: sugerencias al abrir un archivo que calza con
-#     un pathGlob o un lenguaje (Dockerfile -> Docker, package.json -> npm
-#     intellisense, *.py -> Python).
-#   - languageExtensionTips: sugerencias al abrir un archivo de un lenguaje.
-#   - keymapExtensionTips: sugerencias de mapas de teclas de otros editores.
-# Límite conocido: esto no apaga las recomendaciones del workspace. Un repo
-# con .vscode/extensions.json y "recommendations" sigue mostrando la sección
-# "Recomendadas" con un "Instalar" que no funciona.
-USER root
-RUN set -eu; \
-    product=/opt/openvscode-server/product.json; \
-    claves="extensionsGallery configBasedExtensionTips extensionRecommendations languageExtensionTips keymapExtensionTips"; \
-    for clave in $claves; do \
-      jq -e --arg k "$clave" 'has($k)' "$product" >/dev/null \
-        || { echo "product.json ya no trae $clave: revisar el bloque DEVKIT-260/266" >&2; exit 1; }; \
-    done; \
-    jq 'del(.extensionsGallery, .configBasedExtensionTips, .extensionRecommendations, .languageExtensionTips, .keymapExtensionTips)' \
-      "$product" > /tmp/product.json; \
-    mv /tmp/product.json "$product"; \
-    for clave in $claves; do \
-      ! jq -e --arg k "$clave" 'has($k)' "$product" >/dev/null \
-        || { echo "product.json sigue trayendo $clave" >&2; exit 1; }; \
-    done
-USER $USERNAME
-
-# --- Configuración de shell y editor ---------------------------------------
+# --- Configuración de shell ------------------------------------------------
 COPY --chown=${USER_UID}:${USER_GID} zsh/zshrc      /home/${USERNAME}/.zshrc
 COPY --chown=${USER_UID}:${USER_GID} zsh/starship.toml /home/${USERNAME}/.config/starship.toml
 COPY --chown=${USER_UID}:${USER_GID} entrypoint.sh /opt/devkit/entrypoint.sh
 COPY --chown=${USER_UID}:${USER_GID} scripts/      /opt/devkit/scripts/
-
-# Enlaces del monitor en el IDE (DEVKIT-229): extensión local, sin empaquetar
-# ni Open VSX (devkit/vscode/devkit-links/), copiada tal cual a la carpeta de
-# extensiones; openvscode-server la carga igual que una .vsix desempaquetada.
-# Registra un TerminalLinkProvider que abre el PR de la columna
-# PR del monitor (`dk --estado`/`--tablero`) en el webview de GitHub Pull
-# Requests en vez de una pestaña nueva del navegador: un hipervínculo OSC 8
-# (DEVKIT-156) no se puede abrir desde la terminal integrada, ver la
-# investigación de la card en Notion.
-COPY --chown=${USER_UID}:${USER_GID} vscode/devkit-links/ /home/${USERNAME}/.openvscode-server/extensions/devkit.devkit-links-0.1.0/
-
-# Desde VS Code 1.80, extensions.json (ya escrito por el --install-extension
-# de más arriba) es el manifiesto autoritativo de qué extensiones carga
-# openvscode-server: una carpeta copiada a mano después no aparece ahí y
-# queda en disco pero invisible para el editor. Se borra para forzar un
-# reescaneo del directorio completo; el grep corta el build si el reescaneo
-# no deja la extensión local listada.
-RUN rm -f "$HOME/.openvscode-server/extensions/extensions.json" \
- && lista_extensiones="$(openvscode-server --list-extensions --extensions-dir "$HOME/.openvscode-server/extensions")" \
- && echo "$lista_extensiones" | grep -qx devkit.devkit-links
 
 # Copia de referencia de lo que solo entra por imagen. `entrypoint.sh` la
 # compara en modo dev con el devkit/ del workspace para avisar cuándo hace
@@ -266,7 +120,6 @@ RUN rm -f "$HOME/.openvscode-server/extensions/extensions.json" \
 COPY --chown=${USER_UID}:${USER_GID} Dockerfile /opt/devkit/image/Dockerfile
 COPY --chown=${USER_UID}:${USER_GID} zsh/       /opt/devkit/image/zsh/
 COPY --chown=${USER_UID}:${USER_GID} proxy/     /opt/devkit/image/proxy/
-COPY --chown=${USER_UID}:${USER_GID} vscode/    /opt/devkit/image/vscode/
 
 ENTRYPOINT ["/opt/devkit/entrypoint.sh"]
 CMD ["sleep", "infinity"]

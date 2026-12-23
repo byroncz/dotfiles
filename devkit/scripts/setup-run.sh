@@ -32,7 +32,7 @@
 #
 # El tope va por debajo de la espera de `wait_ready` en `devkit.sh` (600 s,
 # DEVKIT_TEST_WAIT_MAX), que además cubre bws, clon y plugin: con 300 s más
-# 10 s de gracia queda holgura para que `devkit shell` y `devkit code` entren
+# 10 s de gracia queda holgura para que `devkit shell` entre
 # a arreglar un `setup.sh` colgado en vez de rendirse antes de que exista
 # /run/devkit/ready (H1 de la revisión del PR 167).
 #

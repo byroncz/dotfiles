@@ -2555,7 +2555,7 @@ echo "$*" >>"$DEVKIT_TEST_GH_LLAMADAS"
 exit 1
 FIN
 chmod +x "$PROC_CERO/bin/gh"
-for titulo_cero in "DEVKIT-0 declarar extensions: ms-python.python" \
+for titulo_cero in "DEVKIT-0 declarar domains: pypi.org" \
                    "DEVKIT-0 declarar domains: pypi.org files.pythonhosted.org" \
                    "DEVKIT-0 declarar apt: jq"; do
   PATH="$PROC_CERO/bin:$PATH" DEVKIT_WATCH_BOT=bot DEVKIT_TEST_GH_LLAMADAS="$PROC_CERO/llamadas" \

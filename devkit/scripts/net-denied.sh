@@ -3,7 +3,7 @@
 # con curl cuál sigue bloqueado ahora mismo. El log es del contenedor
 # completo, no de la sesión actual: sin ventana ni confirmación, un rechazo
 # de hace días aparece junto a uno de ahora y produce un bloqueo falso
-# (DEVKIT-38, con `open-vsx.org` ya resuelto días antes).
+# (DEVKIT-38, con el dominio ya resuelto días antes).
 set -euo pipefail
 
 LOG="/var/log/devkit-proxy/tinyproxy.log"

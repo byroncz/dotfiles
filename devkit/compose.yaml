@@ -4,11 +4,10 @@
 #
 # Este archivo se copia a ~/.devkit/<proyecto>/ junto con:
 #   .env        variables de interpolación de compose (proyecto, versión, apt
-#                extra, dominios extra, extensiones del editor ya resueltas,
-#                zona horaria del Mac). new-project.sh la crea; devkit.sh la
-#                mantiene al día leyendo .devkit/devkit.toml del contenedor,
-#                vscode/extensions.toml del template y /etc/localtime del
-#                Mac: es una copia derivada, no se edita a mano.
+#                extra, dominios extra, zona horaria del Mac). new-project.sh
+#                la crea; devkit.sh la mantiene al día leyendo
+#                .devkit/devkit.toml del contenedor y /etc/localtime del Mac:
+#                es una copia derivada, no se edita a mano.
 #   devkit.env  variables que entran al contenedor (las editas tú: repo,
 #                identidad git, remoto de Dropbox)
 #   template/   copia del template en la versión declarada (contexto de build)
@@ -20,7 +19,6 @@ services:
       context: ./template
       args:
         EXTRA_APT: ${DEVKIT_EXTRA_APT:-}
-        EXTENSIONS: ${DEVKIT_EXTENSIONS:-}
     image: devkit:${DEVKIT_VERSION}
     container_name: devkit-${DEVKIT_PROJECT}
     hostname: ${DEVKIT_PROJECT}
@@ -78,19 +76,6 @@ services:
       # 54545/54546/... de DEVKIT_OAUTH_PORT: si coincidieran, el socat de
       # dev intentaría reenviarse a sí mismo (DEVKIT-155, H5).
       - "127.0.0.1:${DEVKIT_OAUTH_PORT:-54545}:45454"
-      # Editor VS Code: retirado (DEVKIT-461), su puerto ya no se publica. Para
-      # revertirlo, descomenta la última línea de este bloque y pon
-      # EDITOR_ACTIVO=1 en entrypoint.sh.
-      #
-      # Editor VS Code (openvscode-server), gateado por token de conexión:
-      # Mac localhost:${DEVKIT_VSCODE_PORT} -> proxy:3001 -> dev:3001 ->
-      # 127.0.0.1:3000 dentro de dev, donde escucha el servidor. A diferencia
-      # del OAuth de arriba, el salto proxy:3001 -> dev:3001 no es socat puro:
-      # lo hace proxy-shim.sh, que agrega la cookie del almacén de secretos y
-      # responde POST /devkit/secret-key con el dígesto que pide a dev:3002.
-      # Ese puerto existe solo en la red `internal`, nunca se publica al host
-      # (DEVKIT-259). `devkit code <proyecto>` arma la URL con el token.
-      # - "127.0.0.1:${DEVKIT_VSCODE_PORT:-3000}:3001"
     networks:
       - internal
       - egress

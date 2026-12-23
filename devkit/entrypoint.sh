@@ -15,8 +15,7 @@
 #    6. Sandbox        -> restaurar desde Dropbox ANTES de sincronizar hacia
 #                         Dropbox. Un sync desde un directorio vacío borraría
 #                         el respaldo. El marcador .restored lo impide.
-#    7. Claude         -> settings y plugins por proyecto. El editor VS Code
-#                         está apagado (DEVKIT-461).
+#    7. Claude         -> settings y plugins por proyecto.
 #    8. Bucles         -> sync del sandbox y vigilancia de PRs mergeados.
 #
 #  Variables (vienen de devkit.env vía compose):
@@ -33,11 +32,9 @@
 #
 #  .devkit/devkit.toml (en el repo del proyecto, no en devkit.env): declara
 #  `template`, `project` (código de Notion), y opcionalmente `apt`,
-#  `domains`, `extensions` (extensiones del editor, id de Open VSX con
-#  @versión opcional, ej. `extensions = ["GitHub.vscode-github-actions"]`; se
-#  suman a las del template) y `reviewer` (usuario de GitHub que aprueba los
-#  PRs; lo lee la skill pr-review). Es la única fuente de esos valores; ver la
-#  entrada de Documentación "Arquitectura del devkit" (Notion), sección 5.2.
+#  `domains` y `reviewer` (usuario de GitHub que aprueba los PRs; lo lee la
+#  skill pr-review). Es la única fuente de esos valores; ver la entrada de
+#  Documentación "Arquitectura del devkit" (Notion), sección 5.2.
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
@@ -189,7 +186,7 @@ if [ -f "$SCRIPTS_DIR/claude-respaldo.sh" ]; then
 fi
 
 # /opt/devkit/image es la copia del template con la que se construyó la imagen.
-# Lo que está ahí (Dockerfile, zsh, proxy, vscode) no se refresca al
+# Lo que está ahí (Dockerfile, zsh, proxy) no se refresca al
 # arrancar, a diferencia de entrypoint.sh y scripts/: si difiere del workspace,
 # lo que está mergeado todavía no está activo (DEVKIT-30). La lista y la
 # comparación viven en image-drift.sh, con su propia autoprueba.
@@ -320,67 +317,6 @@ if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
       || warn "no se pudo instalar el plugin de Notion: $(tail -1 "$RUN_DIR/plugin.log")"
   fi
 fi
-# Editor VS Code (openvscode-server), gateado por token de conexión. El
-# secreto vive en Bitwarden (clave vscode-token) y llega como archivo, nunca
-# como variable de entorno (ver la entrada de Documentación "Arquitectura del
-# devkit" (Notion), sección 8.1). Sin él no se inventa un token: el editor
-# simplemente no arranca.
-#
-# DEVKIT-461: el editor se retiró del template y ya no se lanza. Su código sigue
-# aquí hasta que lo borren las cards siguientes. Con EDITOR_ACTIVO=1 vuelve a
-# arrancar; para alcanzarlo desde el Mac hay que descomentar además su puerto en
-# compose.yaml.
-EDITOR_ACTIVO=0
-VSCODE_TOKEN="$RUN_DIR/vscode-token"
-if [ "$EDITOR_ACTIVO" != 1 ]; then
-  :
-elif [ -s "$VSCODE_TOKEN" ]; then
-  # Sin volumen editor (DEVKIT-259 lo retiró): este directorio nace en cada
-  # contenedor con los permisos que ya fija el Dockerfile, así que el chmod
-  # es defensivo, no correctivo. Por la misma razón, los logs de
-  # openvscode-server tampoco se acumulan entre arranques y no hace falta
-  # recortarlos.
-  chmod 700 "$HOME/.openvscode-server/data"
-  # vscode.log nace en 600 antes de arrancar el servidor: openvscode-server
-  # imprime "Web UI available at ...?tkn=<token>" al levantar, y ese grep -v
-  # lo saca del log para que un tail no filtre el token (ver DEVKIT-51).
-  # --line-buffered es obligatorio: sin él, grep escribe en bloques de 4096
-  # bytes al no ser una terminal, y la salida del servidor nunca llena el
-  # buffer, así que el log queda vacío toda la vida del contenedor.
-  : > "$RUN_DIR/vscode.log"; chmod 600 "$RUN_DIR/vscode.log"
-  # --disable-workspace-trust: el contenedor es de una sola persona, la
-  # confianza por carpeta no protege nada aquí. Sin esto, /workspace abre en
-  # modo restringido y las extensiones locales nunca activan (DEVKIT-139).
-  nohup bash -c "openvscode-server \
-    --host 127.0.0.1 --port 3000 \
-    --connection-token-file '$VSCODE_TOKEN' \
-    --server-data-dir '$HOME/.openvscode-server/data' \
-    --extensions-dir '$HOME/.openvscode-server/extensions' \
-    --default-folder /workspace \
-    --disable-workspace-trust 2>&1 | grep --line-buffered -v 'tkn='" \
-    >"$RUN_DIR/vscode.log" &
-  # Mismo patrón que el retorno OAuth: el servidor solo escucha en loopback y
-  # socat une ambos extremos hacia el puerto que ve el resto de la red interna.
-  nohup socat TCP-LISTEN:3001,fork,reuseaddr,bind=0.0.0.0 TCP:127.0.0.1:3000 >/dev/null 2>&1 &
-  # Almacén persistente de secretos del workbench web (DEVKIT-259): el shim
-  # del proxy necesita el SHA-256 del token para responder POST
-  # /devkit/secret-key, pero el token vive solo en este contenedor (tmpfs
-  # $RUN_DIR, nunca en un volumen). En vez de compartir un volumen nuevo, este
-  # puerto -solo en la red `internal`, nunca publicado al host- recalcula y
-  # sirve el dígesto en cada conexión: se deriva, no se guarda en ningún lado.
-  # El shim reenvía la cookie vscode-tkn (sesión de openvscode-server) como
-  # cuerpo de la conexión; vscode-secret-digest.sh solo entrega el dígesto si
-  # coincide con el token real, para que el endpoint no filtre el secreto a
-  # quien no tenga ya una sesión válida en el editor (DEVKIT-259, H4). La
-  # comparación vive acá: el proxy ve el token de paso en la petición, pero
-  # nunca lo guarda.
-  nohup socat TCP-LISTEN:3002,fork,reuseaddr,bind=0.0.0.0 \
-    EXEC:"$SCRIPTS_DIR/vscode-secret-digest.sh $VSCODE_TOKEN" >/dev/null 2>&1 &
-  log "editor VS Code activo en el puerto 3000"
-else
-  warn "falta el secreto vscode-token en Bitwarden: el editor VS Code no arranca"
-fi
-
 # --- 8. Bucles -----------------------------------------------------------------
 if [ -n "${GH_TOKEN:-}" ] && [ -f "$SCRIPTS_DIR/watch.sh" ]; then
   nohup bash "$SCRIPTS_DIR/watch.sh" >>"$RUN_DIR/watch.log" 2>&1 &
