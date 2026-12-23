@@ -33,6 +33,12 @@
 #                                                  y `devkit-run --otros-agentes`;
 #                                                  cambia a esa rama
 #
+# "Workspace limpio" tiene una excepción (DEVKIT-380): con cambios sin commit
+# sobre la rama de esta misma card -una ejecución cortada por el tope de
+# tiempo, por ejemplo- y sin otro agente vivo, los adopta en un commit
+# `wip(<Clave>): ...` y sigue. Rechaza si el workspace está en otra rama o si
+# quedan conflictos sin resolver.
+#
 # Motivos por stderr (una línea por mensaje; el último es el motivo que
 # devkit-run.sh registra y, si corresponde, pasa a task-block.sh). Sale con 0
 # solo si dejó la card lista para trabajar: imprime en stdout, en Markdown
@@ -98,9 +104,22 @@ esac
 # humano tenía que entrar al contenedor y correr `git status` a mano para
 # saber qué borrar o commitear antes de relanzar.
 sucio=$(git -C "$WS" status --porcelain --untracked-files=all 2>/dev/null)
+rama_adoptada=""
 if [ -n "$sucio" ]; then
-  err "el workspace tiene cambios sin commit; no puedo iniciar $clave sin mezclar trabajo de otra card: $(printf '%s' "$sucio" | tr '\n' ' ')"
-  exit 1
+  rama_ws=$(git -C "$WS" rev-parse --abbrev-ref HEAD 2>/dev/null)
+  if [ "$reanudacion" = 1 ]; then
+    [ "$rama_ws" != "${rama_actual##*/tree/}" ] || rama_adoptada=$rama_ws
+  elif [[ $rama_ws =~ ^(feat|fix|chore)/"$clave"(-|$) ]]; then
+    rama_adoptada=$rama_ws
+  fi
+  if [ -z "$rama_adoptada" ]; then
+    err "el workspace tiene cambios sin commit; no puedo iniciar $clave sin mezclar trabajo de otra card: $(printf '%s' "$sucio" | tr '\n' ' ')"
+    exit 1
+  fi
+  if [ -n "$(git -C "$WS" ls-files --unmerged 2>/dev/null)" ]; then
+    err "$rama_adoptada tiene conflictos sin resolver; no los comiteo por ti."
+    exit 1
+  fi
 fi
 # Esta comprobación ya corrió antes de que el agente arrancara: si necesita
 # repetirla más adelante en la sesión, su propio `claude -p` puede aparecer
@@ -111,6 +130,19 @@ fi
 if ! otros=$("$DEVKIT_RUN" --otros-agentes 2>&1); then
   err "otro agente ocupa el workspace: $(printf '%s' "$otros" | tr '\n' ' ')"
   exit 1
+fi
+
+# Adopción, ya sin otro agente que pueda estar escribiendo esos archivos.
+nota_wip=""
+if [ -n "$rama_adoptada" ]; then
+  if ! { git -C "$WS" add -A \
+      && git -C "$WS" commit -q -m "wip($clave): adoptar cambios sin commit de una ejecución cortada"; }; then
+    err "no pude comitear los cambios sin commit de $rama_adoptada."
+    exit 1
+  fi
+  nota_wip="había cambios sin commit de una ejecución anterior; quedaron en el commit wip de $rama_adoptada, revísalos antes de seguir"
+  git -C "$WS" push -q origin "$rama_adoptada" 2>/dev/null \
+    || nota_wip="$nota_wip (sin subir: falló el envío a origin)"
 fi
 
 # URL de origin en forma https://github.com/<owner>/<repo> (sin .git), para
@@ -201,7 +233,8 @@ else
     *) prefijo=feat ;;
   esac
   slug=$("$SLUGIFY" "$titulo")
-  rama="$prefijo/$clave-$slug"
+  # La rama adoptada manda: el título pudo cambiar desde que se creó.
+  rama=${rama_adoptada:-$prefijo/$clave-$slug}
   # Si la rama ya existe (local o en origin), no es un choque de nombres: es
   # un relanzamiento tras un intento anterior que la creó y subió pero no
   # llegó a actualizar Notion (el `set` de más abajo falló a mitad de
@@ -283,7 +316,8 @@ cat <<EOF
 - Estado: En progreso
 - Rama: $rama_actual
 - PR: ${pr:-sin PR}${rama_vacia:+
-- Nota: $rama_vacia}
+- Nota: $rama_vacia}${nota_wip:+
+- Nota: $nota_wip}
 
 $contenido
 

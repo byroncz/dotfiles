@@ -627,13 +627,15 @@ check_igual "tras el éxito, la clave queda marcada como un lanzamiento normal" 
 # nivel del reintento se agenda desde el subshell del nivel anterior, así que
 # el `wait` del hook solo alcanza al primero: se sondea el resto.
 TRANSIENT_WAITS_OVERRIDE=1,1,1 corre_doble 9 "API Error: 529 Overloaded"
-if ! esperar_llamadas 4; then
+# 30 s de tope: tres esperas de 1 s más cuatro ejecuciones no caben en los 5 s
+# por defecto con la máquina cargada; sale en cuanto llega la cuarta llamada.
+if ! esperar_llamadas 4 300; then
   printf 'FAIL %-58s no llegó a las 4 llamadas\n' "cuatro intentos en total (uno más tres reintentos)"
   fail=1
 fi
 # Espera la línea del tope en vez de un `sleep` fijo: run_skill sigue
 # trabajando (ALARMA, work_state) después de la 4a llamada.
-for ((i = 0; i < 50; i++)); do
+for ((i = 0; i < 300; i++)); do
   grep -qE 'sin más reintentos por error transitorio de la API' "$OUT" 2>/dev/null && break
   sleep 0.1
 done
@@ -846,10 +848,11 @@ check_log "alarma por skill que excede el tiempo límite" \
 # --- Tope duro de tiempo (DEVKIT-185) ---------------------------------------
 # A diferencia de SKILL_TIMEOUT, que solo avisa, DEVKIT_WATCH_SKILL_KILL sí
 # mata el árbol con `detener_arbol` (mismo mecanismo del modo alto,
-# DEVKIT-137) y deja el sha como un fallo normal, sin relanzo automático. El
-# doble duerme mucho más que el tope (2s aquí, muy por debajo del real de
-# 3600s) para que la prueba no tarde; SKILL_TIMEOUT queda muy por encima para
-# no mezclar su propia alarma de "lento" con la de la matada.
+# DEVKIT-137). Se reintenta una vez y el segundo corte bloquea la card
+# (DEVKIT-380). El doble duerme mucho más que el tope (2s aquí, muy por
+# debajo del real de 3600s) para que la prueba no tarde; SKILL_TIMEOUT queda
+# muy por encima para no mezclar su propia alarma de "lento" con la de la
+# matada.
 COMENTARIOS_MATADA="$TMP/comentarios-matada"
 NOTION_MATADA="$TMP/notion-matada"
 cat >"$NOTION_MATADA" <<FIN
@@ -866,21 +869,39 @@ rm -f "$COMENTARIOS_MATADA"
 # invocarlo -acá se reproduce eso a mano, ya que `--run-skill` la salta-, para
 # comprobar que el corte por tope de tiempo no la desmarca (a diferencia del
 # corte por modo alto, que sí la libera).
+BLOQUEO_MATADA="$TMP/task-block-matada"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s"\n' "$TMP/bloqueos-matada" >"$BLOQUEO_MATADA"
+chmod +x "$BLOQUEO_MATADA"
+rm -f "$TMP/bloqueos-matada"
+# Anota si los hijos de cada intento heredan TOPE_INTENTO.
+PREP_MATADA="$TMP/review-prep-matada"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${TOPE_INTENTO:-sin}" >>"%s"\nexec "%s" "$@"\n' \
+  "$TMP/tope-heredado" "$REVIEW_PREP_DOBLE" >"$PREP_MATADA"
+chmod +x "$PREP_MATADA"
+rm -f "$TMP/tope-heredado"
 PRESEED="revisar:9:abc1234" \
 DEVKIT_TEST_SLEEP=20 DEVKIT_WATCH_SKILL_TIMEOUT=100 DEVKIT_WATCH_SKILL_POLL=1 DEVKIT_WATCH_SKILL_KILL=2 \
-  NOTION_OVERRIDE="$NOTION_MATADA" CLAVE_OVERRIDE="DEVKIT-185" corre_doble 0
+  REVIEW_PREP_OVERRIDE="$PREP_MATADA" \
+  NOTION_OVERRIDE="$NOTION_MATADA" CLAVE_OVERRIDE="DEVKIT-185" BLOCK_OVERRIDE="$BLOQUEO_MATADA" corre_doble 0
+check_igual "tope de tiempo: el reintento no exporta TOPE_INTENTO a sus hijos" "sin sin" \
+  "$(tr '\n' ' ' <"$TMP/tope-heredado" 2>/dev/null | sed 's/ *$//')"
+REVIEW_PREP_OVERRIDE=""
 check_log "tope de tiempo: watch_long_running deja su propia ALARMA al matar" \
   'ALARMA: pr-review-9-abc1234 matada a los [0-9]+ min \(tope de tiempo, límite 2s\)'
 check_log "tope de tiempo: la línea de cierre queda como error con la cuña para el monitor" \
   'ALARMA: pr-review-9-abc1234 terminó con error \(rc=[0-9]+\): tope de tiempo, matada a los [0-9]+ min'
-check_igual "tope de tiempo: no reintenta sola" 1 "$LLAMADAS"
-check_igual "tope de tiempo: el sha queda marcado como un fallo normal, sin relanzo automático" \
+check_igual "tope de tiempo: reintenta una sola vez" 2 "$LLAMADAS"
+check_log "tope de tiempo: el reintento tiene su propio log" \
+  'pr-review-9-abc1234-tope lanzando \(origen=bucle\)'
+check_igual "tope de tiempo: el segundo corte bloquea la card, una vez" 1 \
+  "$(grep -cE '^DEVKIT-185 .*murió dos veces por tope de tiempo.*dk pr-review 9' "$TMP/bloqueos-matada" 2>/dev/null)"
+check_igual "tope de tiempo: el sha queda marcado, sin relanzo desde el sondeo" \
   "revisar:9:abc1234" "$(tr '\n' ' ' <"$LAUNCHED_FILE" 2>/dev/null | sed 's/ *$//')"
 check_igual "tope de tiempo: comenta en la Clave pasada por watch.sh" "card-185" \
   "$(cut -f1 "$COMENTARIOS_MATADA" 2>/dev/null)"
-check_igual "tope de tiempo: el comentario trae la causa, la duración y el comando para relanzar a mano" 1 \
-  "$(grep -coE 'Skill matada por tope de tiempo: pr-review llevaba [0-9]+ min corriendo \(límite 2s, DEVKIT_WATCH_SKILL_KILL\)\. No se relanza sola; para reintentar a mano: dk pr-review 9' "$COMENTARIOS_MATADA" 2>/dev/null)"
-NOTION_OVERRIDE="" CLAVE_OVERRIDE=""
+check_igual "tope de tiempo: el primer corte comenta la causa, la duración y que reintenta" 1 \
+  "$(grep -coE 'Skill matada por tope de tiempo: pr-review llevaba [0-9]+ min corriendo \(límite 2s, DEVKIT_WATCH_SKILL_KILL\)\. Se reintenta una vez' "$COMENTARIOS_MATADA" 2>/dev/null)"
+NOTION_OVERRIDE="" CLAVE_OVERRIDE="" BLOCK_OVERRIDE=""
 
 # 3. `result` que termina en pregunta en vez de resolver en un estado
 # observable (el defecto de DEVKIT-17/26/40 que AGENTS.md prohíbe).
@@ -1349,6 +1370,32 @@ check_igual "respaldo: si falla, la siguiente card se lanza igual" 1 \
   "$(grep -c '^task-start DEVKIT-4' "$N/lanzamientos")"
 rm -f "$N/respaldo-falla"; : >"$N/cola-siguiente"
 
+# --- Árbol sucio al cerrar (DEVKIT-380, H6 del informe sobre el PR #190) ----
+# Misma excepción que watch.sh: los cambios sin commit en la rama de la card
+# elegida no detienen el lanzamiento; en la rama de otra card, sí.
+TCSUCIO="$CICLO/ws-sucio"
+mkdir -p "$TCSUCIO/.devkit"
+cp "$CICLO/ws/.devkit/devkit.toml" "$TCSUCIO/.devkit/"
+git init -q "$TCSUCIO"
+touch "$TCSUCIO/sin-commit.txt"
+cierre_sucio() {  # cierre_sucio <rama>
+  git -C "$TCSUCIO" symbolic-ref HEAD "refs/heads/$1"
+  tarea card-3 3 "Lista para merge" 1 "" >"$N/card-DEVKIT-3.json"
+  : >"$N/llamadas"; : >"$N/lanzamientos"; : >"$CICLO/run/watch.log"
+  env "${ciclo_env[@]}" DEVKIT_WS="$TCSUCIO" \
+    bash "$HERE/task-close.sh" DEVKIT-3 40 >/dev/null 2>&1
+}
+printf 'DEVKIT-4\n' >"$N/cola-siguiente"
+cierre_sucio feat/DEVKIT-4-a-medias
+check_igual "task-close: sucio en la rama de la card elegida, la lanza" "task-start DEVKIT-4" \
+  "$(grep '^task-start' "$N/lanzamientos")"
+cierre_sucio feat/DEVKIT-40-otra
+check_igual "task-close: sucio en la rama de otra card, no lanza" 0 \
+  "$(grep -c '^task-start' "$N/lanzamientos")"
+OUT="$CICLO/run/watch.log"
+check_log "task-close: sucio en otra rama, avisa el motivo" 'cola-40 espera: workspace sucio'
+: >"$N/cola-siguiente"
+
 # --- La siguiente card de la cola (DEVKIT-120) ------------------------------
 # lanzar_cola generaliza chain_next/task-next.sh (DEVKIT-56): en vez de mirar
 # solo las hermanas de la Épica de una card, pregunta a cola.sh por la
@@ -1487,6 +1534,23 @@ check_igual "workspace sucio: no lanza task-start" "" \
   "$(cat "$SUCIO/lanzamientos" 2>/dev/null)"
 check_log "workspace sucio: cola-<n> espera queda en watch.log" \
   'cola-92 espera: workspace sucio'
+
+# Salvo que los cambios estén en la rama de la propia card elegida
+# (DEVKIT-380, H2 del informe sobre el PR #190): ahí se lanza, para que
+# task-begin.sh los adopte.
+git -C "$SUCIO/ws" symbolic-ref HEAD refs/heads/feat/DEVKIT-90-a-medias
+env DEVKIT_NOTION_BIN="$SUELTA/notion.sh" DEVKIT_PS_BIN="$SUELTA/ps-vacio" \
+    DEVKIT_RUN_BIN="$SUCIO/devkit-run" DEVKIT_RUN_DIR="$SUCIO/run" DEVKIT_WS="$SUCIO/ws" \
+  bash "$WATCH" --lanzar-cola 93 >"$SUCIO/watch.log" 2>&1
+check_igual "workspace sucio en la rama de la card elegida: lanza task-start" "task-start DEVKIT-90" \
+  "$(cat "$SUCIO/lanzamientos" 2>/dev/null)"
+rm -f "$SUCIO/lanzamientos"
+git -C "$SUCIO/ws" symbolic-ref HEAD refs/heads/feat/DEVKIT-900-otra
+env DEVKIT_NOTION_BIN="$SUELTA/notion.sh" DEVKIT_PS_BIN="$SUELTA/ps-vacio" \
+    DEVKIT_RUN_BIN="$SUCIO/devkit-run" DEVKIT_RUN_DIR="$SUCIO/run" DEVKIT_WS="$SUCIO/ws" \
+  bash "$WATCH" --lanzar-cola 94 >"$SUCIO/watch.log" 2>&1
+check_igual "workspace sucio en la rama de otra card: no lanza" "" \
+  "$(cat "$SUCIO/lanzamientos" 2>/dev/null)"
 
 # Cola que se vacía tras esperar (DEVKIT-269, H3): `lanzar_cola` sale en
 # silencio cuando cola.sh no devuelve nada, y el "cola-<n> espera: ..." de una

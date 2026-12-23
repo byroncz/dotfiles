@@ -158,14 +158,14 @@
 #                                                    obligatoria para pr-review, que no
 #                                                    la trae en el prompt
 #   devkit-run --skill-matada <prompt> <log>
-#     <minutos> [clave]                             comenta en la card la skill que
-#                                                    `watch_long_running` mató por tope
-#                                                    de tiempo (DEVKIT-185): causa,
-#                                                    duración y el comando para
-#                                                    relanzar a mano; nunca se relanza
-#                                                    sola. <clave> es obligatoria para
-#                                                    pr-review, que no la trae en el
-#                                                    prompt
+#     <minutos> [clave] [intento]                   la skill que `watch_long_running`
+#                                                    mató por tope de tiempo
+#                                                    (DEVKIT-185/DEVKIT-380): en el
+#                                                    intento 1 comenta en la card causa
+#                                                    y duración (quien llama reintenta
+#                                                    una vez); en el 2 la bloquea. Sin
+#                                                    <clave>, la de pr-review sale del
+#                                                    título del PR
 #   devkit-run --skill-crash <prompt> <log>
 #     <rc> [clave]                                   bloquea la card con la última
 #                                                      línea del log (DEVKIT-247): un
@@ -909,6 +909,8 @@ perfil_de() {  # perfil_de <skill> [worktree de pr-review]
         "Bash($HERE/review-prep.sh:*)" \
         "Bash($HERE/review-publish.sh:*)" \
         "Bash($HERE/notion.sh:*)"
+      # Lectura del CI (DEVKIT-380); `gh pr checks` ya entra en `gh pr:*`.
+      [ "$skill" != pr-review ] || printf '%s\n' 'Bash(gh run list:*)' 'Bash(gh run view:*)'
       if [ "$skill" = pr-review ] && [ -n "$worktree" ]; then
         local script
         for script in "$worktree"/devkit/scripts/*.sh; do
@@ -1912,24 +1914,106 @@ avisar_presupuesto_excedido() {  # avisar_presupuesto_excedido <prompt> <logf> <
     >/dev/null 2>&1
 }
 
+# Un `task-fix` cortado a mitad de una edición deja cambios sin commit en la
+# rama de la card, en el workspace o en su copia `devkit-fix-<N>`. Así el
+# reintento no puede avanzar: el paso 4 de la skill le manda detenerse, o `git
+# worktree add` falla porque la copia ya existe. Guarda el avance en un commit
+# wip y retira la copia (DEVKIT-380). En el primer corte no sube nada: el head
+# remoto debe seguir siendo el que leyó el revisor, o el reintento saldría con
+# "informe desactualizado"; el commit sube con el push del propio reintento. En
+# el segundo ya no hay reintento, así que sí lo sube, como `task-block.sh`.
+# Una mezcla de main a medias se aborta: el reintento la rehace entera.
+guardar_wip_task_fix() {  # guardar_wip_task_fix <clave> <subir: si|no>
+  local clave=$1 subir=$2 principal
+  principal=$(git -C "$WS" rev-parse --show-toplevel 2>/dev/null) || return 0
+  (
+    exec 9>"$LOCK"
+    flock -w 60 9 || exit 1
+    fallo=0
+    while IFS=$'\t' read -r ruta rama; do
+      [[ $rama =~ ^(feat|fix|chore)/"$clave"(-|$) ]] || continue
+      [ "$ruta" = "$principal" ] || [[ $ruta == */devkit-fix-* ]] || continue
+      if git -C "$ruta" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+        git -C "$ruta" merge --abort || { fallo=1; continue; }
+      fi
+      if [ -n "$(git -C "$ruta" status --porcelain 2>/dev/null)" ]; then
+        { git -C "$ruta" add -A \
+          && git -C "$ruta" commit -q -m "wip($clave): guardar avance de un task-fix cortado"; } \
+          || { fallo=1; continue; }
+      fi
+      [ "$ruta" = "$principal" ] || git -C "$principal" worktree remove --force "$ruta" || fallo=1
+    done < <(git -C "$principal" worktree list --porcelain 2>/dev/null \
+      | awk '/^worktree /{w=substr($0,10)} /^branch refs\/heads\//{print w "\t" substr($0,19)}')
+    # Por rama y no por copia: el wip del primer corte puede haber quedado en
+    # una rama que ya no está activa en ningún directorio.
+    if [ "$subir" = si ]; then
+      while read -r rama; do
+        [[ $rama =~ ^(feat|fix|chore)/"$clave"(-|$) ]] || continue
+        git -C "$principal" push -q origin "$rama" || fallo=1
+      done < <(git -C "$principal" for-each-ref --format='%(refname:short)' refs/heads)
+    fi
+    exit "$fallo"
+  ) >/dev/null 2>&1 \
+    || printf '%s devkit-run "/task-fix %s" ALARMA: no pude guardar el avance del task-fix cortado; revisa su rama a mano\n' \
+      "$(date +%FT%T%:z)" "$clave" >>"$WATCH_LOG"
+}
+
 # DEVKIT-185: la ALARMA de la matada (`ALARMA: ... matada a los N min`) ya
 # quedó en watch.log, escrita por `watch_long_running` en el momento del
-# corte, en cualquiera de los dos scripts. Esta función solo avisa a la card,
-# con Clave: causa, duración y el comando para relanzar a mano -ninguna skill
-# matada por tope de tiempo se relanza sola-. Mismo patrón que
-# `avisar_presupuesto_excedido`, que quien llama (`--skill-matada` desde
-# watch.sh, o `--worker` acá mismo) comparte sin duplicar el trato con Notion.
-avisar_skill_matada() {  # avisar_skill_matada <prompt> <logf> <minutos> [clave]
-  local prompt=$1 logf=$2 minutos=$3 clave=${4:-} skill card_json id
+# corte, en cualquiera de los dos scripts. Esta función decide qué pasa con la
+# card (DEVKIT-380). En el primer corte comenta causa y duración: quien llama
+# (`--skill-matada` desde watch.sh, o `--worker` acá mismo) reintenta una vez.
+# En el segundo bloquea la card, para que no quede en Revisión automática o En
+# progreso sin nadie que la trabaje.
+avisar_skill_matada() {  # avisar_skill_matada <prompt> <logf> <minutos> [clave] [intento]
+  local prompt=$1 logf=$2 minutos=$3 clave=${4:-} intento=${5:-1} skill card_json id comando
   skill=$(printf '%s' "$prompt" | sed -nE 's#^/([a-zA-Z-]+).*#\1#p')
   [ -n "$clave" ] || clave=$(printf '%s' "$prompt" | grep -oE '[A-Z][A-Z0-9]+-[0-9]+' | head -1)
+  # `/pr-review <N>` lanzado a mano no trae Clave: sale del título del PR.
+  if [ -z "$clave" ] && [ "$skill" = pr-review ]; then
+    clave=$(clave_de_pr "$(printf '%s' "$prompt" | grep -oE '[0-9]+' | head -1)")
+  fi
   [ -n "$clave" ] || return 0
+  if [ "$skill" = task-fix ]; then
+    if [ "$intento" -ge 2 ]; then
+      guardar_wip_task_fix "$clave" si
+    else
+      guardar_wip_task_fix "$clave" no
+    fi
+  fi
+  comando="dk $(prompt_en_linea "${prompt#/}")"
+  if [ "$intento" -ge 2 ]; then
+    forzar_task_block "$prompt" "$logf" \
+      "murió dos veces por tope de tiempo (${SKILL_KILL}s, DEVKIT_WATCH_SKILL_KILL; el último corte a los $minutos min); para reintentar a mano: $comando" \
+      "ALARMA: segundo corte por tope de tiempo; no se reintenta más" \
+      "$clave"
+    return 0
+  fi
   card_json=$("$NOTION_BIN" card "$clave" 2>/dev/null)
   id=$(jq -r '.id // empty' <<<"$card_json" 2>/dev/null)
   [ -n "$id" ] || return 0
   "$NOTION_BIN" comentar "$id" \
-    "Skill matada por tope de tiempo: $skill llevaba $minutos min corriendo (límite ${SKILL_KILL}s, DEVKIT_WATCH_SKILL_KILL). No se relanza sola; para reintentar a mano: dk $(prompt_en_linea "${prompt#/}")" \
+    "Skill matada por tope de tiempo: $skill llevaba $minutos min corriendo (límite ${SKILL_KILL}s, DEVKIT_WATCH_SKILL_KILL). Se reintenta una vez; si vuelve a morir, la card pasa a Bloqueada." \
     >/dev/null 2>&1
+}
+
+# Reintento único de un `--worker` matado por tope de tiempo (DEVKIT-380): un
+# worker nuevo, con su propia fila en --estado y los mismos modelo, esfuerzo y
+# presupuesto. No pasa por el camino de lanzamiento normal: este proceso sigue
+# vivo y `lanzamiento_duplicado` lo rechazaría. En un `task-start`,
+# task-begin.sh adopta los cambios sin commit que dejó el corte.
+relanzar_worker() {  # relanzar_worker <prompt> <modelo> <esfuerzo> <presupuesto> <manual> <ronda>
+  local prompt=$1 skill n=1 logf linea
+  skill=$(printf '%s' "$prompt" | sed -nE 's#^/([a-zA-Z-]+).*#\1#p')
+  while [ -e "$RUN_DIR/$skill-$n.log" ]; do n=$((n + 1)); done
+  logf="$RUN_DIR/$skill-$n.log"
+  : >"$logf"
+  linea=$(linea_lanzando "$skill-$n" reintento "$prompt" "$logf" "$2" "$3" "$6")
+  printf '%s\n' "$linea" >>"$WATCH_LOG"
+  costos_log "$linea"
+  DEVKIT_TOPE_INTENTO=2 "$SETSID_BIN" nohup "$HERE/devkit-run.sh" --worker \
+    "$prompt" "$logf" "$2" "$3" "$4" "$5" "$6" >/dev/null 2>&1 &
+  disown
 }
 
 # ¿El `claude -p` terminó sin acceso a Notion? (DEVKIT-65). Solo bloquea la
@@ -2602,6 +2686,7 @@ estado_filas() {  # estado_filas <watch.log> <ahora epoch>
     if [ "$skill" = pr-review ] && { [ "$estado" = terminó ] || [ "$estado" = bloqueada ]; } \
        && [ -n "$arg" ]; then
       short_pr=${id#pr-review-"$arg"-}
+      short_pr=${short_pr%-tope}  # el reintento tras el tope (DEVKIT-380)
       decision_ln=${fin_ln:-}
       [ -n "$decision_ln" ] || decision_ln=$(printf '%s\n' "$resto" | grep -nF -m1 -- "$fin" | cut -d: -f1)
       if [ -n "$decision_ln" ]; then
@@ -5101,10 +5186,10 @@ FIN
 
   # --- Tope duro de tiempo (DEVKIT-185) --------------------------------------
   # A diferencia de SKILL_TIMEOUT, que solo avisa, DEVKIT_WATCH_SKILL_KILL sí
-  # corta: `watch_long_running` mata el árbol con `detener_arbol` y `--worker`
-  # avisa a la card, sin bloquear ni relanzar sola. El doble duerme mucho más
-  # que el tope (2s aquí, muy por debajo del real de 3600s) para que la
-  # prueba no tarde.
+  # corta: `watch_long_running` mata el árbol con `detener_arbol`, `--worker`
+  # comenta en la card y lanza un segundo worker; si también muere, la
+  # bloquea (DEVKIT-380). El doble duerme mucho más que el tope (2s aquí, muy
+  # por debajo del real de 3600s) para que la prueba no tarde.
   local matador bloqueo_matador espera_matada
   matador="$tmp/claude-matador-tope"
   cat >"$matador" <<'FIN'
@@ -5125,18 +5210,20 @@ FIN
     DEVKIT_WATCH_SKILL_TIMEOUT=100 DEVKIT_WATCH_SKILL_POLL=1 DEVKIT_WATCH_SKILL_KILL=2 \
     bash "$HERE/devkit-run.sh" task-fix DEVKIT-185 >/dev/null 2>&1
   espera_matada=0
-  while [ ! -s "$RONDA_DIR/comentarios" ] && [ "$espera_matada" -lt 100 ]; do
+  while [ ! -s "$tmp/bloqueo-matador.args" ] && [ "$espera_matada" -lt 300 ]; do
     sleep 0.1
     espera_matada=$((espera_matada + 1))
   done
-  check "tope de tiempo: no bloquea la card con task-block.sh" 0 \
-    "$([ -e "$tmp/bloqueo-matador.args" ] && echo 1 || echo 0)"
-  check "tope de tiempo: watch_long_running deja su propia ALARMA al matar" 1 \
+  check "tope de tiempo: el segundo corte bloquea la card" 1 \
+    "$(grep -c 'murió dos veces por tope de tiempo' "$tmp/bloqueo-matador.args" 2>/dev/null)"
+  check "tope de tiempo: watch_long_running deja su propia ALARMA en los dos cortes" 2 \
     "$(grep -coE 'devkit-run "/task-fix DEVKIT-185" ALARMA: matada a los [0-9]+ min \(tope de tiempo, límite 2s\)' "$tmp/run/watch.log")"
-  check "tope de tiempo: la línea de cierre trae la cuña para el monitor (--estado)" 1 \
+  check "tope de tiempo: las dos líneas de cierre traen la cuña para el monitor (--estado)" 2 \
     "$(grep -coE 'devkit-run "/task-fix DEVKIT-185" falló \(rc=[0-9]+\) \[task-fix-[0-9]+\]: tope de tiempo, matada a los [0-9]+ min' "$tmp/run/watch.log")"
-  check "tope de tiempo: el comentario trae la causa, la duración y el comando para relanzar a mano" 1 \
-    "$(grep -coE 'Skill matada por tope de tiempo: task-fix llevaba [0-9]+ min corriendo \(límite 2s, DEVKIT_WATCH_SKILL_KILL\)\. No se relanza sola; para reintentar a mano: dk task-fix DEVKIT-185' "$RONDA_DIR/comentarios")"
+  check "tope de tiempo: un solo reintento" 1 \
+    "$(grep -c 'lanzando (origen=reintento)' "$tmp/run/watch.log")"
+  check "tope de tiempo: el primer corte comenta la causa, la duración y que reintenta" 1 \
+    "$(grep -coE 'Skill matada por tope de tiempo: task-fix llevaba [0-9]+ min corriendo \(límite 2s, DEVKIT_WATCH_SKILL_KILL\)\. Se reintenta una vez' "$RONDA_DIR/comentarios")"
   rm -f "$RONDA_DIR/card-DEVKIT-185.json" "$RONDA_DIR/comentarios"
 
   # --- Anulación de `model_index` por skill (DEVKIT-72) ---------------------
@@ -5296,10 +5383,12 @@ Bash(git log:*)
 Bash(git show:*)
 Bash($HERE/review-prep.sh:*)
 Bash($HERE/review-publish.sh:*)
-Bash($HERE/notion.sh:*)" \
+Bash($HERE/notion.sh:*)
+Bash(gh run list:*)
+Bash(gh run view:*)" \
     "$(perfil_de pr-review)"
-  check "perfil_de: task-document recibe el mismo perfil restringido que pr-review, sin el --test" \
-    "$(perfil_de pr-review)" "$(perfil_de task-document)"
+  check "perfil_de: task-document recibe el mismo perfil restringido que pr-review, sin el --test ni el CI" \
+    "$(perfil_de pr-review | grep -v '^Bash(gh run ')" "$(perfil_de task-document)"
   check "perfil_de: task-document ignora un worktree, nunca agrega el --test" 0 \
     "$(perfil_de task-document /tmp/devkit-review-42 | grep -c -F -- '--test')"
   check "perfil_de: pr-review y task-document no traen Edit ni Write" 0 \
@@ -5718,6 +5807,20 @@ FIN
     "$(grep -c '\*\*uv run pytest\*\*: No verificado' "$rp_dir/salida-5.out")"
   check "review-prep.sh de verdad: las filas No verificado no suman Falla (H2)" 0 \
     "$(grep -c '\*\*ruff\*\*: Falla\|\*\*uv run pytest\*\*: Falla' "$rp_dir/salida-5.out")"
+
+  # DEVKIT-380: una comprobación que no termina se mata al vencer el tope, aun
+  # si deja un proceso en segundo plano con la salida abierta.
+  printf '#!/usr/bin/env bash\nsleep 40 &\nsleep 40\n' >"$rp_dir/uv-colgado"
+  chmod +x "$rp_dir/uv-colgado"
+  local rp_inicio=$SECONDS
+  env "${rp_env[@]}" DEVKIT_UV_BIN="$rp_dir/uv-colgado" DEVKIT_REVIEW_CHECK_TIMEOUT=2 \
+    bash "$HERE/review-prep.sh" 9302 >"$rp_dir/salida-6.out" 2>"$rp_dir/salida-6.err"
+  check "review-prep.sh de verdad: un pytest colgado queda No verificado (humano) por tope" 1 \
+    "$(grep -c '\*\*uv run pytest\*\*: No verificado (humano)' "$rp_dir/salida-6.out")"
+  check "review-prep.sh de verdad: dice que superó el tope" 1 \
+    "$(grep -c 'superó el tope de 2s' "$rp_dir/salida-6.out")"
+  check "review-prep.sh de verdad: no espera más allá del tope" si \
+    "$([ $((SECONDS - rp_inicio)) -lt 30 ] && echo si || echo no)"
 
   # `watch.sh:496` lanza su `--sync` con `&` desde un shell no interactivo:
   # SIGINT le llega ignorado a ese job y a todo lo que corre debajo. `trap ''
@@ -7079,6 +7182,64 @@ FIN
     "feat/DEVKIT-9094-otra" "$(git -C "$tb_dir/ws" rev-parse --abbrev-ref HEAD)"
   check "task-begin de verdad (En progreso con Rama): no crea una rama nueva ni vuelve a tocar Notion" 1 \
     "$(grep -c 'Estado=En progreso Agente=claude Rama=' "$tb_dir/ronda/set-llamadas" 2>/dev/null)"
+
+  # DEVKIT-380: un corte deja cambios sin commit en la rama de la card; el
+  # siguiente task-start de la misma card los adopta en un commit wip.
+  local salida_wip
+  : >"$tb_dir/ws/a-medias"
+  salida_wip=$(env "${tb_env[@]}" bash "$HERE/task-begin.sh" DEVKIT-9094 2>&1)
+  check "DEVKIT-380: cambios sin commit en la rama de la card: no los rechaza" 0 "$?"
+  check "DEVKIT-380: quedan en un commit wip de la card, subido a origin" \
+    "wip(DEVKIT-9094): adoptar cambios sin commit de una ejecución cortada" \
+    "$(git -C "$tb_dir/origin.git" log -1 --format=%s feat/DEVKIT-9094-otra)"
+  check "DEVKIT-380: el volcado avisa al agente del commit wip" 1 \
+    "$(grep -c '^- Nota: había cambios sin commit' <<<"$salida_wip")"
+  : >"$tb_dir/ws/de-otra-card"
+  env "${tb_env[@]}" bash "$HERE/task-begin.sh" DEVKIT-9093 >/dev/null 2>&1
+  check "DEVKIT-380: cambios sin commit en la rama de otra card: rechaza" 1 "$?"
+  check "DEVKIT-380: el rechazo no toca esos cambios" "?? de-otra-card" \
+    "$(git -C "$tb_dir/ws" status --porcelain)"
+  rm -f "$tb_dir/ws/de-otra-card"
+  # La misma card devuelta a Lista: la rama adoptada manda aunque el título
+  # (y por tanto su slug) haya cambiado.
+  cp "$tb_dir/ronda/set-llamadas" "$tb_dir/ronda/set-llamadas.previo"
+  printf '{"id":"pagina-9094","estado":"Lista","tipo":"feature","titulo":"Otro título"}' \
+    >"$tb_dir/ronda/card-DEVKIT-9094.json"
+  : >"$tb_dir/ws/a-medias-2"
+  env "${tb_env[@]}" bash "$HERE/task-begin.sh" DEVKIT-9094 >/dev/null 2>&1
+  check "DEVKIT-380: card en Lista con cambios en su rama: los adopta y sigue en esa rama" \
+    "0 feat/DEVKIT-9094-otra" "$? $(git -C "$tb_dir/ws" rev-parse --abbrev-ref HEAD)"
+  mv "$tb_dir/ronda/set-llamadas.previo" "$tb_dir/ronda/set-llamadas"
+
+  # DEVKIT-380, H1 del informe sobre el PR #190: un `task-fix` cortado con
+  # cambios sin commit. `--skill-matada` los guarda antes del reintento, en el
+  # workspace y en la copia `devkit-fix-<N>`; solo los sube al segundo corte.
+  local rama_corte="fix/DEVKIT-9096-corte" sha_remoto
+  git -C "$tb_dir/ws" switch -q -c "$rama_corte" main
+  git -C "$tb_dir/ws" push -q origin "$rama_corte"
+  sha_remoto=$(git -C "$tb_dir/origin.git" rev-parse "$rama_corte")
+  printf '{"id":"pagina-9096","estado":"Revisión automática"}' >"$tb_dir/ronda/card-DEVKIT-9096.json"
+  : >"$tb_dir/ws/a-medias-fix"
+  env "${tb_env[@]}" bash "$HERE/devkit-run.sh" --skill-matada '/task-fix DEVKIT-9096' /dev/null 60 DEVKIT-9096 1
+  check "DEVKIT-380: task-fix cortado: el reintento encuentra el árbol limpio y el avance en un wip" \
+    "|wip(DEVKIT-9096): guardar avance de un task-fix cortado" \
+    "$(git -C "$tb_dir/ws" status --porcelain)|$(git -C "$tb_dir/ws" log -1 --format=%s)"
+  check "DEVKIT-380: el primer corte no sube el wip (el head revisado no cambia)" "$sha_remoto" \
+    "$(git -C "$tb_dir/origin.git" rev-parse "$rama_corte")"
+  git -C "$tb_dir/ws" switch -q main
+  git -C "$tb_dir/ws" worktree add -q "$tb_dir/devkit-fix-9" "$rama_corte"
+  : >"$tb_dir/devkit-fix-9/a-medias-copia"
+  env "${tb_env[@]}" bash "$HERE/devkit-run.sh" --skill-matada '/task-fix DEVKIT-9096' /dev/null 60 DEVKIT-9096 1
+  check "DEVKIT-380: task-fix cortado en su copia: la guarda y la retira" "0 a-medias-copia" \
+    "$([ -e "$tb_dir/devkit-fix-9" ] && echo 1 || echo 0) $(git -C "$tb_dir/ws" show --name-only --format= "$rama_corte")"
+  env "${tb_env[@]}" bash "$HERE/devkit-run.sh" --skill-matada '/task-fix DEVKIT-9096' /dev/null 60 DEVKIT-9096 2
+  check "DEVKIT-380: el segundo corte sube los wip" "$(git -C "$tb_dir/ws" rev-parse "$rama_corte")" \
+    "$(git -C "$tb_dir/origin.git" rev-parse "$rama_corte")"
+  : >"$tb_dir/ws/ajeno"
+  env "${tb_env[@]}" bash "$HERE/devkit-run.sh" --skill-matada '/task-fix DEVKIT-9096' /dev/null 60 DEVKIT-9096 1
+  check "DEVKIT-380: el corte no toca cambios de otra rama" "?? ajeno" \
+    "$(git -C "$tb_dir/ws" status --porcelain)"
+  rm -f "$tb_dir/ws/ajeno"
 
   # H1 del informe sobre el PR #64 (esta card): un `claude -p` ajeno de
   # verdad -no un doble de otra skill que ya haya terminado, sino uno vivo
@@ -11841,10 +12002,16 @@ case "${1:-}" in
     # desde task-close/epic-plan no corre por el bucle, así que las repite
     # aquí en vez de perderlas. El tope duro de tiempo (DEVKIT-185) también:
     # a los SKILL_KILL segundos, `watch_long_running` mata el árbol igual que
-    # en el bucle, y este `--worker` avisa a la card sin relanzar solo.
+    # en el bucle, y este `--worker` comenta en la card y reintenta una vez;
+    # al segundo corte la bloquea (DEVKIT-380).
     cd "$WS" 2>/dev/null || exit 1
     mkdir -p "$RUN_DIR"
     prompt=${2:-} logf=${3:-} modelo=${4:-} esfuerzo=${5:-} presupuesto=${6:-} manual=${7:-} ronda=${8:--}
+    # El intento tras el tope de tiempo es de este worker, no de sus hijos:
+    # exportado, las autopruebas que corra la skill se creerían en el segundo
+    # intento y darían fallas falsas (DEVKIT-380).
+    intento_tope=${DEVKIT_TOPE_INTENTO:-1}
+    unset DEVKIT_TOPE_INTENTO
     modelo_valido "$modelo" "$prompt" || exit 65
     exec 9>"$LOCK"
     if ! flock -n 9; then
@@ -12021,9 +12188,12 @@ $card_md"
       # DEVKIT-185: `watch_long_running` ya dejó su propia ALARMA en el
       # momento del corte, y `linea_fin` de arriba ya trae "tope de tiempo"
       # en $resumen_txt -sin repetir una segunda ALARMA de error-. Acá solo
-      # avisa a la card: causa, duración y el comando para relanzar a mano.
-      # Nunca se relanza sola.
-      avisar_skill_matada "$prompt" "$logf" "$matada_min" "$clave_en_curso"
+      # decide el destino de la card: un reintento y, si también muere,
+      # Bloqueada (DEVKIT-380).
+      avisar_skill_matada "$prompt" "$logf" "$matada_min" "$clave_en_curso" "$intento_tope"
+      if [ "$intento_tope" -lt 2 ] && [ "$(modo_actual)" != alto ]; then
+        relanzar_worker "$prompt" "$modelo" "$esfuerzo" "$presupuesto" "$manual" "$ronda"
+      fi
     elif [ "$(modo_actual)" = alto ]; then
       : # H7 de pr-review en el PR #135: `vigilar_alto_once` (watch.sh) mata
         # este `--worker` por su propio EN_CURSO y ya bloquea la card con
@@ -12097,13 +12267,13 @@ $card_md"
     exit 0
     ;;
   --skill-matada)
-    # --skill-matada <prompt> <logf> <minutos> [clave]: DEVKIT-185. `watch.sh`
+    # --skill-matada <prompt> <logf> <minutos> [clave] [intento]: DEVKIT-185. `watch.sh`
     # lanza pr-review, task-fix y task-document con `--sync`, un camino aparte
     # de `--worker`; este subcomando le da el mismo aviso a la card tras el
     # tope duro de tiempo, mismo `avisar_skill_matada` que usa `--worker`, para
     # no duplicar el trato con Notion. `clave` viaja aparte porque
     # `/pr-review <N>` no la trae en el prompt.
-    avisar_skill_matada "${2:-}" "${3:-}" "${4:-}" "${5:-}"
+    avisar_skill_matada "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-1}"
     exit 0
     ;;
   --skill-crash)
@@ -12397,7 +12567,7 @@ modelo_valido "${modelo:-}" "$prompt" || exit 65
 linea_inicio=$(linea_lanzando "$(basename "$logf" .log)" "$(origen_lanzamiento)" "$prompt" "$logf" "$modelo" "$esfuerzo" "$ronda")
 printf '%s\n' "$linea_inicio" >> "$WATCH_LOG" 2>/dev/null
 costos_log "$linea_inicio"
-"$SETSID_BIN" nohup env -u DEVKIT_LANZADOR -u DEVKIT_ORIGEN -u DEVKIT_MODELO_FORZADO -u DEVKIT_RONDA \
+"$SETSID_BIN" nohup env -u DEVKIT_LANZADOR -u DEVKIT_ORIGEN -u DEVKIT_MODELO_FORZADO -u DEVKIT_RONDA -u DEVKIT_TOPE_INTENTO \
   "$HERE/devkit-run.sh" --worker "$prompt" "$logf" "$modelo" "$esfuerzo" "$presupuesto" "$manual" "$ronda" \
   >/dev/null 2>&1 &
 worker=$!

@@ -100,6 +100,10 @@ trabajo de `pr-review`.
      /tmp/devkit-fix-<N>`.
    - `git pull --ff-only origin <headRefName>` para partir del head que el
      revisor leyó.
+   - Si `git log origin/<headRefName>..HEAD` trae commits, los dejó un
+     `task-fix` cortado por el tope de tiempo (DEVKIT-380), incluido un
+     `wip(<Clave>): ...` con lo que estaba a medias. Son parte de tu trabajo:
+     revísalos, completa lo que falte y súbelos con el push del paso 7.
 5. Atiende cada hallazgo, uno por uno y en orden de severidad (`alta`,
    `media`, `baja`; los `C<n>` primero):
    - Lee solo los archivos que el hallazgo nombra y lo que haga falta para

@@ -89,7 +89,14 @@ elegir_y_lanzar() {  # elegir_y_lanzar <n>; solo desde `lanzar_cola`
   # Mismo chequeo que watch.sh (DEVKIT-120, H1): sin él, un archivo sin
   # commit o un `claude -p` ajeno hacía fallar `task-start` de la siguiente
   # card justo después de cerrar esta.
+  # Excepción (DEVKIT-380): cambios sin commit sobre la rama de la propia card
+  # elegida, sin conflictos, no detienen nada: task-begin.sh los adopta.
   sucio=$(git -C "$WS" status --porcelain --untracked-files=all 2>/dev/null)
+  if [ -n "$sucio" ] \
+     && [[ $(git -C "$WS" branch --show-current 2>/dev/null) =~ ^(feat|fix|chore)/"$siguiente"(-|$) ]] \
+     && [ -z "$(git -C "$WS" ls-files --unmerged 2>/dev/null)" ]; then
+    sucio=""
+  fi
   if [ -n "$sucio" ]; then
     motivo="workspace sucio: $(printf '%s' "$sucio" | tr '\n' ' ')"
   elif ! otros=$("$DEVKIT_RUN" --otros-agentes 2>&1); then
