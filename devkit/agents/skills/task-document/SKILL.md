@@ -67,17 +67,28 @@ sus alternativas.
    actualiza `Rama`/`PR`:
 
    ```sh
-   printf '%s' "$cuerpo" | <ruta>/notion.sh reemplazar-doc <page_id de la entrada> <Rama> <PR>
+   <ruta>/notion.sh reemplazar-doc <page_id de la entrada> <Rama> <PR> <<'DOC'
+   <cuerpo>
+   DOC
    ```
 
    Si no existe, créala en **Documentación**, con `Título` = `<Clave>:
    <título corto>`, `Tarea` = la card y `Tipo` = `decisión`:
 
    ```sh
-   printf '%s' "$cuerpo" | <ruta>/notion.sh crear-doc <page_id de la card> <page_id del Proyecto> "<Clave>: <título corto>" decisión <Rama> <PR>
+   <ruta>/notion.sh crear-doc <page_id de la card> <page_id del Proyecto> "<Clave>: <título corto>" decisión <Rama> <PR> <<'DOC'
+   <cuerpo>
+   DOC
    ```
 
-   `$cuerpo`, con estas secciones en este orden y completas:
+   El cuerpo va en ese heredoc, con `'DOC'` entre comillas: así llega tal
+   cual, sin expansiones ni `printf` de por medio (DEVKIT-403). Escribe
+   Markdown normal -`código`, **negrita**, enlaces, listas, tablas y
+   cercas-, que `notion.sh` convierte a bloques de Notion. No escapes nada:
+   ni `%%` ni `\_`. Si copias texto de una página leída con el MCP, quítale
+   las `\` que agrega esa vista.
+
+   `<cuerpo>`, con estas secciones en este orden y completas:
 
    ```
    ## Qué cambió
