@@ -46,6 +46,10 @@ services:
     tmpfs:
       - /run/devkit:mode=700,uid=1000,gid=1000
     volumes:
+      # El proyecto clonado (DEVKIT-478): sobrevive a recreate, rebuild, update
+      # y down, incluido lo que no esté commiteado. `devkit reset-workspace` lo
+      # vacía. Un volumen nuevo nace vacío y el arranque clona en él.
+      - workspace:/workspace
       - claude:/home/dev/.claude
       - history:/commandhistory
       - proxy-log:/var/log/devkit-proxy:ro
@@ -93,6 +97,8 @@ networks:
   egress: {}
 
 volumes:
+  workspace:
+    name: workspace-${DEVKIT_PROJECT}
   claude:
     name: claude-${DEVKIT_PROJECT}
   history:

@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="938" viewBox="0 0 1200 938">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1042" viewBox="0 0 1200 1042">
 <style>
   text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   .t { font-size: 34px; font-weight: 700; fill: #d4d4d4; fill-opacity: .60; }
@@ -21,9 +21,12 @@
 <text x="60" y="496" class="c">devkit rebuild &lt;proyecto&gt;</text>
 <text x="60" y="514" class="e">$ devkit rebuild ventas</text>
 <text x="60" y="532" class="d"><tspan x="60">Reconstruye las imágenes desde cero y recrea. Úsalo cuando</tspan><tspan x="60" dy="17">cambies el Dockerfile o sospeches que la imagen quedó</tspan><tspan x="60" dy="17">corrupta; recreate no alcanza.</tspan></text>
-<text x="60" y="600" class="c">devkit awake &lt;proyecto&gt;</text>
-<text x="60" y="618" class="e">$ devkit awake ventas</text>
-<text x="60" y="636" class="d"><tspan x="60">Solo macOS: evita que el host se suspenda mientras el</tspan><tspan x="60" dy="17">contenedor esté vivo (caffeinate); en otro host avisa y no</tspan><tspan x="60" dy="17">hace nada.</tspan></text>
+<text x="60" y="600" class="c">devkit reset-workspace &lt;proyecto&gt;</text>
+<text x="60" y="618" class="e">$ devkit reset-workspace ventas</text>
+<text x="60" y="636" class="d"><tspan x="60">Vacía el volumen de /workspace y el arranque vuelve a</tspan><tspan x="60" dy="17">clonar desde origin/&lt;rama&gt;. Úsalo cuando el workspace</tspan><tspan x="60" dy="17">quedó roto (rama equivocada, merge a medias, basura).</tspan></text>
+<text x="60" y="704" class="c">devkit awake &lt;proyecto&gt;</text>
+<text x="60" y="722" class="e">$ devkit awake ventas</text>
+<text x="60" y="740" class="d"><tspan x="60">Solo macOS: evita que el host se suspenda mientras el</tspan><tspan x="60" dy="17">contenedor esté vivo (caffeinate); en otro host avisa y no</tspan><tspan x="60" dy="17">hace nada.</tspan></text>
 <text x="620" y="150" class="g">Agentes</text>
 <text x="620" y="184" class="c">dk --estado [--foto]</text>
 <text x="620" y="202" class="e">$ dk --estado</text>
@@ -40,18 +43,18 @@
 <text x="620" y="600" class="c">dk task-fix &lt;N&gt;</text>
 <text x="620" y="618" class="e">$ dk task-fix 42</text>
 <text x="620" y="636" class="d"><tspan x="620">Corrige el PR número &lt;N&gt; según los hallazgos de la última</tspan><tspan x="620" dy="17">revisión. Úsalo para forzar una corrección sin esperar al</tspan><tspan x="620" dy="17">bucle.</tspan></text>
-<text x="60" y="700" class="g">Cards</text>
-<text x="60" y="734" class="c">task-close.sh &lt;Clave&gt; [PR]</text>
-<text x="60" y="752" class="e">$ task-close.sh DEVKIT-42 118</text>
-<text x="60" y="770" class="d"><tspan x="60">Cierra una card mergeada: Estado a Hecha y marcador en el</tspan><tspan x="60" dy="17">PR. Úsalo tras mergear a mano, cuando el bucle no la</tspan><tspan x="60" dy="17">alcanzó a cerrar solo.</tspan></text>
-<text x="60" y="838" class="c">task-block.sh &lt;Clave&gt; &lt;motivo&gt;</text>
-<text x="60" y="856" class="e">$ task-block.sh DEVKIT-42 "Qué intenté: ... Qué necesito: ..."</text>
-<text x="60" y="874" class="d"><tspan x="60">Bloquea una card y anota el motivo. Úsalo cuando falte</tspan><tspan x="60" dy="17">algo del humano y no puedas seguir sin preguntar.</tspan></text>
-<text x="620" y="700" class="g">Proyecto</text>
-<text x="620" y="734" class="c">dk --declarar &lt;clave&gt; &lt;valor&gt;...</text>
-<text x="620" y="752" class="e">$ dk --declarar extensions ms-python.python charliermarsh.ruff</text>
-<text x="620" y="770" class="d"><tspan x="620">Formas: dk --declarar extensions ms-python.python, dk</tspan><tspan x="620" dy="17">--declarar domains pypi.org files.pythonhosted.org, dk</tspan><tspan x="620" dy="17">--declarar apt jq.</tspan></text>
-<text x="620" y="838" class="c">devkit-net-denied</text>
-<text x="620" y="856" class="e">$ devkit-net-denied</text>
-<text x="620" y="874" class="d"><tspan x="620">Lista los dominios que el proxy rechazó recientemente.</tspan><tspan x="620" dy="17">Úsalo cuando una conexión falle con "connection refused",</tspan><tspan x="620" dy="17">para saber qué dominio falta en la lista blanca.</tspan></text>
+<text x="620" y="700" class="g">Cards</text>
+<text x="620" y="734" class="c">task-close.sh &lt;Clave&gt; [PR]</text>
+<text x="620" y="752" class="e">$ task-close.sh DEVKIT-42 118</text>
+<text x="620" y="770" class="d"><tspan x="620">Cierra una card mergeada: Estado a Hecha y marcador en el</tspan><tspan x="620" dy="17">PR. Úsalo tras mergear a mano, cuando el bucle no la</tspan><tspan x="620" dy="17">alcanzó a cerrar solo.</tspan></text>
+<text x="620" y="838" class="c">task-block.sh &lt;Clave&gt; &lt;motivo&gt;</text>
+<text x="620" y="856" class="e">$ task-block.sh DEVKIT-42 "Qué intenté: ... Qué necesito: ..."</text>
+<text x="620" y="874" class="d"><tspan x="620">Bloquea una card y anota el motivo. Úsalo cuando falte</tspan><tspan x="620" dy="17">algo del humano y no puedas seguir sin preguntar.</tspan></text>
+<text x="60" y="804" class="g">Proyecto</text>
+<text x="60" y="838" class="c">dk --declarar &lt;clave&gt; &lt;valor&gt;...</text>
+<text x="60" y="856" class="e">$ dk --declarar extensions ms-python.python charliermarsh.ruff</text>
+<text x="60" y="874" class="d"><tspan x="60">Formas: dk --declarar extensions ms-python.python, dk</tspan><tspan x="60" dy="17">--declarar domains pypi.org files.pythonhosted.org, dk</tspan><tspan x="60" dy="17">--declarar apt jq.</tspan></text>
+<text x="60" y="942" class="c">devkit-net-denied</text>
+<text x="60" y="960" class="e">$ devkit-net-denied</text>
+<text x="60" y="978" class="d"><tspan x="60">Lista los dominios que el proxy rechazó recientemente.</tspan><tspan x="60" dy="17">Úsalo cuando una conexión falle con "connection refused",</tspan><tspan x="60" dy="17">para saber qué dominio falta en la lista blanca.</tspan></text>
 </svg>
