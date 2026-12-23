@@ -11,6 +11,13 @@
 #   cola.sh --espera cuántas cards en Lista son ejecutables, retenidas y
 #                    excluidas, y la card sin mergear que detiene la cola (o
 #                    `-`), separadas por tabulador (lo usa `--estado`)
+#   cola.sh --pendiente
+#                    qué trabajo hay, sin mover ninguna card (lo usa
+#                    `devkit-run --ocioso`, DEVKIT-459). Una línea por card:
+#                    `vuelo<TAB>Clave<TAB>Estado` por cada una En progreso o en
+#                    Revisión automática; sin ninguna, `cola<TAB>Clave<TAB>
+#                    Estado` de la siguiente; sin nada, `nada`. Sale con 1 si
+#                    no pudo consultar Notion
 #   cola.sh --test   autoprueba con fixtures, sin red
 #
 # Orden fijo, hasta cuatro grupos (DEVKIT-128: Backlog se drena siempre que
@@ -107,17 +114,29 @@ join_coma() {  # join_coma <elemento>...
 # de los grupos 1 y 2, que solo leen `Lista` -donde esa definición ya se dio
 # por buena al moverla ahí-, Backlog es la reserva donde puede seguir sin
 # terminar.
+# Si Notion falla, la card no se ofrece y queda la marca `criterios-fallidos`:
+# `--pendiente` la necesita para no confundir ese fallo con una cola vacía.
 criterios_definidos() {  # criterios_definidos <page_id>
   local id=$1 criterios
-  criterios=$("$NOTION" criterios "$id" 2>&1) || criterios=""
+  if ! criterios=$("$NOTION" criterios "$id" 2>&1); then
+    [ -z "$CACHE" ] || : >"$CACHE/criterios-fallidos"
+    criterios=""
+  fi
   [ -n "$criterios" ] && ! printf '%s' "$criterios" | grep -qiE 'pendientes? de definir'
+}
+
+# Salir con 0 no basta: una respuesta vacía o cortada se recorrería sin filas y
+# daría la cola por vacía (H1 de pr-review, DEVKIT-459).
+es_tipo() {  # es_tipo <array|object> <texto>
+  jq -es --arg t "$1" 'length == 1 and (.[0] | type) == $t' >/dev/null 2>&1 <<<"$2"
 }
 
 # Caché de la pasada (DEVKIT-468). En disco y no en un arreglo porque
 # `armar_cola` y compañía corren dentro de `$(...)`, y un subshell no devuelve
 # variables. Guarda <id>.json (leída), <id>.ilegible (no se pudo), `raices`,
-# las cards cuyas dependencias se miraron (de ahí parte la busca de ciclos), y
-# `retenidas`, las candidatas que `dependencias_hechas` dejó fuera de la cola.
+# las cards cuyas dependencias se miraron (de ahí parte la busca de ciclos),
+# `retenidas`, las candidatas que `dependencias_hechas` dejó fuera de la cola, y
+# `por-arrastrar`, las hijas en Backlog de las Épicas del grupo 1.
 CACHE=""
 iniciar_cache() {
   CACHE=$(mktemp -d) || { err "no pude crear la caché temporal"; exit 1; }
@@ -132,7 +151,7 @@ leer_pagina() {  # leer_pagina <page_id> <page_id de quien la pide>
   local id=$1 pide=$2 salida
   if [ -f "$CACHE/$id.json" ]; then cat "$CACHE/$id.json"; return 0; fi
   [ ! -f "$CACHE/$id.ilegible" ] || return 1
-  if salida=$("$NOTION" pagina "$id" 2>"$CACHE/error"); then
+  if salida=$("$NOTION" pagina "$id" 2>"$CACHE/error") && es_tipo object "$salida"; then
     printf '%s\n' "$salida" | tee "$CACHE/$id.json"
     return 0
   fi
@@ -313,7 +332,7 @@ armar_cola() {  # armar_cola <activas JSON>
   local epicas_cards=() clave c
   while IFS= read -r clave; do
     [ -n "$clave" ] || continue
-    if ! c=$("$NOTION" card "$clave" 2>&1); then
+    if ! c=$("$NOTION" card "$clave" 2>&1) || ! es_tipo object "$c"; then
       err "no pude leer Notion (card $clave): $c"
       return 1
     fi
@@ -329,13 +348,15 @@ armar_cola() {  # armar_cola <activas JSON>
   local epica_id epica_clave hijas elegibles item rc
   while IFS=$'\t' read -r epica_id epica_clave; do
     [ -n "$epica_id" ] || continue
-    if ! hijas=$("$NOTION" hijas "$epica_id" 2>&1); then
+    if ! hijas=$("$NOTION" hijas "$epica_id" 2>&1) || ! es_tipo array "$hijas"; then
       err "no pude leer Notion (hijas $epica_id): $hijas"
       return 1
     fi
     elegibles=$(jq -c "$PRIO_DEF"'
       map(select(.nivel == "Tarea" and .estado == "Lista" and .agente != "humano"))
       | sort_by([(.orden // 1e9), (.prioridad | prio)])' <<<"$hijas")
+    jq -c '.[] | select(.nivel == "Tarea" and .estado == "Backlog" and .agente != "humano")' \
+      <<<"$hijas" >>"$CACHE/por-arrastrar"
     while IFS= read -r item; do
       [ -n "$item" ] || continue
       dependencias_hechas "$item"; rc=$?
@@ -347,7 +368,7 @@ armar_cola() {  # armar_cola <activas JSON>
   done < <(jq -r '.[] | [.id, .clave] | @tsv' <<<"$epicas_ordenadas")
 
   local sueltas elegibles2
-  if ! sueltas=$("$NOTION" sueltas "$(project_code)" 2>&1); then
+  if ! sueltas=$("$NOTION" sueltas "$(project_code)" 2>&1) || ! es_tipo array "$sueltas"; then
     err "no pude leer Notion (sueltas): $sueltas"
     return 1
   fi
@@ -371,7 +392,7 @@ armar_cola() {  # armar_cola <activas JSON>
   # propia lista a `notion.sh epicas-backlog`.
   local epicas_backlog epicas_backlog_ordenadas='[]'
   codigo3=$(project_code)
-  if ! epicas_backlog=$("$NOTION" epicas-backlog "$codigo3" 2>&1); then
+  if ! epicas_backlog=$("$NOTION" epicas-backlog "$codigo3" 2>&1) || ! es_tipo array "$epicas_backlog"; then
     err "no pude leer Notion (epicas-backlog): $epicas_backlog"
     return 1
   fi
@@ -382,7 +403,7 @@ armar_cola() {  # armar_cola <activas JSON>
 
   while IFS=$'\t' read -r epica_id epica_clave; do
     [ -n "$epica_id" ] || continue
-    if ! hijas=$("$NOTION" hijas "$epica_id" 2>&1); then
+    if ! hijas=$("$NOTION" hijas "$epica_id" 2>&1) || ! es_tipo array "$hijas"; then
       err "no pude leer Notion (hijas $epica_id): $hijas"
       return 1
     fi
@@ -403,7 +424,7 @@ armar_cola() {  # armar_cola <activas JSON>
 
   # Grupo 4: tareas sueltas en Backlog, mismo trato que el grupo 2.
   local sueltas_backlog elegibles3
-  if ! sueltas_backlog=$("$NOTION" sueltas-backlog "$codigo3" 2>&1); then
+  if ! sueltas_backlog=$("$NOTION" sueltas-backlog "$codigo3" 2>&1) || ! es_tipo array "$sueltas_backlog"; then
     err "no pude leer Notion (sueltas-backlog): $sueltas_backlog"
     return 1
   fi
@@ -519,6 +540,46 @@ modo_siguiente() {
   origen=$(jq -r '.origen // empty' <<<"$elegido")
   [ "$origen" != "backlog" ] || tomar_de_backlog "$elegido" "$cola" || exit 1
   printf '%s\n' "$clave"
+}
+
+# La pregunta de `devkit-run --ocioso` (DEVKIT-459): ¿queda trabajo? A
+# diferencia de `modo_siguiente` no muta nada -una card de Backlog se informa,
+# no se toma- y cuenta como trabajo cualquier card En progreso o en Revisión
+# automática, sea cual sea su Nivel: ahí puede haber una card varada, con su
+# agente muerto. Con la cola vacía todavía cuentan las hijas en Backlog de una
+# Épica en Lista: ningún grupo las toma, pero `arrastrar_hijas` de watch.sh las
+# pasa a Lista en su siguiente pasada. Un fallo de lectura que dejó una card
+# fuera de la cola nunca responde `nada`.
+modo_pendiente() {
+  local codigo activas vuelo cola ilegibles item rc
+  iniciar_cache
+  codigo=$(project_code)
+  [ -n "$codigo" ] || { err "no encuentro \"project\" en $WS/.devkit/devkit.toml"; exit 1; }
+  activas=$("$NOTION" activas "$codigo" 2>&1) || { err "no pude leer Notion: $activas"; exit 1; }
+  vuelo=$(jq -er 'if type != "array" then error("no es una lista") else
+      [.[] | select(.estado == "En progreso" or .estado == "Revisión automática")
+       | "vuelo\t\(.clave)\t\(.estado)"] | join("\n") end' <<<"$activas" 2>/dev/null) ||
+    { err "respuesta de Notion ilegible (activas): $activas"; exit 1; }
+  if [ -n "$vuelo" ]; then printf '%s\n' "$vuelo"; return 0; fi
+  cola=$(armar_cola "$activas") || exit 1
+  if [ "$cola" != '[]' ]; then
+    jq -r '.[0] | "cola\t\(.clave)\t\(.estado)"' <<<"$cola"
+    return 0
+  fi
+  if [ -f "$CACHE/por-arrastrar" ]; then
+    while IFS= read -r item; do
+      criterios_definidos "$(jq -r '.id' <<<"$item")" || continue
+      dependencias_hechas "$item"; rc=$?
+      case $rc in
+        0) jq -r '"cola\t\(.clave)\t\(.estado)"' <<<"$item"; return 0 ;;
+        2) exit 1 ;;
+      esac
+    done <"$CACHE/por-arrastrar"
+  fi
+  ilegibles=$(cd "$CACHE" && ls -- *.ilegible criterios-fallidos 2>/dev/null)
+  [ -z "$ilegibles" ] ||
+    { err "no pude leer de Notion una dependencia o los Criterios de una card"; exit 1; }
+  echo nada
 }
 
 modo_lista() {
@@ -681,6 +742,7 @@ case "$1 $2" in
     ]' ;;
   "epicas-abiertas DEVKIT")
     echo '[{"id":"epica-50"}]' ;;
+  "sueltas DEVKIT"|"epicas-backlog DEVKIT"|"sueltas-backlog DEVKIT"|"hijas "*) echo '[]' ;;
 esac
 FIN
   chmod +x "$notion_fake"
@@ -746,6 +808,7 @@ case "\$1 \$2" in
   "hijas epica-50")
     echo "rate limit" >&2
     exit 1 ;;
+  "sueltas DEVKIT"|"epicas-backlog DEVKIT"|"sueltas-backlog DEVKIT"|"hijas "*) echo '[]' ;;
 esac
 FIN
   chmod +x "$notion_falla_hijas"
@@ -819,6 +882,7 @@ case "\$1 \$2" in
     echo '[]' ;;
   "sueltas-backlog DEVKIT")
     echo '[]' ;;
+  "sueltas DEVKIT"|"epicas-backlog DEVKIT"|"sueltas-backlog DEVKIT"|"hijas "*) echo '[]' ;;
 esac
 FIN
   chmod +x "$notion_epica_progreso"
@@ -849,6 +913,7 @@ case "\$1 \$2" in
     echo '[]' ;;
   "sueltas-backlog DEVKIT")
     echo '[]' ;;
+  "sueltas DEVKIT"|"epicas-backlog DEVKIT"|"sueltas-backlog DEVKIT"|"hijas "*) echo '[]' ;;
 esac
 FIN
   chmod +x "$notion_epica_sin_hijas"
@@ -904,6 +969,7 @@ case "\$1 \$2" in
     echo ok ;;
   "en-lista DEVKIT"|"epicas-abiertas DEVKIT")
     echo '[]' ;;
+  "sueltas DEVKIT"|"epicas-backlog DEVKIT"|"sueltas-backlog DEVKIT"|"hijas "*) echo '[]' ;;
 esac
 FIN
   chmod +x "$notion_backlog"
@@ -1026,6 +1092,7 @@ case "\$1 \$2" in
     echo '[]' ;;
   "sueltas-backlog DEVKIT")
     echo '[]' ;;
+  "sueltas DEVKIT"|"epicas-backlog DEVKIT"|"sueltas-backlog DEVKIT"|"hijas "*) echo '[]' ;;
 esac
 FIN
   chmod +x "$notion_segunda_pasada"
@@ -1063,6 +1130,7 @@ case "\$1 \$2" in
     echo ok ;;
   "comentar epica-320")
     echo ok ;;
+  "sueltas DEVKIT"|"epicas-backlog DEVKIT"|"sueltas-backlog DEVKIT"|"hijas "*) echo '[]' ;;
 esac
 FIN
   chmod +x "$notion_orden_pendiente"
@@ -1090,6 +1158,7 @@ case "\$1 \$2" in
     echo ok ;;
   "comentar card-310")
     echo ok ;;
+  "sueltas DEVKIT"|"epicas-backlog DEVKIT"|"sueltas-backlog DEVKIT"|"hijas "*) echo '[]' ;;
 esac
 FIN
   chmod +x "$notion_grupo4"
@@ -1125,6 +1194,7 @@ case "$1 $2" in
   "pagina card-41") echo '{"clave":"DEVKIT-41","nivel":"Tarea","estado":"Lista"}' ;;
   "pagina card-42") echo '{"clave":"DEVKIT-42","nivel":"Tarea","estado":"Hecha"}' ;;
   "pagina epica-70") echo '{"clave":"DEVKIT-70","nivel":"Épica","estado":"Backlog"}' ;;
+  "sueltas DEVKIT"|"epicas-backlog DEVKIT"|"sueltas-backlog DEVKIT"|"hijas "*) echo '[]' ;;
 esac
 FIN
   chmod +x "$notion_retenidas"
@@ -1255,10 +1325,11 @@ FIN
 case "${1:-}" in
   --lista) modo_lista ;;
   --espera) modo_espera ;;
+  --pendiente) modo_pendiente ;;
   --test) run_tests ;;
   '') modo_siguiente ;;
   *)
-    err "uso: cola.sh [--lista|--espera|--test]"
+    err "uso: cola.sh [--lista|--espera|--pendiente|--test]"
     exit 64
     ;;
 esac
