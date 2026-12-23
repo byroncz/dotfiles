@@ -6941,11 +6941,8 @@ FIN
   DEVKIT_CLAUDE_BIN="$doble" DEVKIT_RUN_DIR="$tmp/run" DEVKIT_WS="$tmp" \
     DEVKIT_ROLES_FILE="$tmp/roles.toml" DEVKIT_FRONTERA_CACHE_DIR="$tmp/run/frontera" \
     bash "$HERE/devkit-run.sh" --modelo modelo-a-mano --esfuerzo high task-fix DEVKIT-3 >/dev/null 2>&1
-  espera=0
-  while [ ! -e "$tmp/run/task-fix-1.log" ] && [ "$espera" -lt 40 ]; do
-    sleep 0.1
-    espera=$((espera + 1))
-  done
+  # El resumen se escribe después de crear el log (DEVKIT-388, H6).
+  espera_linea "$tmp/run/watch.log" "anulación manual"
   check "anulación manual usa el modelo y esfuerzo pedidos" 'modelo=modelo-a-mano esfuerzo=high' \
     "$(grep -oE 'modelo=modelo-a-mano esfuerzo=high' "$tmp/run/watch.log" | head -1)"
   check "anulación manual queda marcada en el resumen" 'anulación manual' \
