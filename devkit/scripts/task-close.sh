@@ -59,7 +59,7 @@ modo_actual() {
 # llama siempre que esta card pasa a Hecha, tenga o no Épica, cierre o no la
 # Épica -cola.sh mira el proyecto entero, no solo las hermanas de una Épica.
 # Idempotente: `cola.sh` (sin argumento) no devuelve nada si ya hay una card
-# `En progreso`, `Revisión automática` o `Lista para merge` en el proyecto, o
+# `En progreso` o `Revisión automática` en el proyecto, o
 # un `task-start` vivo para una card en `Lista` -la guarda vive en cola.sh, no
 # aquí.
 #

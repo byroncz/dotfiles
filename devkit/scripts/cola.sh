@@ -9,7 +9,8 @@
 #   cola.sh --lista  las primeras diez en ese orden (Clave, grupo y título), y
 #                    las cards en Lista que no corren, con el motivo
 #   cola.sh --espera cuántas cards en Lista son ejecutables, retenidas y
-#                    excluidas, separadas por tabulador (lo usa `--estado`)
+#                    excluidas, y la card sin mergear que detiene la cola (o
+#                    `-`), separadas por tabulador (lo usa `--estado`)
 #   cola.sh --test   autoprueba con fixtures, sin red
 #
 # Orden fijo, hasta cuatro grupos (DEVKIT-128: Backlog se drena siempre que
@@ -62,18 +63,18 @@
 # stderr: `watch.sh` y `task-close.sh` lo llaman con `2>&1` y toman toda la
 # salida como la Clave.
 #
-# `cola.sh` (sin argumento) no imprime nada si hay una Tarea `En progreso`,
-# `Revisión automática` o `Lista para merge` en el proyecto, o un `task-start`
-# vivo para una card en `Lista` (misma detección de `ps` que task-next.sh).
-# `Lista para merge` corta porque su rama todavía no está en `main`
-# (DEVKIT-469): una card arrancada entonces ramificaría sin esos cambios y
-# chocaría al mergear. La cola vuelve a entregar cuando esa card queda `Hecha`,
-# así que sin el humano presente el bucle avanza solo hasta la primera card
-# que espera su aprobación. Una Épica En progreso no cuenta: solo lo está porque task-begin.sh se lo aplicó junto
-# con su primera hija (DEVKIT-109), y es esa hija -una Tarea- la que refleja
-# si hay trabajo en curso. `--lista` no aplica este corte: es una foto de la
-# cola completa, útil para ver qué sigue aunque algo esté corriendo ahora
-# mismo (mismo trato que --tablero frente a --estado).
+# `cola.sh` (sin argumento) no imprime nada si hay una Tarea `En progreso` o
+# `Revisión automática` en el proyecto, o un `task-start` vivo para una card en
+# `Lista` (misma detección de `ps` que task-next.sh): una sola card en
+# desarrollo a la vez. Una card en `Lista para merge` no corta (DEVKIT-474):
+# solo retiene a las que la declaran en `Depende de`, porque no está `Hecha`.
+# Varias ramas pueden quedar abiertas sobre el mismo `main`; un choque que se
+# conozca de antemano se evita declarando la dependencia. Una Épica En progreso
+# no cuenta: solo lo está porque task-begin.sh se lo aplicó junto con su primera
+# hija (DEVKIT-109), y es esa hija -una Tarea- la que refleja si hay trabajo en
+# curso. `--lista` no aplica este corte: es una foto de la cola completa, útil
+# para ver qué sigue aunque algo esté corriendo ahora mismo (mismo trato que
+# --tablero frente a --estado).
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS="${DEVKIT_WS:-/workspace}"
@@ -114,8 +115,9 @@ criterios_definidos() {  # criterios_definidos <page_id>
 
 # Caché de la pasada (DEVKIT-468). En disco y no en un arreglo porque
 # `armar_cola` y compañía corren dentro de `$(...)`, y un subshell no devuelve
-# variables. Guarda <id>.json (leída), <id>.ilegible (no se pudo) y `raices`,
-# las cards cuyas dependencias se miraron (de ahí parte la busca de ciclos).
+# variables. Guarda <id>.json (leída), <id>.ilegible (no se pudo), `raices`,
+# las cards cuyas dependencias se miraron (de ahí parte la busca de ciclos), y
+# `retenidas`, las candidatas que `dependencias_hechas` dejó fuera de la cola.
 CACHE=""
 iniciar_cache() {
   CACHE=$(mktemp -d) || { err "no pude crear la caché temporal"; exit 1; }
@@ -155,7 +157,10 @@ dependencias_hechas() {  # dependencias_hechas <card JSON>
     [ -n "$dep" ] || continue
     pagina=$(leer_pagina "$dep" "$id"); rc=$?
     [ "$rc" -eq 0 ] || return "$rc"
-    [ "$(jq -r '.estado // empty' <<<"$pagina")" = "Hecha" ] || return 1
+    if [ "$(jq -r '.estado // empty' <<<"$pagina")" != "Hecha" ]; then
+      printf '%s\n' "$item" >>"$CACHE/retenidas"
+      return 1
+    fi
   done < <(jq -r '.depende[]? // empty' <<<"$item")
   return 0
 }
@@ -504,7 +509,7 @@ modo_siguiente() {
   codigo=$(project_code)
   [ -n "$codigo" ] || { err "no encuentro \"project\" en $WS/.devkit/devkit.toml"; exit 1; }
   activas=$("$NOTION" activas "$codigo" 2>&1) || { err "no pude leer Notion: $activas"; exit 1; }
-  en_curso=$(jq -r '[.[] | select(.nivel == "Tarea" and (.estado == "En progreso" or .estado == "Revisión automática" or .estado == "Lista para merge"))] | length' <<<"$activas")
+  en_curso=$(jq -r '[.[] | select(.nivel == "Tarea" and (.estado == "En progreso" or .estado == "Revisión automática"))] | length' <<<"$activas")
   [ "$en_curso" -eq 0 ] || exit 0
   task_start_vivo "$activas" && exit 0
   cola=$(armar_cola "$activas") || exit 1
@@ -561,18 +566,60 @@ seccion_lista() {  # seccion_lista <JSON> <clase> <encabezado>
   done <<<"$filas"
 }
 
-# "<ejecutables>\t<retenidas>\t<excluidas>" de las cards en Lista, para la
-# fila "(en espera)" de `--estado` (DEVKIT-467). No arma la cola: así no paga
-# las consultas de Backlog. Las Épicas no cuentan como excluidas: una Épica en
-# Lista no es una card a la que le falte un dato.
+# La Clave de la card en `Lista para merge` cuyo merge destraba a alguna
+# candidata de la cola: todo lo que a esa candidata le falta está esperando el
+# merge. Vacío si ninguna. Lee las candidatas que dejó `armar_cola` en la
+# caché; devuelve 2 si Notion no responde.
+merge_que_frena() {
+  local item id dep pagina rc clave otra
+  [ -f "$CACHE/retenidas" ] || return 0
+  while IFS= read -r item; do
+    id=$(jq -r '.id' <<<"$item")
+    clave=""
+    otra=""
+    while IFS= read -r dep; do
+      [ -n "$dep" ] || continue
+      pagina=$(leer_pagina "$dep" "$id"); rc=$?
+      [ "$rc" -ne 2 ] || return 2
+      [ "$rc" -eq 0 ] || { otra=si; continue; }
+      case "$(jq -r '.estado // empty' <<<"$pagina")" in
+        Hecha) ;;
+        "Lista para merge") [ -n "$clave" ] || clave=$(jq -r --arg id "$dep" '.clave // $id' <<<"$pagina") ;;
+        *) otra=si ;;
+      esac
+    done < <(jq -r '.depende[]? // empty' <<<"$item")
+    if [ -z "$otra" ] && [ -n "$clave" ]; then
+      printf '%s' "$clave"
+      return 0
+    fi
+  done <"$CACHE/retenidas"
+}
+
+# "<ejecutables>\t<retenidas>\t<excluidas>\t<Clave o ->" para la fila "(en
+# espera)" de `--estado` (DEVKIT-467). Los tres números cuentan las cards en
+# Lista; las Épicas no cuentan como excluidas: una Épica en Lista no es una
+# card a la que le falte un dato. La Clave es la card sin mergear que detiene la
+# cola (DEVKIT-474): solo sale si no hay nada que tomar, ni en Lista ni en
+# Backlog. La cola -con sus consultas de Backlog- se arma únicamente cuando no
+# hay ejecutables y alguna card espera el merge.
 modo_espera() {
-  local codigo clasificadas
+  local codigo clasificadas cuentas activas cola frena=""
   iniciar_cache
   codigo=$(project_code)
   [ -n "$codigo" ] || { err "no encuentro \"project\" en $WS/.devkit/devkit.toml"; exit 1; }
   clasificadas=$(clasificar_lista "$codigo") || exit 1
-  jq -r 'def n($c): map(select(.clase == $c)) | length;
-    "\(n("ejecutable"))\t\(n("retenida"))\t\(map(select(.nivel != "Épica")) | n("excluida"))"' <<<"$clasificadas"
+  cuentas=$(jq -r 'def n($c): map(select(.clase == $c)) | length;
+    "\(n("ejecutable"))\t\(n("retenida"))\t\(map(select(.nivel != "Épica")) | n("excluida"))"' <<<"$clasificadas")
+  if [ "${cuentas%%$'\t'*}" -eq 0 ]; then
+    activas=$("$NOTION" activas "$codigo" 2>&1) || { err "no pude leer Notion: $activas"; exit 1; }
+    if jq -e 'any(.[]; .nivel == "Tarea" and .estado == "Lista para merge")' <<<"$activas" >/dev/null; then
+      cola=$(armar_cola "$activas") || exit 1
+      if [ "$cola" = '[]' ]; then
+        frena=$(merge_que_frena) || exit 1
+      fi
+    fi
+  fi
+  printf '%s\t%s\n' "$cuentas" "${frena:--}"
 }
 
 run_tests() {
@@ -678,7 +725,7 @@ DEVKIT-90
 DEVKIT-91" \
     "$(sed '/^$/,$d' <<<"$got" | cut -d' ' -f1)"
   check "--espera: ejecutables, retenidas y excluidas (sin contar la Épica)" \
-    "$(printf '3\t1\t1')" "$(env "${entorno[@]}" bash "$HERE/cola.sh" --espera)"
+    "$(printf '3\t1\t1\t-')" "$(env "${entorno[@]}" bash "$HERE/cola.sh" --espera)"
   check "--lista: el grupo de una hija es la Clave de su Épica" si \
     "$(grep 'DEVKIT-51' <<<"$got" | grep -q 'DEVKIT-50' && echo si || echo no)"
   check "--lista: el grupo de una suelta es (sin Épica)" si \
@@ -725,20 +772,14 @@ FIN
   got=$(env DEVKIT_NOTION_BIN="$notion_en_curso" DEVKIT_WS="$ws" DEVKIT_PS_BIN="$ps_libre" bash "$HERE/cola.sh")
   check "nada con una card En progreso en el proyecto" "" "$got"
 
-  # DEVKIT-469: una card en Lista para merge también corta la entrega -su rama
-  # aún no está en main-, pero no la visibilidad: --lista sigue completa.
+  # DEVKIT-474: una card en Lista para merge no corta la entrega a las que no
+  # dependen de ella.
   local espera="$tmp/espera-merge"
   mkdir -p "$espera"
   jq -c '. + [{"clave":"DEVKIT-93","estado":"Lista para merge","nivel":"Tarea"}]' \
     "$tmp/activas.json" >"$espera/activas.json"
   got=$(env "${entorno[@]}" FAKE_DIR="$espera" bash "$HERE/cola.sh")
-  check "nada con una card en Lista para merge en el proyecto" "" "$got"
-  got=$(env "${entorno[@]}" FAKE_DIR="$espera" bash "$HERE/cola.sh" --lista)
-  check "--lista muestra la cola completa con una card en Lista para merge" \
-    "DEVKIT-51
-DEVKIT-90
-DEVKIT-91" \
-    "$(sed '/^$/,$d' <<<"$got" | cut -d' ' -f1)"
+  check "con una card en Lista para merge entrega la que no depende de ella" "DEVKIT-51" "$got"
 
   # Un task-start vivo para una card en Lista corta igual, sin necesidad de
   # que nada esté todavía En progreso (misma detección que task-next.sh).
@@ -902,20 +943,65 @@ DEVKIT-310" \
   got=$(env DEVKIT_NOTION_BIN="$notion_backlog" DEVKIT_WS="$ws_clave_vieja" DEVKIT_PS_BIN="$ps_libre" bash "$HERE/cola.sh")
   check "cola.backlog en un devkit.toml viejo se ignora sin error, Backlog se drena igual" "DEVKIT-301" "$got"
 
-  # DEVKIT-469: esperando un merge, la cola tampoco toma de Backlog -no mueve
-  # ni comenta ninguna card, solo lee las activas-.
-  local llamadas_espera="$tmp/llamadas-espera"
+  # DEVKIT-474: esperando un merge ajeno, la cola sigue drenando Backlog.
   local notion_espera="$tmp/notion-espera"
   cat >"$notion_espera" <<FIN
 #!/usr/bin/env bash
-echo "\$*" >>"$llamadas_espera"
-[ "\$1 \$2" = "activas DEVKIT" ] && echo '[{"clave":"DEVKIT-93","estado":"Lista para merge","nivel":"Tarea"}]'
+case "\$1 \$2" in
+  "activas DEVKIT") echo '[{"clave":"DEVKIT-93","estado":"Lista para merge","nivel":"Tarea"}]' ;;
+  *) exec "$notion_backlog" "\$@" ;;
+esac
 FIN
   chmod +x "$notion_espera"
-  got=$(env DEVKIT_NOTION_BIN="$notion_espera" DEVKIT_WS="$ws" DEVKIT_PS_BIN="$ps_libre" bash "$HERE/cola.sh")
-  check "Backlog: con una card en Lista para merge no entrega nada" "" "$got"
-  check "Backlog: con una card en Lista para merge solo lee las activas" \
-    "activas DEVKIT" "$(cat "$llamadas_espera")"
+  local env_espera=(DEVKIT_NOTION_BIN="$notion_espera" DEVKIT_WS="$ws" DEVKIT_PS_BIN="$ps_libre")
+  got=$(env "${env_espera[@]}" bash "$HERE/cola.sh")
+  check "Backlog: con una card en Lista para merge entrega la de Backlog" "DEVKIT-301" "$got"
+  check "--espera: con trabajo libre en Backlog no nombra ninguna card" \
+    "$(printf '0\t0\t0\t-')" "$(env "${env_espera[@]}" bash "$HERE/cola.sh" --espera)"
+
+  # DEVKIT-474: DEVKIT-41 declara en Depende de a DEVKIT-40, en Lista para
+  # merge. La cola no la entrega, --lista la retiene y --espera nombra la card
+  # que frena. Con FAKE_LIBRE, DEVKIT-42 (sin dependencia) sí corre; con
+  # FAKE_OTRA, a DEVKIT-41 le falta además otra card y aprobar no la libera.
+  local notion_depende="$tmp/notion-depende"
+  cat >"$notion_depende" <<'FIN'
+#!/usr/bin/env bash
+dep='["card-40"]'
+[ -z "${FAKE_OTRA:-}" ] || dep='["card-40","card-43"]'
+filas=$(jq -nc --argjson dep "$dep" --arg libre "${FAKE_LIBRE:-}" '
+  [{id: "card-41", numero: 41, clave: "DEVKIT-41", nivel: "Tarea", estado: "Lista",
+    prioridad: "alta", orden: 1, agente: "claude", padre: [], depende: $dep}]
+  + if $libre == "" then [] else
+    [{id: "card-42", numero: 42, clave: "DEVKIT-42", nivel: "Tarea", estado: "Lista",
+      prioridad: "baja", orden: 2, agente: "claude", padre: [], depende: []}] end')
+case "$1 $2" in
+  "activas DEVKIT")
+    echo '[{"clave":"DEVKIT-40","estado":"Lista para merge","nivel":"Tarea"}]' ;;
+  "sueltas DEVKIT"|"en-lista DEVKIT")
+    if [ -n "${FAKE_BACKLOG:-}" ]; then echo '[]'; else echo "$filas"; fi ;;
+  "sueltas-backlog DEVKIT")
+    if [ -z "${FAKE_BACKLOG:-}" ]; then echo '[]'; else jq -c 'map(.estado = "Backlog")' <<<"$filas"; fi ;;
+  "criterios "*) echo "criterio definido" ;;
+  "pagina card-40") echo '{"clave":"DEVKIT-40","estado":"Lista para merge"}' ;;
+  "pagina card-43") echo '{"clave":"DEVKIT-43","estado":"Bloqueada"}' ;;
+  *) echo '[]' ;;
+esac
+FIN
+  chmod +x "$notion_depende"
+  local env_dep=(DEVKIT_NOTION_BIN="$notion_depende" DEVKIT_WS="$ws" DEVKIT_PS_BIN="$ps_libre")
+  got=$(env "${env_dep[@]}" bash "$HERE/cola.sh")
+  check "depende de una card en Lista para merge: la cola no la entrega" "" "$got"
+  got=$(env "${env_dep[@]}" bash "$HERE/cola.sh" --lista)
+  check "depende de una card en Lista para merge: --lista la retiene" \
+    "DEVKIT-41    depende de DEVKIT-40 (Lista para merge)" "$(grep '^DEVKIT-41' <<<"$got")"
+  check "--espera: nombra la card sin mergear que detiene la cola" \
+    "$(printf '0\t1\t0\tDEVKIT-40')" "$(env "${env_dep[@]}" bash "$HERE/cola.sh" --espera)"
+  check "--espera: con otra card libre no nombra ninguna" \
+    "$(printf '1\t1\t0\t-')" "$(env "${env_dep[@]}" FAKE_LIBRE=1 bash "$HERE/cola.sh" --espera)"
+  check "--espera: si además falta otra dependencia, aprobar no la libera" \
+    "$(printf '0\t1\t0\t-')" "$(env "${env_dep[@]}" FAKE_OTRA=1 bash "$HERE/cola.sh" --espera)"
+  check "--espera: lo único en Backlog depende de la card sin mergear" \
+    "$(printf '0\t0\t0\tDEVKIT-40')" "$(env "${env_dep[@]}" FAKE_BACKLOG=1 bash "$HERE/cola.sh" --espera)"
 
   # H1 de pr-review (DEVKIT-122), segunda pasada: la Épica ya está en Lista
   # -como quedaría tras la pasada de arriba- y trae una hija en Lista
@@ -1059,7 +1145,7 @@ FIN
   check "--lista: las cuatro cards en Lista aparecen una sola vez" 4 \
     "$(grep -cE '^DEVKIT-6[0-3] ' <<<"$got")"
   check "--espera: sin ejecutables, una retenida y tres excluidas" \
-    "$(printf '0\t1\t3')" "$(env "${env_ret[@]}" bash "$HERE/cola.sh" --espera)"
+    "$(printf '0\t1\t3\t-')" "$(env "${env_ret[@]}" bash "$HERE/cola.sh" --espera)"
 
   # Más de diez cards en Lista: ninguna se recorta de --lista.
   local notion_muchas="$tmp/notion-muchas"
