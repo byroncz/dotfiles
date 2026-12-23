@@ -77,8 +77,8 @@
 #
 # El estado del ciclo vive en GitHub, en los marcadores de reviews y
 # comentarios del PR (<!-- devkit-review -->, <!-- devkit-fix -->,
-# <!-- devkit-doc -->, <!-- devkit-block -->, <!-- devkit-closed -->): un
-# rebuild no lo pierde.
+# <!-- devkit-doc -->, <!-- devkit-block -->, <!-- devkit-resume -->,
+# <!-- devkit-closed -->): un rebuild no lo pierde.
 # /run/devkit/launched (tmpfs) solo evita relanzar lo mismo dentro de una vida
 # del contenedor; cada skill es idempotente, así que repetir tras un rebuild no
 # daña, pero cuesta dinero y tiempo: por eso el cierre también deja marcador.
