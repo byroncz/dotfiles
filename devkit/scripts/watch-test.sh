@@ -627,13 +627,15 @@ check_igual "tras el éxito, la clave queda marcada como un lanzamiento normal" 
 # nivel del reintento se agenda desde el subshell del nivel anterior, así que
 # el `wait` del hook solo alcanza al primero: se sondea el resto.
 TRANSIENT_WAITS_OVERRIDE=1,1,1 corre_doble 9 "API Error: 529 Overloaded"
-if ! esperar_llamadas 4; then
+# 30 s de tope: tres esperas de 1 s más cuatro ejecuciones no caben en los 5 s
+# por defecto con la máquina cargada; sale en cuanto llega la cuarta llamada.
+if ! esperar_llamadas 4 300; then
   printf 'FAIL %-58s no llegó a las 4 llamadas\n' "cuatro intentos en total (uno más tres reintentos)"
   fail=1
 fi
 # Espera la línea del tope en vez de un `sleep` fijo: run_skill sigue
 # trabajando (ALARMA, work_state) después de la 4a llamada.
-for ((i = 0; i < 50; i++)); do
+for ((i = 0; i < 300; i++)); do
   grep -qE 'sin más reintentos por error transitorio de la API' "$OUT" 2>/dev/null && break
   sleep 0.1
 done
