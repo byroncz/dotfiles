@@ -31,6 +31,8 @@ COLA="${DEVKIT_COLA_BIN:-$HERE/cola.sh}"
 TASK_DOCUMENT="${DEVKIT_TASK_DOCUMENT_BIN:-$HERE/task-document.sh}"
 GH="${DEVKIT_GH_BIN:-gh}"
 LOCK="${DEVKIT_LOCK:-$RUN_DIR/skill.lock}"
+# Mismo archivo que `COLA_LOCK` de watch.sh (DEVKIT-472).
+COLA_LOCK="${DEVKIT_COLA_LOCK:-$RUN_DIR/cola.lock}"
 WATCH_LOG="${DEVKIT_WATCH_LOG:-$RUN_DIR/watch.log}"
 HOY="${DEVKIT_HOY:-$(date +%F)}"
 # Interruptor de tres posiciones (DEVKIT-136/DEVKIT-137), mismo archivo que
@@ -61,14 +63,14 @@ modo_actual() {
 # Idempotente: `cola.sh` (sin argumento) no devuelve nada si ya hay una card
 # `En progreso` o `Revisión automática` en el proyecto, o
 # un `task-start` vivo para una card en `Lista` -la guarda vive en cola.sh, no
-# aquí.
+# aquí. Si el bucle está lanzando a la vez, los separa `$COLA_LOCK`.
 #
 # Guarda de modo (DEVKIT-137, H1 de la revisión sobre el PR #103): un merge
 # en pausa o en alto no debe arrancar la siguiente card, aunque la card que
 # se está cerrando sí termine su cierre normal (Hecha, Documentación,
 # marcador, limpieza). Sin esta guarda, `check_merged_prs` -> `close_pr` ->
 # este script llamaba a cola.sh y lanzaba `task-start` igual en pausa.
-lanzar_cola() {  # lanzar_cola <n>
+elegir_y_lanzar() {  # elegir_y_lanzar <n>; solo desde `lanzar_cola`
   local n=$1 siguiente out rc estado sucio otros motivo modo
   modo=$(modo_actual)
   if [ "$modo" != trabajo ]; then
@@ -96,7 +98,8 @@ lanzar_cola() {  # lanzar_cola <n>
     printf '%s cola-%s espera: %s\n' "$(date +%FT%T%:z)" "$n" "$motivo" >>"$WATCH_LOG"
     return 0
   fi
-  out=$("$DEVKIT_RUN" task-start "$siguiente" 2>&1)
+  # `7>&-`: el worker sobrevive a esta función y no debe heredar `$COLA_LOCK`.
+  out=$("$DEVKIT_RUN" task-start "$siguiente" 2>&1 7>&-)
   rc=$?
   printf '%s\n' "$out" >"$RUN_DIR/cola-$n.log"
   estado=terminado
@@ -105,6 +108,21 @@ lanzar_cola() {  # lanzar_cola <n>
     "$(date +%FT%T%:z)" "$n" "$estado" "$siguiente" "$(printf '%s' "$out" | tail -1 | cut -c1-160)" >>"$WATCH_LOG"
   [ "$rc" -eq 0 ] || printf '%s ALARMA: cola-%s terminó con error (rc=%s); ver %s/cola-%s.log\n' \
     "$(date +%FT%T%:z)" "$n" "$rc" "$RUN_DIR" "$n" >>"$WATCH_LOG"
+}
+
+# Quien no consigue el candado cede: el bucle ya está lanzando, y si no
+# llegó a ver esta card Hecha lo reintenta en su pasada siguiente. Misma
+# función que en watch.sh, con la explicación completa allí.
+lanzar_cola() {  # lanzar_cola <n>
+  {
+    if flock -n 7; then
+      elegir_y_lanzar "$1"
+      flock -u 7
+    else
+      printf '%s cola-%s cede: otro proceso ya está eligiendo y lanzando la siguiente card\n' \
+        "$(date +%FT%T%:z)" "$1" >>"$WATCH_LOG"
+    fi
+  } 7>"$COLA_LOCK"
 }
 
 clave="${1:-}"
