@@ -1584,6 +1584,20 @@ escenario dev; corre reset-workspace
 check        "reset: compose.yaml sin volumen, se niega" 1 "$ESTADO"
 check_salida "reset: compose.yaml sin volumen, lo explica" "no declara el volumen"
 check_docker "reset: compose.yaml sin volumen, no toca nada" no 'volume rm|compose '
+# El aviso de versión del arranque, con el bloque real de entrypoint.sh.
+aviso_version() {  # aviso_version <template del checkout> <versión de la imagen>
+  mkdir -p "$TMP/aviso/.devkit"
+  printf '[devkit]\ntemplate = "%s"\n' "$1" > "$TMP/aviso/.devkit/devkit.toml"
+  WS="$TMP/aviso" DEVKIT_VERSION="$2" DEVKIT_PROJECT=p bash -c '
+    warn() { echo "$*"; }
+    eval "$(sed -n "/^# --- 5. Versión/,/^# --- 6. Sandbox/p" "$1")"' bash "$DEVKIT_TEST_ENTRYPOINT" >"$OUT" 2>&1
+}
+aviso_version 0.9.0 0.10.0
+check_salida "arranque: checkout atrasado, pide git pull" "haz .git pull. en"
+check        "arranque: checkout atrasado, no manda a devkit update" no \
+             "$(grep -q 'devkit update' "$OUT" && echo si || echo no)"
+aviso_version 0.10.0 0.9.0
+check_salida "arranque: imagen atrasada, pide devkit update" "ejecuta .devkit update p."
 unset DEVKIT_TEST_REPO DEVKIT_TEST_ENTRYPOINT
 
 # --- devkit code -------------------------------------------------------------

@@ -243,7 +243,15 @@ TOML="$WS/.devkit/devkit.toml"
 if [ -f "$TOML" ]; then
   toml_template="$(sed -n 's/^template[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$TOML" | head -1)"
   if [ -n "$toml_template" ] && [ "$toml_template" != "${DEVKIT_VERSION:-dev}" ]; then
-    warn "el repo pide template ${toml_template}; ejecuta \`devkit update ${DEVKIT_PROJECT:-<proyecto>}\`"
+    # DEVKIT-478: con /workspace en un volumen, tras `devkit update` el
+    # checkout conserva el `template` viejo hasta el `git pull`. Si pide menos
+    # que la imagen, lo atrasado es el checkout: `devkit update` no lo arregla.
+    if [[ "$toml_template" == [0-9]* && "${DEVKIT_VERSION:-dev}" == [0-9]* ]] \
+       && printf '%s\n' "$toml_template" "$DEVKIT_VERSION" | sort -V -C; then
+      warn "el checkout de $WS pide template ${toml_template} y la imagen es ${DEVKIT_VERSION}; haz \`git pull\` en $WS"
+    else
+      warn "el repo pide template ${toml_template}; ejecuta \`devkit update ${DEVKIT_PROJECT:-<proyecto>}\`"
+    fi
   fi
 fi
 
