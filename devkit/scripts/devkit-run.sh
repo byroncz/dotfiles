@@ -4784,6 +4784,17 @@ run_tests() {
   ESPERA_CACHE="$tmp/espera-global/espera.cache"
   ESPERA_LOCK="$tmp/espera-global/espera.lock"
 
+  # Git propio (DEVKIT-488): las pruebas crean repos, y la identidad y la rama
+  # por defecto de quien corre `--test` no pueden decidir el resultado. Un
+  # runner de CI no trae ninguna de las dos.
+  printf '[user]\n\tname = prueba\n\temail = prueba@example.invalid\n[init]\n\tdefaultBranch = main\n' \
+    >"$tmp/gitconfig"
+  export GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1
+  # Y su propio directorio de estado: un caso que no fije el suyo escribía en
+  # el /run/devkit del contenedor, y donde no existe (CI) no llegaba a correr.
+  export DEVKIT_RUN_DIR="$tmp/run-defecto"
+  mkdir -p "$DEVKIT_RUN_DIR"
+
   # Dobles de notion.sh y gh para la ronda (DEVKIT-61). Responden desde
   # $RONDA_DIR: `card-<Clave>.json`, `pr-view.json` (comentarios del PR) y
   # `pr-list.json`; sin archivo, fallan como un servicio caído. Se exportan
@@ -7102,7 +7113,17 @@ FIN
   h1_tenedor=$!
   sleep 0.1  # deja que el subshell tome el candado y arranque su claude -p ajeno
   rm -f "$tmp/bloqueo.args"
-  env "${tb_env[@]}" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" \
+  # Un `ps` que solo enseña los `claude -p` de esta prueba (DEVKIT-488): quien
+  # corre la suite puede ser un agente, y el worker nace con `setsid`, así que
+  # ese `claude -p` no es su ancestro y se tomaba por ajeno.
+  mkdir -p "$tb_dir/bin"
+  cat >"$tb_dir/bin/ps" <<FIN
+#!/usr/bin/env bash
+[ "\$1" = -eo ] || exec $(command -v ps) "\$@"
+$(command -v ps) "\$@" | awk -v propio='$tb_dir' '!/claude/ || index(\$0, propio)'
+FIN
+  chmod +x "$tb_dir/bin/ps"
+  env "${tb_env[@]}" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" PATH="$tb_dir/bin:$PATH" \
     bash "$HERE/devkit-run.sh" task-start DEVKIT-9095 >/dev/null 2>&1
   wait "$h1_tenedor" 2>/dev/null
   espera=0
@@ -10405,10 +10426,14 @@ FIN
   chmod +x "$doble_lento"
   out_seguir="$tmp/seguir-ctrlc.out"
   : >"$out_seguir"
+  # Un `&` de un shell no interactivo puede entregar SIGINT ignorado, y bash
+  # no deja atrapar una señal que llegó así: perl le devuelve la disposición
+  # por defecto antes del `exec` (DEVKIT-488).
   (
     DEVKIT_CLAUDE_BIN="$doble_lento" DEVKIT_RUN_DIR="$tmp/run" DEVKIT_WS="$tmp" \
       DEVKIT_ROLES_FILE="$tmp/roles.toml" DEVKIT_FRONTERA_CACHE_DIR="$tmp/run/frontera" \
       DEVKIT_ESTADO_INTERVALO=1 DEVKIT_ARRANQUE_ESPERA=1 \
+      exec perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' \
       bash "$HERE/devkit-run.sh" --seguir task-start DEVKIT-98 >"$out_seguir" 2>&1
   ) &
   pid_seguir=$!
