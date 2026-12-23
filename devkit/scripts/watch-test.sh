@@ -2933,13 +2933,21 @@ check_igual "sesión: con otra causa y el bucle caído, --estado no promete un r
   "$(grep -c '^ALERTA: Claude no responde: API Error: 529 overloaded; bucle parado, nadie reintenta (hace' <<<"$ses_estado") $(grep -c '(en espera).*Claude no responde' <<<"$ses_estado") $(grep -c 'reintenta solo' <<<"$ses_estado")"
 # SIN SEÑAL con el bucle vivo (H9): en alto y sin GH_TOKEN `pasada` corre la
 # sonda pero no da el tick, así que la alerta no afirma que esté parado ni que
-# reintente.
+# reintente. Cada caso aísla su causa (H10): en alto hay token y un `gh` doble,
+# así solo el modo puede suprimir el tick.
+mkdir -p "$SES/bin"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$SES/bin/gh"
+chmod +x "$SES/bin/gh"
 : >"$SES/sobrecarga"
 for ses_caso in alto sin-token; do
   sed -i '/ consultando GitHub$/d' "$SES/run/watch.log"
-  [ "$ses_caso" != alto ] || echo alto >"$SES/run/modo"
+  ses_token=(-u GH_TOKEN)
+  if [ "$ses_caso" = alto ]; then
+    echo alto >"$SES/run/modo"
+    ses_token=(GH_TOKEN=x PATH="$SES/bin:$PATH")
+  fi
   ses_antes=$(llamadas_ses)
-  env -u GH_TOKEN "${ses_env[@]}" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" \
+  env "${ses_token[@]}" "${ses_env[@]}" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" \
     bash "$WATCH" --pasada >"$SES/pasada.out" 2>&1
   check_igual "sesión, $ses_caso: la pasada corre la sonda y no da el tick" "1 0" \
     "$(($(llamadas_ses) - ses_antes)) $(cat "$SES/pasada.out" "$SES/run/watch.log" | grep -c 'consultando GitHub$')"
