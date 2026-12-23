@@ -481,9 +481,11 @@ NOTION_CHECK="${DEVKIT_NOTION_CHECK:-1}"
 # `DEVKIT_OAUTH_PORT`, por defecto 54545; el plugin de Notion vuelve a ese
 # puerto tras el OAuth, distinto por proyecto desde DEVKIT-155; sin la
 # variable usa uno al azar que el proxy no espera). `TERM` queda fuera a propósito:
-# `claude -p` no es interactivo y no consulta `TERM`. `DEVKIT_PROJECT` y `DEVKIT_VERSION`
-# (compose.yaml) también quedan fuera: ninguna skill ni este script las lee.
-ENV_HEREDABLE="HOME PATH LANG LC_ALL TZ CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN GH_TOKEN HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy DISABLE_AUTOUPDATER MCP_OAUTH_CALLBACK_PORT"
+# `claude -p` no es interactivo y no consulta `TERM`. `DEVKIT_PROJECT` (compose.yaml)
+# sí pasa: una skill puede correr `task-close.sh`, y `claude-respaldo.sh` nombra
+# con ella la carpeta del bucket (DEVKIT-479). `DEVKIT_VERSION` queda fuera:
+# ninguna skill ni este script la lee.
+ENV_HEREDABLE="HOME PATH LANG LC_ALL TZ CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN GH_TOKEN HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy DISABLE_AUTOUPDATER MCP_OAUTH_CALLBACK_PORT DEVKIT_PROJECT"
 # En 0, `run_claude` vuelve al `claude -p` con el entorno completo heredado
 # (el comportamiento previo a DEVKIT-65): lo usa la autoprueba de otro
 # archivo (`watch-test.sh`) cuyos dobles de `claude` ya simulan estado propio

@@ -13,12 +13,14 @@
 # Sin gcloud ni llaves: el token sale del servidor de metadatos de la VM y es el
 # de su cuenta de servicio, que solo alcanza el bucket (infra/gcp/). Fuera de
 # esa VM no hay token: se avisa y sale con 1, sin romper nada a quien lo llama.
+# Lo mismo sin DEVKIT_PROJECT, que nombra la carpeta del bucket: suponer una
+# pisaría el respaldo de otro proyecto de la VM.
 # El nombre del bucket se deriva del proyecto de GCP, igual que en
 # proxy/entrypoint.sh e infra/gcp/main.tf.
 set -u
 
 DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-PROYECTO="${DEVKIT_PROJECT:-devkit}"
+PROYECTO="${DEVKIT_PROJECT:-}"
 METADATA="${DEVKIT_METADATA_URL:-http://metadata.google.internal/computeMetadata/v1}"
 ARCHIVOS=(.credentials.json .claude.json)
 
@@ -31,6 +33,10 @@ meta() {  # meta <ruta>
   curl -fsS --connect-timeout 5 --max-time 10 --retry 5 --retry-delay 2 \
     --retry-connrefused ${HTTP_PROXY:+--proxy "$HTTP_PROXY"} \
     -H 'Metadata-Flavor: Google' "$METADATA/$1" 2>/dev/null
+}
+
+con_proyecto() {
+  [ -n "$PROYECTO" ] || { err "falta DEVKIT_PROJECT: no se sube ni se baja nada"; return 1; }
 }
 
 # Deja TOKEN y BASE (URL de la carpeta de este proyecto en el bucket).
@@ -244,6 +250,18 @@ FIN
   correr restaurar; check "sin respaldo todavía: sale con 0" 0 $?
   mv "$tmp/bucket/guardado" "$tmp/bucket/p"
 
+  sin_proyecto() {  # sin_proyecto <args...>: como correr, sin DEVKIT_PROJECT
+    env -u DEVKIT_PROJECT FAKE="$tmp" PATH="$tmp/bin:$PATH" CLAUDE_CONFIG_DIR="$tmp/vol" \
+      bash "$yo" "$@" >"$tmp/salida" 2>&1
+  }
+  : >"$tmp/llamadas"
+  echo '{"v":"ajeno"}' >"$tmp/vol/.credentials.json"
+  sin_proyecto subir; check "sin DEVKIT_PROJECT: subir sale con 1" 1 $?
+  check "sin DEVKIT_PROJECT: avisa" 1 "$(grep -c 'falta DEVKIT_PROJECT' "$tmp/salida")"
+  sin_proyecto restaurar; check "sin DEVKIT_PROJECT: restaurar sale con 1" 1 $?
+  echo si | sin_proyecto restaurar --forzar; check "sin DEVKIT_PROJECT: forzar sale con 1" 1 $?
+  check "sin DEVKIT_PROJECT: ni consulta la red" 0 "$(wc -l <"$tmp/llamadas" | tr -d ' ')"
+
   echo '{"v":"vivo"}' >"$tmp/vol/.credentials.json"
   echo no | correr restaurar --forzar; check "forzar sin confirmar: sale con 1" 1 $?
   check "forzar sin confirmar: no toca nada" '{"v":"vivo"}' "$(vol .credentials.json)"
@@ -258,9 +276,9 @@ FIN
 }
 
 case "${1:-} ${2:-}" in
-  "subir ") subir ;;
-  "restaurar ") restaurar ;;
-  "restaurar --forzar") forzar ;;
+  "subir ") con_proyecto && subir ;;
+  "restaurar ") con_proyecto && restaurar ;;
+  "restaurar --forzar") con_proyecto && forzar ;;
   "--test ") autoprueba ;;
   *) echo "uso: claude-respaldo.sh subir | restaurar [--forzar] | --test" >&2; exit 64 ;;
 esac
