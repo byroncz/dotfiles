@@ -11,6 +11,13 @@
 #   cola.sh --espera cuántas cards en Lista son ejecutables, retenidas y
 #                    excluidas, y la card sin mergear que detiene la cola (o
 #                    `-`), separadas por tabulador (lo usa `--estado`)
+#   cola.sh --pendiente
+#                    qué trabajo hay, sin mover ninguna card (lo usa
+#                    `devkit-run --ocioso`, DEVKIT-459). Una línea por card:
+#                    `vuelo<TAB>Clave<TAB>Estado` por cada una En progreso o en
+#                    Revisión automática; sin ninguna, `cola<TAB>Clave<TAB>
+#                    Estado` de la siguiente; sin nada, `nada`. Sale con 1 si
+#                    no pudo consultar Notion
 #   cola.sh --test   autoprueba con fixtures, sin red
 #
 # Orden fijo, hasta cuatro grupos (DEVKIT-128: Backlog se drena siempre que
@@ -107,9 +114,14 @@ join_coma() {  # join_coma <elemento>...
 # de los grupos 1 y 2, que solo leen `Lista` -donde esa definición ya se dio
 # por buena al moverla ahí-, Backlog es la reserva donde puede seguir sin
 # terminar.
+# Si Notion falla, la card no se ofrece y queda la marca `criterios-fallidos`:
+# `--pendiente` la necesita para no confundir ese fallo con una cola vacía.
 criterios_definidos() {  # criterios_definidos <page_id>
   local id=$1 criterios
-  criterios=$("$NOTION" criterios "$id" 2>&1) || criterios=""
+  if ! criterios=$("$NOTION" criterios "$id" 2>&1); then
+    [ -z "$CACHE" ] || : >"$CACHE/criterios-fallidos"
+    criterios=""
+  fi
   [ -n "$criterios" ] && ! printf '%s' "$criterios" | grep -qiE 'pendientes? de definir'
 }
 
@@ -519,6 +531,34 @@ modo_siguiente() {
   origen=$(jq -r '.origen // empty' <<<"$elegido")
   [ "$origen" != "backlog" ] || tomar_de_backlog "$elegido" "$cola" || exit 1
   printf '%s\n' "$clave"
+}
+
+# La pregunta de `devkit-run --ocioso` (DEVKIT-459): ¿queda trabajo? A
+# diferencia de `modo_siguiente` no muta nada -una card de Backlog se informa,
+# no se toma- y cuenta como trabajo cualquier card En progreso o en Revisión
+# automática, sea cual sea su Nivel: ahí puede haber una card varada, con su
+# agente muerto. Un fallo de lectura que dejó una card fuera de la cola nunca
+# responde `nada`.
+modo_pendiente() {
+  local codigo activas vuelo cola ilegibles
+  iniciar_cache
+  codigo=$(project_code)
+  [ -n "$codigo" ] || { err "no encuentro \"project\" en $WS/.devkit/devkit.toml"; exit 1; }
+  activas=$("$NOTION" activas "$codigo" 2>&1) || { err "no pude leer Notion: $activas"; exit 1; }
+  vuelo=$(jq -er 'if type != "array" then error("no es una lista") else
+      [.[] | select(.estado == "En progreso" or .estado == "Revisión automática")
+       | "vuelo\t\(.clave)\t\(.estado)"] | join("\n") end' <<<"$activas" 2>/dev/null) ||
+    { err "respuesta de Notion ilegible (activas): $activas"; exit 1; }
+  if [ -n "$vuelo" ]; then printf '%s\n' "$vuelo"; return 0; fi
+  cola=$(armar_cola "$activas") || exit 1
+  if [ "$cola" != '[]' ]; then
+    jq -r '.[0] | "cola\t\(.clave)\t\(.estado)"' <<<"$cola"
+    return 0
+  fi
+  ilegibles=$(cd "$CACHE" && ls -- *.ilegible criterios-fallidos 2>/dev/null)
+  [ -z "$ilegibles" ] ||
+    { err "no pude leer de Notion una dependencia o los Criterios de una card"; exit 1; }
+  echo nada
 }
 
 modo_lista() {
@@ -1255,10 +1295,11 @@ FIN
 case "${1:-}" in
   --lista) modo_lista ;;
   --espera) modo_espera ;;
+  --pendiente) modo_pendiente ;;
   --test) run_tests ;;
   '') modo_siguiente ;;
   *)
-    err "uso: cola.sh [--lista|--espera|--test]"
+    err "uso: cola.sh [--lista|--espera|--pendiente|--test]"
     exit 64
     ;;
 esac
