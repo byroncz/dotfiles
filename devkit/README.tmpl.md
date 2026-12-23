@@ -202,9 +202,6 @@ Detalle y convenciones de cada transición:
 - **Bitwarden Secrets Manager**: único lugar de los secretos del proyecto. Un
   token en `~/.devkit/bws-token` del host los trae al arrancar a un `tmpfs`
   que muere con el contenedor.
-- **Dropbox**: respaldo continuo de `sandbox.local/`, vía `rclone`. Se
-  autoriza una vez con `dropbox-setup.sh`, que genera el secreto
-  `rclone_conf_b64`.
 ## Documentación
 
 Diseño, decisiones y la entrada de cada card: base

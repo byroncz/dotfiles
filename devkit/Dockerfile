@@ -15,7 +15,6 @@ ARG BASE_IMAGE=debian:trixie-slim
 FROM ${BASE_IMAGE}
 
 ARG GH_VERSION=2.100.0
-ARG RCLONE_VERSION=1.75.1
 ARG BWS_VERSION=2.1.0
 ARG STARSHIP_VERSION=1.24.2
 ARG USERNAME=dev
@@ -49,8 +48,8 @@ RUN apt-get update \
 RUN set -eux; \
     arch="$(uname -m)"; \
     case "$arch" in \
-      x86_64)  gh_arch=amd64; rc_arch=amd64; triple=x86_64-unknown-linux-gnu; st_triple=x86_64-unknown-linux-musl ;; \
-      aarch64) gh_arch=arm64; rc_arch=arm64; triple=aarch64-unknown-linux-gnu; st_triple=aarch64-unknown-linux-musl ;; \
+      x86_64)  gh_arch=amd64; triple=x86_64-unknown-linux-gnu; st_triple=x86_64-unknown-linux-musl ;; \
+      aarch64) gh_arch=arm64; triple=aarch64-unknown-linux-gnu; st_triple=aarch64-unknown-linux-musl ;; \
       *) echo "arquitectura no soportada: $arch" >&2; exit 1 ;; \
     esac; \
     tmp="$(mktemp -d)"; cd "$tmp"; \
@@ -58,10 +57,6 @@ RUN set -eux; \
     # GitHub CLI
     curl -fsSLo gh.tar.gz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${gh_arch}.tar.gz"; \
     tar -xzf gh.tar.gz; install -m 0755 "gh_${GH_VERSION}_linux_${gh_arch}/bin/gh" /usr/local/bin/gh; \
-    \
-    # rclone
-    curl -fsSLo rclone.zip "https://github.com/rclone/rclone/releases/download/v${RCLONE_VERSION}/rclone-v${RCLONE_VERSION}-linux-${rc_arch}.zip"; \
-    unzip -q rclone.zip; install -m 0755 "rclone-v${RCLONE_VERSION}-linux-${rc_arch}/rclone" /usr/local/bin/rclone; \
     \
     # Bitwarden Secrets Manager CLI
     curl -fsSLo bws.zip "https://github.com/bitwarden/sdk-sm/releases/download/bws-v${BWS_VERSION}/bws-${triple}-${BWS_VERSION}.zip"; \
@@ -72,7 +67,7 @@ RUN set -eux; \
     tar -xzf starship.tar.gz; install -m 0755 starship /usr/local/bin/starship; \
     \
     cd /; rm -rf "$tmp"; \
-    gh --version | head -1; rclone version | head -1; \
+    gh --version | head -1; \
     bws --version; starship --version | head -1
 
 # --- Plugins de zsh (en la imagen, no en el home) --------------------------

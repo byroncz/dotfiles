@@ -339,8 +339,8 @@ refresh_host_devkit() {  # refresh_host_devkit <target> <archivo-host-devkit.sh>
 }
 compose() { docker compose --project-directory "$dir" "$@"; }
 wait_ready() {
-  # En frío (Docker recién levantado, secretos, clonar, restaurar el sandbox
-  # desde Dropbox, instalar el plugin de Notion) el arranque puede tardar
+  # En frío (Docker recién levantado, secretos, clonar, instalar el
+  # plugin de Notion) el arranque puede tardar
   # varios minutos, no los segundos de un arranque en caliente: hasta 10 min,
   # medidos en tiempo real y no en número de intentos, que docker inspect y
   # docker exec ya alargan un poco en cada vuelta. Mientras espera, la última
@@ -407,7 +407,7 @@ confirm() {  # confirm [detalle-extra, para el aviso de FUENTE_DIFIERE]
     printf 'Se destruye el contenedor actual. /workspace se conserva; lo escrito fuera de él y de los demás volúmenes se pierde. Escribe "si": '
   else
     primer_volumen && aviso_primer_volumen
-    printf 'Se destruye el contenedor actual. Lo no committeado fuera de sandbox.local se pierde. Escribe "si": '
+    printf 'Se destruye el contenedor actual. Lo no committeado de /workspace, sandbox.local incluido, se pierde. Escribe "si": '
   fi
   read -r ok; [ "$ok" = "si" ]
 }
@@ -503,9 +503,7 @@ guarda_reset() {
   sin_comprobar "si hay una card en curso (no respondió Notion o falta 'project' en .devkit/devkit.toml)"
 }
 # Lo que corre dentro del contenedor para decir qué se pierde; $1 es el
-# workspace y $2 el log del sync. `.restored` solo dice que hubo respaldo
-# alguna vez y sobrevive en el volumen: para prometerlo hacen falta además el
-# sync vivo y sin fallos. El patrón [s]ync evita que pgrep halle este guion.
+# workspace.
 LISTAR_PERDIDAS='
 cd "$1" 2>/dev/null || exit 1
 lista() {
@@ -524,33 +522,21 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
   s=$(git stash list 2>/dev/null) || s=$ilegible
   lista "Stashes" "$s"
   s=$(git status --porcelain --ignored 2>/dev/null | sed -n "s/^!! //p" | grep -v "^sandbox\.local/")
-  lista "Ignorados por git (incluye *.local sin respaldo)" "$s"
+  lista "Ignorados por git (incluye *.local)" "$s"
 else
   echo "  git no puede leer /workspace: asume que se pierde todo lo que hay dentro"
 fi
-duda=""
-if [ ! -f sandbox.local/.restored ]; then
-  duda="SIN respaldo, se pierde entero"
-elif ! pgrep -f "[s]ync-sandbox[.]sh" >/dev/null 2>&1; then
-  duda="puede NO estar respaldado: el sync no está corriendo"
-elif [ ! -r "$2" ] || grep -q "sync fall" "$2"; then
-  duda="puede NO estar respaldado: el sync registra fallos (ver $2)"
-fi
-if [ -z "$duda" ]; then
-  echo "  sandbox.local: se restaura desde Dropbox; lo escrito en el último minuto puede no haber subido"
-else
-  echo "  sandbox.local: $duda"
-  s=$(find sandbox.local -type f ! -name .restored ! -name .last-sync 2>/dev/null)
-  lista "Archivos en sandbox.local" "$s"
-fi
+echo "  sandbox.local: SIN respaldo, se pierde entero"
+s=$(find sandbox.local -type f 2>/dev/null)
+lista "Archivos en sandbox.local" "$s"
 '
 mostrar_perdidas() {
   echo "devkit: reset-workspace borra todo el volumen workspace-$proj. Se pierde:"
   contenedor_corriendo \
-    && docker exec "devkit-$proj" sh -c "$LISTAR_PERDIDAS" sh /workspace /run/devkit/sync.log 2>/dev/null \
+    && docker exec "devkit-$proj" sh -c "$LISTAR_PERDIDAS" sh /workspace 2>/dev/null \
     && return 0
   echo "  (no se puede listar) cambios sin commit, commits sin push, stashes, archivos ignorados y *.local"
-  echo "  sandbox.local: se restaura desde Dropbox solo si tenía respaldo; lo no subido se pierde"
+  echo "  sandbox.local: SIN respaldo, se pierde entero"
 }
 reset_workspace() {
   compose_declara_workspace || {

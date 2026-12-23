@@ -26,7 +26,7 @@ arg_valor() {  # arg_valor <Dockerfile> <ARG>
 # fijada en este repo muestran `—`; sumar una fila con un id nuevo exige
 # sumarlo aquí, o falla en vez de quedar en blanco. Cuando el nombre de la
 # fila no deja claro a qué componente pertenece la versión (p. ej. "zsh +
-# starship" o "rclone + Dropbox"), el valor lleva el nombre del componente
+# starship"), el valor lleva el nombre del componente
 # delante, para no publicar un número sin decir de qué es (H6, DEVKIT-88).
 version_de() {  # version_de <id> <Dockerfile> <proxy_dockerfile>
   case "$1" in
@@ -52,9 +52,6 @@ version_de() {  # version_de <id> <Dockerfile> <proxy_dockerfile>
     bws)
       valor="$(arg_valor "$2" BWS_VERSION)" || return 1
       printf 'bws %s' "$valor" ;;
-    rclone)
-      valor="$(arg_valor "$2" RCLONE_VERSION)" || return 1
-      printf 'rclone %s' "$valor" ;;
     docker | claude | codex | git | notion | terminal)
       printf -- '—' ;;
     *)
@@ -92,11 +89,11 @@ if [ "${1:-}" = "--test" ]; then
     fi
   }
 
-  printf 'ARG GH_RENOMBRADO=4.5.6\nARG RCLONE_VERSION=7.8.9\nARG BWS_VERSION=1.0.0\nARG STARSHIP_VERSION=2.0.0\n' > "$tmp/Dockerfile-sin-arg"
+  printf 'ARG GH_RENOMBRADO=4.5.6\nARG BWS_VERSION=1.0.0\nARG STARSHIP_VERSION=2.0.0\n' > "$tmp/Dockerfile-sin-arg"
   arg_valor "$tmp/Dockerfile-sin-arg" GH_VERSION >/dev/null 2>&1
   check "arg_valor falla si un ARG se renombró (H2b)" 1 "$?"
 
-  printf 'ARG BASE_IMAGE=debian:trixie-slim\nARG GH_VERSION=4.5.6\nARG RCLONE_VERSION=7.8.9\nARG BWS_VERSION=1.0.0\nARG STARSHIP_VERSION=2.0.0\n' > "$tmp/Dockerfile-tabla"
+  printf 'ARG BASE_IMAGE=debian:trixie-slim\nARG GH_VERSION=4.5.6\nARG BWS_VERSION=1.0.0\nARG STARSHIP_VERSION=2.0.0\n' > "$tmp/Dockerfile-tabla"
   printf 'FROM alpine:3.22\n' > "$tmp/proxy-Dockerfile"
   printf 'docker | Docker | Sin versión propia.\ndebian | Debian | Base sin lenguaje.\ntinyproxy | tinyproxy | Proxy de salida.\nbws | bws | Gestiona secretos.\n' > "$tmp/stack.tsv"
   esperado='| Herramienta | Para qué se usa aquí | Versión |
@@ -112,7 +109,7 @@ if [ "${1:-}" = "--test" ]; then
   tabla "$tmp/stack-malo.tsv" "$tmp/Dockerfile-tabla" "$tmp/proxy-Dockerfile" >/dev/null 2>&1
   check "tabla falla si un id no tiene mapeo de versión" 1 "$?"
 
-  printf 'ARG BASE_IMAGE=debian\nARG GH_VERSION=4.5.6\nARG RCLONE_VERSION=7.8.9\nARG BWS_VERSION=1.0.0\nARG STARSHIP_VERSION=2.0.0\n' > "$tmp/Dockerfile-sin-tag"
+  printf 'ARG BASE_IMAGE=debian\nARG GH_VERSION=4.5.6\nARG BWS_VERSION=1.0.0\nARG STARSHIP_VERSION=2.0.0\n' > "$tmp/Dockerfile-sin-tag"
   printf 'debian | Debian | Base sin lenguaje.\n' > "$tmp/stack-debian.tsv"
   esperado='| Herramienta | Para qué se usa aquí | Versión |
 |---|---|---|

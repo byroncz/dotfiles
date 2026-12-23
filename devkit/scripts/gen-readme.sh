@@ -142,7 +142,7 @@ if [ "${1:-}" = "--test" ]; then
     DEVKIT_GEN_README_SKILLS_ORDEN="una-skill otra-skill" sh "$HERE/scripts/gen-readme.sh" --imprimir)"
   check "skills desde SKILL.md" "$esperado" "$obtenido"
 
-  printf 'ARG BASE_IMAGE=debian:trixie-slim\nARG GH_VERSION=2.0.0\nARG RCLONE_VERSION=3.0.0\nARG BWS_VERSION=4.0.0\nARG STARSHIP_VERSION=5.0.0\n' > "$tmp/Dockerfile"
+  printf 'ARG BASE_IMAGE=debian:trixie-slim\nARG GH_VERSION=2.0.0\nARG BWS_VERSION=4.0.0\nARG STARSHIP_VERSION=5.0.0\n' > "$tmp/Dockerfile"
   printf 'FROM alpine:9.9\n' > "$tmp/proxy-Dockerfile"
   printf 'bws | bws | Gestiona secretos.\n' > "$tmp/stack.tsv"
   printf '# t\n{{STACK}}\n' > "$tmp/tmpl-stack.md"

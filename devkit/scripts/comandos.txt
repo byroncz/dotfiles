@@ -57,8 +57,6 @@ claude-respaldo.sh <subir o restaurar> | claude-respaldo.sh restaurar | Respalda
 declarar.sh <clave> <valor>... | declarar.sh domains pypi.org | Abre el PR `<CÓDIGO>-0` que suma valores a `domains` o `apt` (lo que invoca `dk --declarar`); trae su propia autoprueba con `--test`.
 cola.sh [--lista] | cola.sh --lista | Imprime la Clave de la siguiente card de la cola (nada si hay una en desarrollo o en revisión; una en Lista para merge frena solo a las que dependen de ella), o con `--lista`, las primeras diez.
 prompt-status.sh | prompt-status.sh | Arma la línea dinámica del prompt de starship.
-dropbox-setup.sh | dropbox-setup.sh | Autoriza Dropbox una vez y genera el secreto `rclone_conf_b64`.
-sync-sandbox.sh | sync-sandbox.sh | Respalda `sandbox.local/` en Dropbox cada minuto.
 slugify.sh | slugify.sh "Chuleta de comandos" | Convierte un texto libre en el slug de una rama.
 image-drift.sh | image-drift.sh | Lista qué del template solo entra por imagen y ya no coincide con ella.
 agents-sync.sh | agents-sync.sh | Funde el `AGENTS.md` de un proyecto con la plantilla destino.

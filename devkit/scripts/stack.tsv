@@ -16,5 +16,4 @@ github | GitHub + gh | Código, PRs y la compuerta humana: `main` exige PR con u
 git | Git | Una rama por card, Conventional Commits con la Clave como ámbito.
 notion | Notion | Centro de tareas: bases Proyectos, Tareas y Documentación.
 bws | Bitwarden Secrets Manager | Único lugar de los secretos del proyecto.
-rclone | rclone + Dropbox | Respaldo continuo de `sandbox.local/`, cada minuto.
 terminal | Terminal del host | cualquier terminal con bash; ahí corre el comando `devkit`.
