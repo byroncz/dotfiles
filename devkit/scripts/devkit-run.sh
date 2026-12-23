@@ -3774,8 +3774,43 @@ motivo_espera_cola() {  # motivo_espera_cola <watch.log>
   printf '%s\n' "$motivo"
 }
 
+# Claves con el PR bloqueado y la card ya en `Revisión automática`, separadas
+# por coma (DEVKIT-288). Las escribe `atender_bloqueado` de watch.sh, un
+# archivo por Clave.
+claves_esperando_comentario() {
+  local f claves=""
+  for f in "$RUN_DIR/esperando-comentario"/*; do
+    [ -f "$f" ] || continue
+    claves="${claves:+$claves, }${f##*/}"
+  done
+  printf '%s' "$claves"
+}
+
+# <filas> de `estado_filas` con DETALLE "esperando comentario en el PR" en la
+# fila más reciente de cada Clave que lo espera, salvo que esté en curso.
+anotar_esperando_comentario() {  # anotar_esperando_comentario <filas>
+  local filas=$1 claves
+  claves=$(claves_esperando_comentario)
+  if [ -z "$claves" ] || [ -z "$filas" ]; then
+    printf '%s' "$filas"
+    return 0
+  fi
+  awk -F'\t' -v OFS='\t' -v claves="$claves" '
+    BEGIN { n = split(claves, k, ", "); for (i = 1; i <= n; i++) espera[k[i]] = 1 }
+    { linea[NR] = $0; if ($2 in espera) ultima[$2] = NR }
+    END {
+      for (c in ultima) marca[ultima[c]] = 1
+      for (r = 1; r <= NR; r++) {
+        $0 = linea[r]
+        if ((r in marca) && $5 != "en curso") $6 = "esperando comentario en el PR"
+        print
+      }
+    }
+  ' <<<"$filas"
+}
+
 fila_en_espera() {  # fila_en_espera <watch.log> <ahora epoch> [bucle_texto]
-  local wlog=$1 ahora=$2 bucle_texto=${3:-} t0 edad detalle motivo
+  local wlog=$1 ahora=$2 bucle_texto=${3:-} t0 edad detalle motivo esperando
   t0=$(ultima_actividad_ts "$wlog") || t0=$(arranque_bucle_ts "$wlog") || return 1
   [ -n "$t0" ] || return 1
   edad=$((ahora - t0))
@@ -3783,6 +3818,8 @@ fila_en_espera() {  # fila_en_espera <watch.log> <ahora epoch> [bucle_texto]
     detalle="bucle parado"
   elif motivo=$(motivo_espera_cola "$wlog") && [ -n "$motivo" ]; then
     detalle=$motivo
+  elif esperando=$(claves_esperando_comentario) && [ -n "$esperando" ]; then
+    detalle="esperando comentario en el PR: $esperando"
   else
     detalle=$(detalle_cola)
   fi
@@ -3911,6 +3948,7 @@ mostrar_estado() {  # mostrar_estado [permitir_refresco_cuota=1] [idx=0] [fijo=1
   else
     filas=$(estado_filas "$WATCH_LOG" "$ahora_estado")
   fi
+  filas=$(anotar_esperando_comentario "$filas")
   # <bucle_texto> (DEVKIT-133 H2), sexto argumento: mismo <bucle> que ya
   # calculó quien llama para la cabecera (`senal_bucle`), pasado tal cual a
   # `fila_en_espera` para que DETALLE no diga "cola vacía" con el bucle
@@ -9539,6 +9577,23 @@ FIN
         fila_en_espera "$espera_est/watch.log" "$espera_ahora" 'bucle: SIN SEÑAL hace 10m' \
         | awk -F'\t' '{print $6}')"
 
+  # --- DEVKIT-288: card desbloqueada sin comentario en el PR ----------------
+  local com_run="$tmp/espera-comentario"
+  mkdir -p "$com_run/esperando-comentario"
+  echo 73 >"$com_run/esperando-comentario/DEVKIT-31"
+  check "fila_en_espera: DETALLE esperando comentario en el PR, con su Clave" \
+    "esperando comentario en el PR: DEVKIT-31" \
+    "$(RUN_DIR="$com_run" ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
+        fila_en_espera "$espera_est/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
+  local com_filas
+  com_filas=$(printf '%s\t%s\tbucle\t1m\t%s\t%s\t-\t-\t-\t-\n' \
+    task-start DEVKIT-31 terminó - pr-review DEVKIT-31 bloqueada motivo pr-review DEVKIT-32 terminó - \
+    task-fix DEVKIT-33 "en curso" -)
+  echo 74 >"$com_run/esperando-comentario/DEVKIT-33"
+  check "anotar_esperando_comentario: solo la fila más reciente de la card, nunca una en curso" \
+    "-|esperando comentario en el PR|-|-" \
+    "$(RUN_DIR="$com_run" anotar_esperando_comentario "$com_filas" | cut -f6 | paste -sd'|' -)"
+
   # --- DEVKIT-269: DETALLE con el motivo por el que el bucle no toma la cola -
   # Mismo log que arriba más una línea de motivo posterior al último cierre,
   # tal como la escribe `lanzar_cola` (con el doble espacio de `git status
@@ -11255,7 +11310,7 @@ case "$1 $2" in
   "pr edit")
     cat >"$FAKE_DIR/cuerpo-edit"
     exit 0 ;;
-  "pr merge")
+  "pr merge"|"pr comment")
     exit 0 ;;
   *) exit 1 ;;
 esac
@@ -11322,6 +11377,32 @@ FIN
     "$(grep -c '^pr create' "$ts_dir/llamadas-gh")"
   check "task-submit (PR existente): el cuerpo editado trae el cambio nuevo" 1 \
     "$(grep -c 'Cambio nuevo sobre el PR existente' "$ts_dir/cuerpo-edit")"
+  check "task-submit (PR sin bloqueo): no publica devkit-resume" 0 \
+    "$(grep -c '^pr comment' "$ts_dir/llamadas-gh")"
+
+  # PR existente con un devkit-block (DEVKIT-288): entregar de nuevo lo
+  # levanta, una sola vez.
+  local ts_pr='{"url":"https://github.com/o/r/pull/42","number":42,"comments":[{"body":"<!-- devkit-block sha=a1 -->","createdAt":"T01"}]}'
+  local ts_caso
+  for ts_caso in bloqueado levantado; do
+    printf '%s' "$ts_pr" >"$ts_dir/pr-existe"
+    : >"$ts_dir/llamadas-gh"
+    printf '## Qué cambia\nReentrega %s.\n\n## Cómo probarlo\nN/A\n\n## Cambios requeridos\nNinguno.\n' "$ts_caso" \
+      >"$ts_dir/ws/.devkit/pr-body.md"
+    echo "$ts_caso" >>"$ts_dir/ws/archivo.txt"
+    env "${ts_env[@]}" bash "$HERE/task-submit.sh" --mensaje "feat(DEVKIT-9301): $ts_caso" >/dev/null 2>&1
+    case "$ts_caso" in
+      bloqueado)
+        check "task-submit (PR bloqueado): publica devkit-resume con el head nuevo" 1 \
+          "$(grep -c "devkit-resume sha=$(git -C "$ts_dir/ws" rev-parse HEAD)" "$ts_dir/llamadas-gh")" ;;
+      levantado)
+        check "task-submit (bloqueo ya levantado): no repite devkit-resume" 0 \
+          "$(grep -c '^pr comment' "$ts_dir/llamadas-gh")" ;;
+    esac
+    ts_pr=$(jq -c '.comments += [{"body":"<!-- devkit-resume sha=a2 -->","createdAt":"T02"}]' <<<"$ts_pr")
+  done
+  printf '{"url":"https://github.com/o/r/pull/42","number":42}' >"$ts_dir/pr-existe"
+  rm -f "$ts_dir/set-llamadas" "$ts_dir/comentar-llamadas"
 
   # Diff grande (DEVKIT-94, H2 del informe sobre el PR #68): el aviso va
   # después de "## Card", nunca dentro de "## Cambios requeridos" -esa

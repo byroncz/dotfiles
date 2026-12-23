@@ -258,6 +258,29 @@ check "DEVKIT-246: aprobación humana sin la frase exacta, con marcador: no revi
 check "DEVKIT-246: bloqueo por dominio tras push previo (sin devkit-fix): no revisa" bloqueado e5 \
   "$(rev T01 a1 CAMBIOS)" -- "$(block T02 e5)"
 
+# --- Bloqueo antes del primer informe (DEVKIT-288) --------------------------
+# PR #73 de intrinsica: la card se bloqueó tras abrir el PR y antes de que
+# pr-review publicara nada. Se ignoraba el marcador, se gastaba la clave de
+# `launched` en un pr-review sin informe y el comentario ya no despertaba.
+check "DEVKIT-288: bloqueo sin ningún informe: no revisa" bloqueado a1 -- "$(block T01 a1)"
+check "DEVKIT-288: bloqueo sin informe y comentario humano: atiende" fix-humano a1 -- \
+  "$(block T01 a1)" "$(comment humano T02 'corre la revisión tal cual')"
+check "DEVKIT-288: comentario humano anterior al bloqueo no lo levanta" bloqueado a1 -- \
+  "$(comment humano T01 'antes')" "$(block T02 a1)"
+check "DEVKIT-288: task-fix responde al comentario: revisa" revisar a1 -- \
+  "$(block T01 a1)" "$(comment humano T02 'sigue')" "$(fix T03 a1 a1)"
+resume() { comment "$BOT" "$1" "<!-- devkit-resume sha=$2 -->"; }
+check "DEVKIT-288: entrega nueva (devkit-resume) sin informe: revisa" revisar b2 -- \
+  "$(block T01 a1)" "$(resume T02 b2)"
+check "DEVKIT-288: entrega nueva (devkit-resume) con CAMBIOS previo: revisa" revisar b2 \
+  "$(rev T01 a1 CAMBIOS)" -- "$(block T02 a1)" "$(resume T03 b2)"
+check "DEVKIT-288: bloqueo posterior al devkit-resume vuelve a mandar" bloqueado b2 -- \
+  "$(block T01 a1)" "$(resume T02 b2)" "$(block T03 b2)"
+# El informe (campo 5) forma la clave de `launched`: tras reanudar, con el
+# mismo head y sin informe, `revisar` debe ser un lanzamiento nuevo.
+check_tsv "DEVKIT-288: el bloqueo entra en el informe (clave de launched nueva)" 5 "-+T01" a1 -- \
+  "$(block T01 a1)" "$(fix T02 a1 a1)"
+
 # --- Conflicto con main (DEVKIT-262) -----------------------------------------
 # `mergeable=CONFLICTING` manda por sobre cualquier otra acción, salvo un
 # bloqueo ya vigente: no importa en qué punto del ciclo esté el PR (sin
@@ -1629,6 +1652,14 @@ env "${ciclo_env[@]}" bash "$HERE/task-block.sh" DEVKIT-3 "bloqueo nuevo, mismo 
 check_igual "bloqueo H2: retomado con un devkit-fix posterior, publica un marcador nuevo" 1 \
   "$(grep -c 'devkit-block sha=d4' "$CICLO/gh/comentarios")"
 
+# DEVKIT-288: lo mismo cuando lo retomó una entrega nueva (devkit-resume).
+jq '.comments[1].body = ("<!-- devkit-resume sha=" + .headRefOid + " -->\nentrega nueva")' \
+  "$CICLO/gh/pr.json" >"$CICLO/gh/pr2.json" && mv "$CICLO/gh/pr2.json" "$CICLO/gh/pr.json"
+: >"$CICLO/gh/comentarios"
+env "${ciclo_env[@]}" bash "$HERE/task-block.sh" DEVKIT-3 "bloqueo tras entrega nueva" >/dev/null 2>&1
+check_igual "bloqueo DEVKIT-288: retomado con devkit-resume, publica un marcador nuevo" 1 \
+  "$(grep -c 'devkit-block sha=d4' "$CICLO/gh/comentarios")"
+
 # DEVKIT-246, H3 de pr-review #133: un PR ya cerrado sin merge no recibe
 # marcador -nadie lo va a leer-.
 jq '.state = "CLOSED"' "$CICLO/gh/pr.json" >"$CICLO/gh/pr2.json" && mv "$CICLO/gh/pr2.json" "$CICLO/gh/pr.json"
@@ -2197,6 +2228,61 @@ check_igual "procesar_pr: OK encadena vía cola.sh (lanzar_cola) una sola vez, e
 # `nada`, sin seguir consultando GitHub.
 check_igual "procesar_pr: se detiene tras llegar a nada, sin de más" 6 \
   "$(grep -c '^pr view$' "$PP_STATE/gh-calls" 2>/dev/null || echo 0)"
+
+# --- Desbloqueo en los dos órdenes (DEVKIT-288) ------------------------------
+# PR bloqueado sin ningún informe. El humano mueve la card a Revisión
+# automática y comenta, en un orden u otro; cada paso es una pasada sobre el
+# PR. `decide` no lee Notion: lo que levanta el bloqueo es el comentario.
+DES=$(mktemp -d -p "$TMP")
+cat >"$DES/notion.sh" <<'FIN'
+#!/usr/bin/env bash
+[ "$1" = card ] || exit 1
+printf '{"id":"card-9","clave":"%s","estado":"%s"}\n' "$2" "$(cat "$PP_STATE/estado-card")"
+FIN
+chmod +x "$DES/notion.sh"
+des_preparar() {  # des_preparar <Estado de la card>
+  rm -rf "$DES/state" "$DES/run"
+  mkdir -p "$DES/state" "$DES/run"
+  echo a1b2c3d >"$DES/state/head"
+  : >"$DES/state/reviews"; : >"$DES/state/gh-calls"; : >"$DES/watch.log"
+  comment "$BOT" T01 '<!-- devkit-block sha=a1b2c3d -->' >"$DES/state/comments"
+  printf '\n' >>"$DES/state/comments"
+  echo "$1" >"$DES/state/estado-card"
+}
+des_comentar() {
+  comment humano T02 'corre la revisión tal cual' >>"$DES/state/comments"
+  printf '\n' >>"$DES/state/comments"
+}
+des_pasada() {
+  PP_STATE="$DES/state" PATH="$PP/bin:$PATH" DEVKIT_RUN_BIN="$PP/devkit-run" \
+  DEVKIT_NOTION_BIN="$DES/notion.sh" DEVKIT_TASK_DOCUMENT_BIN="$PP/task-document" \
+  DEVKIT_COLA_BIN="$PP/cola" DEVKIT_RUN_DIR="$DES/run" DEVKIT_WS="$PP" \
+    bash "$WATCH" --procesar-pr 73 https://github.com/o/r/pull/73 "DEVKIT-9 algo" "" \
+    >>"$DES/watch.log" 2>&1
+}
+des_fix() { grep -c 'comentario humano de T02: lanzando task-fix' "$DES/watch.log"; }
+des_revisiones() { grep -c 'lanzando pr-review' "$DES/watch.log"; }
+des_espera() { cat "$DES/run/esperando-comentario/DEVKIT-9" 2>/dev/null || echo no; }
+
+# Orden 1: mover la card y luego comentar.
+des_preparar "Bloqueada"; des_pasada
+check_igual "desbloqueo, mover y comentar: bloqueada, no lanza ni espera comentario" "0 0 no" \
+  "$(des_fix) $(des_revisiones) $(des_espera)"
+echo "Revisión automática" >"$DES/state/estado-card"; des_pasada; des_pasada
+check_igual "desbloqueo, mover sin comentar: el monitor sabe que falta el comentario" "0 0 73" \
+  "$(des_fix) $(des_revisiones) $(des_espera)"
+check_igual "desbloqueo, mover sin comentar: se anota una sola vez" 1 \
+  "$(grep -c 'esperando comentario en el PR' "$DES/watch.log")"
+des_comentar; des_pasada
+check_igual "desbloqueo, mover y comentar: lanza task-fix en la primera pasada" "1 no" \
+  "$(des_fix) $(des_espera)"
+check_igual "desbloqueo, mover y comentar: tras la respuesta, sigue el ciclo (dos revisiones)" 2 "$(des_revisiones)"
+
+# Orden 2: comentar y luego mover la card.
+des_preparar "Bloqueada"; des_comentar; des_pasada
+check_igual "desbloqueo, comentar y mover: lanza task-fix sin esperar a la card" "1 2 no" \
+  "$(des_fix) $(des_revisiones) $(des_espera)"
+
 
 # --- Draft: fuera del ciclo automático (DEVKIT-250) -------------------------
 # Un PR draft no lanza pr-review/task-fix/task-document/bloqueo, ni toca la

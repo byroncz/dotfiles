@@ -39,6 +39,9 @@ trabajo de `pr-review`.
      resto de este paso 3 y de los pasos 4 a 12.
    - **Texto recibido como argumento**: es un hallazgo único con id `C<n>`,
      donde `n` es uno más que el último `C` que hayas respondido en ese PR.
+     Si el comentario no pide cambios (por ejemplo, "revisa el PR tal cual"),
+     responde `C<n> | descartado | no pide cambios` y publícalo igual: esa
+     respuesta es la que levanta un bloqueo (DEVKIT-288).
      Si ese texto nombra otro PR -una URL `github.com/.../pull/<M>` con `M`
      distinto de este PR, u otra Clave del proyecto que no sea la de esta
      card- no es un comentario sobre este PR: no lo trates como hallazgo.

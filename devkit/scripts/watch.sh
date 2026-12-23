@@ -291,7 +291,13 @@ NOTION_BIN="${DEVKIT_NOTION_BIN:-$SCRIPTS_DIR/notion.sh}"
 # watch-test.sh). Los approve no cuentan (los cierra el auto-merge).
 # Un bloqueo manda hasta que aparece un devkit-fix posterior a él: esa
 # respuesta del corrector (al comentario humano) reanuda el ciclo y el head
-# nuevo vuelve a la rama normal (revisar). Los casos están en watch-test.sh.
+# nuevo vuelve a la rama normal (revisar). También lo levantan un devkit-review
+# posterior (alguien lanzó pr-review a mano) y el `devkit-resume` que publica
+# task-submit.sh al volver a entregar sobre el mismo PR. Vale igual sin ningún
+# informe todavía (DEVKIT-288): antes, un bloqueo previo al primer
+# devkit-review se ignoraba, el bucle gastaba la clave de `launched` en un
+# pr-review que no publicaba nada y el comentario del humano ya no lo
+# despertaba. Los casos están en watch-test.sh.
 # `revisar` también sale cuando el último informe es CAMBIOS para el head
 # vigente y el corrector ya respondió sin empujar commits (descartó todo o
 # solo comentó, DEVKIT-22): la referencia es igual al head y le dice a
@@ -353,6 +359,7 @@ def markers($re; $ts):
 # cambia con la mezcla) y para $manual_at (nunca lleva `manual=1`).
 | ([$fixes[] | select(.merge == null)]) as $real_fixes
 | (.comments | markers("<!-- devkit-block sha=(?<sha>[0-9a-f]+) -->"; "createdAt") | sort_by(.at)) as $blocks
+| (.comments | markers("<!-- devkit-resume sha=(?<sha>[0-9a-f]+) -->"; "createdAt")) as $resumes
 | (.comments | markers("<!-- devkit-doc sha=(?<sha>[0-9a-f]+) -->"; "createdAt")) as $docs
 # Hallazgo descartado por necesitar aprobación humana (DEVKIT-142): task-fix lo
 # marca con la frase fija "descartado | necesita aprobación humana" en la
@@ -375,8 +382,9 @@ def markers($re; $ts):
   ) as $needs_approval
 | ($reviews | last) as $last
 | (($blocks | last | .at) // "") as $block_at
-| ($block_at != "" and ([$real_fixes[] | select(.at > $block_at)] | length) > 0) as $resumed
-| ($block_at != "" and $last != null and $block_at > $last.at and ($resumed | not)) as $blocked
+| ($block_at != "" and ([($real_fixes + $resumes)[] | select(.at > $block_at)] | length) > 0) as $resumed
+| ($block_at != "" and $block_at > ($last.at // "")) as $block_after_review
+| ($block_after_review and ($resumed | not)) as $blocked
 | (([$reviews[] | select(.verdict == "OK") | .at] | max) // "") as $ok_at
 | (([$fixes[] | select(.manual != null) | .at] | max) // "") as $manual_at
 | ([$ok_at, $block_at, $manual_at] | max) as $reset_at
@@ -420,7 +428,10 @@ def markers($re; $ts):
 | ($needs_approval and ($pending_fix | not)) as $approval_pending
 | ($human | map(.body) | join("\n\n") | @base64) as $human_text
 | (($human | last | .at) // "-") as $human_at
-| ($last.at // "-") as $informe
+# Un bloqueo posterior al informe (o sin informe) entra en $informe, que es
+# parte de las claves de `launched`: al reanudar, `revisar` o `fix` son
+# lanzamientos nuevos aunque el head y el informe no hayan cambiado.
+| (($last.at // "-") + (if $block_after_review then "+" + $block_at else "" end)) as $informe
 | if $blocked then
     (if ($human | length) > 0 then ["fix-humano", $head, $human_at, $human_text, $informe]
      else ["bloqueado", $head, $block_at, "-", $informe] end)
@@ -1242,6 +1253,41 @@ project_code() {
   sed -n 's/^project[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$WS/.devkit/devkit.toml" | head -1
 }
 
+# --- Card desbloqueada en Notion sin comentario (DEVKIT-288) -----------------
+# `decide` solo lee el PR: mover la card a `Revisión automática` no levanta el
+# bloqueo, lo levanta el comentario. Mientras falte, queda un archivo por
+# Clave en ESPERA_COMENTARIO_DIR con el número de PR, que `devkit-run --estado`
+# muestra como "esperando comentario en el PR". Sin respuesta de Notion no se
+# toca nada: se reintenta en la pasada siguiente.
+ESPERA_COMENTARIO_DIR="$RUN_DIR/esperando-comentario"
+
+atender_bloqueado() {  # atender_bloqueado <num> <Clave> <fecha del bloqueo>
+  local num=$1 key=$2 block_at=$3 estado lkey
+  estado=$("$NOTION_BIN" card "$key" 2>/dev/null | jq -r '.estado // ""' 2>/dev/null)
+  [ -n "$estado" ] || return 0
+  if [ "$estado" != "Revisión automática" ]; then
+    rm -f "$ESPERA_COMENTARIO_DIR/$key"
+    return 0
+  fi
+  mkdir -p "$ESPERA_COMENTARIO_DIR"
+  printf '%s\n' "$num" >"$ESPERA_COMENTARIO_DIR/$key"
+  lkey="espera-comentario:$num:$block_at"
+  launched "$lkey" && return 0
+  mark "$lkey"
+  log "PR #$num ($key) card en Revisión automática con el PR bloqueado: esperando comentario en el PR"
+}
+
+# Borra la espera de las Claves cuyo PR ya no está abierto (mergeado o
+# cerrado): `procesar_pr` no vuelve a pasar por ellas.
+limpiar_espera_comentario() {  # limpiar_espera_comentario <números de PR abiertos>
+  local abiertos=" $1 " f num
+  for f in "$ESPERA_COMENTARIO_DIR"/*; do
+    [ -f "$f" ] || continue
+    read -r num <"$f"
+    case "$abiertos" in *" $num "*) ;; *) rm -f "$f" ;; esac
+  done
+}
+
 # Bloqueo por tres ciclos sin OK, en bash (DEVKIT-55). task-block.sh publica
 # el marcador en el PR antes de tocar Notion -es lo que detiene al bucle
 # aunque falle Notion- y luego cambia la card (DEVKIT-246: una sola
@@ -1708,6 +1754,7 @@ procesar_pr() {  # procesar_pr <num> <url> <title> [draft de gh pr list: true|fa
     [ -n "${action:-}" ] || return 0
     short=${head:0:7}
     cur="$action|$head|$ref|$informe"
+    [ "$action" = bloqueado ] || rm -f "$ESPERA_COMENTARIO_DIR/$key"
     case "$action" in
       mezclar)
         caso_mezclar "$num" "$key" "$head"
@@ -1748,7 +1795,10 @@ procesar_pr() {  # procesar_pr <num> <url> <title> [draft de gh pr list: true|fa
         block_pr "$num" "$key" "$url" "$head" "$ref"
         return 0
         ;;
-      bloqueado) return 0 ;;
+      bloqueado)
+        atender_bloqueado "$num" "$key" "$ref"
+        return 0
+        ;;
       *) log "PR #$num: decisión desconocida '$action'"; return 0 ;;
     esac
     [ "$cur" != "$prev" ] || return 0
@@ -1863,7 +1913,9 @@ pasada() {
     # fila de otro PR de esta misma tubería- y también cola.sh,
     # task-document.sh y task-block.sh: con `cmd | while ...`, todos heredan
     # la tubería como entrada estándar.
+    local abiertos=""
     while IFS=$'\t' read -r -u 3 num url title draft; do
+        abiertos="$abiertos $num"
         # Guarda de modo (DEVKIT-137, H3): un alto llegado a mitad de esta
         # tubería (cada `procesar_pr` puede tardar minutos) corta antes del
         # siguiente PR en vez de lanzar pr-review/task-fix sobre los que
@@ -1872,6 +1924,7 @@ pasada() {
         procesar_pr "$num" "$url" "$title" "$draft"
     done 3< <(gh pr list --state open --limit 30 --json number,title,url,isDraft \
       --jq '.[] | "\(.number)\t\(.url)\t\(.title)\t\(.isDraft)"' 2>/dev/null)
+    [ "$(modo_actual)" = alto ] || limpiar_espera_comentario "$abiertos"
 
     # Al final (DEVKIT-470): una card que quedó en Lista para merge en esta
     # misma pasada se avisa sin esperar el intervalo siguiente.

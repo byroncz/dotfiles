@@ -56,8 +56,8 @@
 #
 # Idempotente contra el head, pero no a ciegas (H2 de pr-review #133): si el
 # último devkit-block del PR ya es del head vigente, se busca el mismo caso
-# que `$resumed` calcula en el DECIDE de watch.sh -¿hay un devkit-fix
-# posterior a ese bloqueo?-. Sin ninguno, el bloqueo sigue en pie y no se
+# que `$resumed` calcula en el DECIDE de watch.sh -¿hay un devkit-fix o un
+# devkit-resume posterior a ese bloqueo?-. Sin ninguno, el bloqueo sigue en pie y no se
 # repite. Con uno, alguien ya retomó ese bloqueo (un comentario humano que
 # fix-humano atendió) y, si esta llamada vuelve a bloquear sin que el head
 # haya cambiado, es un bloqueo nuevo: se publica otro marcador, o `decide`
@@ -118,9 +118,10 @@ publicar_marcador_bloqueo() {
     def markers($re): [ .[] | . as $x | ($x.body // "" | capture($re)) | . + {at: $x.createdAt} ];
     (.comments // []) as $c
     | ($c | markers("<!-- devkit-block sha=(?<sha>[0-9a-f]+) -->") | sort_by(.at) | last) as $block
-    | ($c | markers("<!-- devkit-fix sha=(?<sha>[0-9a-f]+) review=(?<review>[0-9a-f]+)(?<manual> manual=1)? -->")) as $fixes
+    | (($c | markers("<!-- devkit-fix sha=(?<sha>[0-9a-f]+) review=(?<review>[0-9a-f]+)(?<manual> manual=1)? -->"))
+       + ($c | markers("<!-- devkit-resume sha=(?<sha>[0-9a-f]+) -->"))) as $reanudaciones
     | if $block == null or $block.sha != $head then "no"
-      elif ([$fixes[] | select(.at > $block.at)] | length) > 0 then "no"
+      elif ([$reanudaciones[] | select(.at > $block.at)] | length) > 0 then "no"
       else "si"
       end
   ' <<<"$pr_json")
