@@ -233,10 +233,14 @@ if [ "$bloquear_por_permisos" = 1 ]; then
       gsub(/^[[:space:]]+|[[:space:]]+$/, "", criterio); gsub(/^[[:space:]]+|[[:space:]]+$/, "", como)
       printf "- %s: %s\n", substr(criterio, 1, 150), substr(como, 1, 250) }
   ' <<<"$filas_permisos" | tr '\001' '|')
+  # El worktree que citan esos comandos ya se borró arriba: el mensaje dice
+  # cómo recrearlo, con la misma ruta y el head revisado.
+  sha=$(printf '%s' "$marcador" | sed -nE 's/.*sha=([0-9a-f]+).*/\1/p')
+  recrear="git -C $WS fetch origin pull/$numero/head && git -C $WS worktree add --detach $WORKTREE_DIR/devkit-review-$numero $sha"
   pedir_review
   "$TASK_BLOCK" --pr "$url" "$clave" "Qué intenté: comprobar los criterios y el perfil de permisos del revisor lo impidió en:
 ${pendientes:0:1200}
-Qué necesito: corre esos comandos tú. Si pasan, aprueba el PR $url (el auto-merge lo mergea y la card se cierra sola); si fallan, comenta en el PR qué falló.${sin_revisor:+ $sin_revisor}" \
+Qué necesito: en una terminal del contenedor, recrea el worktree que citan (\`$recrear\`) y corre esos comandos tú. Si pasan, aprueba el PR $url (el auto-merge lo mergea y la card se cierra sola); si fallan, comenta en el PR qué falló.${sin_revisor:+ $sin_revisor}" \
     || { err "no pude bloquear $clave; repite el mismo comando"; exit 1; }
   touch "$RUN_DIR/poke" 2>/dev/null || true
   echo "review-publish: PR $numero, veredicto CAMBIOS por permisos, $clave Bloqueada"

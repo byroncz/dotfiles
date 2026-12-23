@@ -5997,10 +5997,10 @@ case "$1" in
 esac
 FIN
   chmod +x "$perm_dir/gh-doble" "$perm_dir/notion-doble"
-  publicar_471() {  # publicar_471 <veredicto> <estado de la fila> [hallazgo] [comprobación]
+  publicar_471() {  # publicar_471 <veredicto> <estado de la fila> [hallazgo] [comprobación] [sha]
     rm -f "$perm_dir/llamadas" "$perm_dir/cuerpo-publicado" "$perm_dir/comentarios" "$perm_dir/notion-llamadas"
-    printf '<!-- devkit-review sha=abc471 verdict=%s -->\n### Criterios de aceptación\n| Criterio | Estado | Cómo se comprobó |\n|---|---|---|\n| Uno | Verificado | leí el diff |\n| Dos, con a\\|b | %s | %s |\n\n### Veredicto\n**%s** porque sí.\n%s' \
-      "$1" "$2" "${4:-\`bash x.sh --test\` pide aprobación}" "$1" "${3:+
+    printf '<!-- devkit-review sha=%s verdict=%s -->\n### Criterios de aceptación\n| Criterio | Estado | Cómo se comprobó |\n|---|---|---|\n| Uno | Verificado | leí el diff |\n| Dos, con a\\|b | %s | %s |\n\n### Veredicto\n**%s** porque sí.\n%s' \
+      "${5:-abc471}" "$1" "$2" "${4:-\`bash x.sh --test\` pide aprobación}" "$1" "${3:+
 <!-- devkit-findings -->
 $3
 <!-- /devkit-findings -->
@@ -6010,6 +6010,19 @@ $3
       DEVKIT_REVIEW_WORKTREE_DIR="$perm_dir/worktrees" \
       bash "$HERE/review-publish.sh" 9471 - >"$perm_dir/salida" 2>&1
   }
+  # El comando del bloqueo recrea el worktree ya borrado: se copia del
+  # comentario y se ejecuta contra un repo de verdad (DEVKIT-471, H2).
+  git -C "$perm_dir" init -q
+  git -C "$perm_dir" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base
+  git -C "$perm_dir" remote add origin "$perm_dir"
+  git -C "$perm_dir" update-ref refs/pull/9471/head HEAD
+  local sha_471 recrear_471
+  sha_471=$(git -C "$perm_dir" rev-parse HEAD)
+  publicar_471 OK 'No verificado (permisos)' '' '' "$sha_471"
+  recrear_471=$(grep -oE "git -C [^\`]+ worktree add --detach [^\` ]+ [0-9a-f]+" "$perm_dir/comentarios" | head -1)
+  bash -c "$recrear_471" >/dev/null 2>&1
+  check "permisos: el comando del bloqueo recrea el worktree en la misma ruta" "$sha_471" \
+    "$(git -C "$perm_dir/worktrees/devkit-review-9471" rev-parse HEAD 2>/dev/null)"
   local variante
   for variante in 'No verificado (permisos)' '**No verificado** (permisos)'; do
     publicar_471 OK "$variante"
