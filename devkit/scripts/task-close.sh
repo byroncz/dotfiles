@@ -109,9 +109,12 @@ lanzar_cola() {  # lanzar_cola <n>
 }
 
 # Respaldo de las credenciales de Claude en GCS (DEVKIT-479): lo último del
-# cierre. Va antes de `lanzar_cola`, que arranca otro Claude: aquí no hay
-# ninguna skill escribiendo. Un fallo se registra en watch.log y no cambia la
-# salida del script: un respaldo no rompe el ciclo.
+# cierre. Va antes de `lanzar_cola`, que arranca otro Claude, pero puede haber
+# uno activo (`cerrar_epica` deja task-document en segundo plano y el bucle de
+# merges corre en paralelo con las skills): lo que protege el respaldo es que
+# `claude-respaldo.sh` valida la copia como JSON antes de subirla. Un fallo se
+# registra en watch.log y no cambia la salida del script: un respaldo no rompe
+# el ciclo.
 respaldar() {
   local out
   out=$("$RESPALDO" subir 2>&1) || out="falló el respaldo de Claude :: $out"
