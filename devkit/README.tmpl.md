@@ -34,6 +34,25 @@ agente y no puede ampliarla él mismo. Si una card quedó bloqueada por ese
 dominio, `devkit proxy <proyecto> --ref <rama>` en el host lo aplica ya, sin
 esperar el merge.
 
+## Retomar una card bloqueada con PR abierto
+
+Al bloquear, `task-block.sh` deja en el PR un comentario con el marcador
+`devkit-block`, y el bucle no toca ese PR hasta que alguien lo levante:
+
+1. Mueve la card a Revisión automática y comenta en el PR qué hacer, en
+   cualquier orden. El bucle lanza `task-fix` con tu comentario en el sondeo
+   siguiente (cada 2 min) y después sigue el ciclo. Vale también si la card se
+   bloqueó antes del primer informe de `pr-review`; si solo quieres que se
+   revise, escríbelo así.
+2. Lo que levanta el bloqueo es el comentario, no mover la card. Si la mueves y
+   no comentas, `dk --estado` muestra "esperando comentario en el PR".
+3. Comenta en la conversación del PR: el bucle no lee los comentarios de línea
+   sobre el diff.
+
+Si el bloqueo te pide mover la card a En progreso y relanzar `dk task-start`
+(por ejemplo, un dominio nuevo), no hace falta comentar: al volver a entregar,
+`task-submit` publica `devkit-resume` y el PR vuelve al ciclo.
+
 ## Verificación local: `.devkit/verify.sh`
 
 Qué se verifica dentro del contenedor antes de abrir el PR, y qué se deja a
@@ -183,6 +202,30 @@ uv sync
 
 Detalle y convenciones de cada transición:
 [`devkit/agents/skills/README.md`](devkit/agents/skills/README.md).
+
+## Permisos de las skills headless
+
+El bucle y `dk` corren cada skill con `claude -p`: nadie puede aprobar un
+permiso, así que un comando fuera del perfil se rechaza al instante y el
+agente sigue. La lista completa está en `perfil_de` (`devkit-run.sh`) más
+`devkit/agents/settings.json`.
+
+| Skill | Qué tiene preaprobado |
+|---|---|
+| `pr-review` | Leer y buscar archivos, Notion, `gh pr`, `gh api`, `gh run list`, `gh run view`, `git diff`/`log`/`show`, `review-prep.sh`, `review-publish.sh`, `notion.sh` y, sobre el worktree del PR, `git -C`, `bash -n`, `--test`, `--check` y las pruebas de archivo entero. `ruff` y `pytest` vienen de `settings.json`. Sin `Edit`, `Write`, `commit` ni `push` |
+| `task-document` | Lo mismo que `pr-review`, sin `gh run` ni el worktree |
+| `task-start`, `task-fix`, `task-submit`, `epic-plan` | `Bash`, `Read`, `Edit`, `Write` y Notion, menos lo que niegan `settings.json` (`deny`) y `pr-guard.sh` |
+
+## Tope de tiempo
+
+- Cada comprobación mecánica de `pr-review` (`ruff`, `pytest`, autopruebas)
+  corre bajo `DEVKIT_REVIEW_CHECK_TIMEOUT` (900 s). La que lo vence queda
+  `No verificado (humano)` en el informe.
+- Una skill entera se mata a los `DEVKIT_WATCH_SKILL_KILL` segundos (3600). Se
+  reintenta una vez; si vuelve a morir, la card pasa a Bloqueada con el motivo.
+- Si el corte dejó cambios sin commit en la rama de la card, quedan en un
+  commit `wip(<Clave>): ...`. Lo crea el siguiente `task-start` de esa card o,
+  si el cortado fue un `task-fix`, se crea antes de reintentarlo.
 
 ## Integraciones
 

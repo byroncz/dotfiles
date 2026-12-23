@@ -41,6 +41,8 @@
 #      `origin/main` supera 300 líneas, agrega el aviso "Diff grande: N
 #      líneas" (DEVKIT-94): no bloquea, solo lo anota para quien revisa. Crea
 #      el PR si no existe uno para la rama, o actualiza su cuerpo si ya existe.
+#      Si ese PR tiene un marcador devkit-block, publica devkit-resume para
+#      levantarlo (DEVKIT-288).
 #   6. Activa auto-merge (`gh pr merge --auto --squash`). Si GitHub lo
 #      rechaza porque el repo no lo permite, comenta el motivo en la card y
 #      sigue: no es un fallo de este script.
@@ -196,13 +198,27 @@ if [ "$diff_lineas" -gt 300 ] 2>/dev/null; then
 Diff grande: $diff_lineas líneas"
 fi
 
-pr_existente=$(cd "$WS" && "$GH" pr view "$rama" --json url,number 2>/dev/null)
+pr_existente=$(cd "$WS" && "$GH" pr view "$rama" --json url,number,comments 2>/dev/null)
 if [ -n "$pr_existente" ]; then
   pr_url=$(jq -r .url <<<"$pr_existente")
   pr_num=$(jq -r .number <<<"$pr_existente")
   if ! printf '%s' "$cuerpo" | (cd "$WS" && "$GH" pr edit "$pr_num" --body-file -) >/dev/null; then
     err "gh pr edit falló sobre $pr_url"
     exit 1
+  fi
+  # Entregar de nuevo levanta un bloqueo anterior (DEVKIT-288): sin este
+  # marcador, `decide` en watch.sh seguiría viendo el devkit-block y no
+  # revisaría el head nuevo hasta que alguien comentara en el PR.
+  bloqueado=$(jq -r '
+    def ultimo($re): [ .comments[]? | select((.body // "") | test($re)) | .createdAt ] | max // "";
+    ultimo("<!-- devkit-block sha=[0-9a-f]+ -->") > ultimo("<!-- devkit-resume sha=[0-9a-f]+ -->")
+  ' <<<"$pr_existente")
+  if [ "$bloqueado" = true ]; then
+    if ! (cd "$WS" && "$GH" pr comment "$pr_num" --body "<!-- devkit-resume sha=$(git rev-parse HEAD) -->
+Entrega nueva de $clave sobre este PR: se levanta el bloqueo anterior y el ciclo sigue solo.") >/dev/null; then
+      err "no pude publicar el marcador devkit-resume en $pr_url; el bucle seguiría viendo el bloqueo. Repite el mismo comando"
+      exit 1
+    fi
   fi
 else
   if ! pr_url=$(printf '%s' "$cuerpo" | (cd "$WS" && "$GH" pr create --base main --title "$clave $titulo" --head "$rama" --body-file -)); then

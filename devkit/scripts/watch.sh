@@ -77,8 +77,8 @@
 #
 # El estado del ciclo vive en GitHub, en los marcadores de reviews y
 # comentarios del PR (<!-- devkit-review -->, <!-- devkit-fix -->,
-# <!-- devkit-doc -->, <!-- devkit-block -->, <!-- devkit-closed -->): un
-# rebuild no lo pierde.
+# <!-- devkit-doc -->, <!-- devkit-block -->, <!-- devkit-resume -->,
+# <!-- devkit-closed -->): un rebuild no lo pierde.
 # /run/devkit/launched (tmpfs) solo evita relanzar lo mismo dentro de una vida
 # del contenedor; cada skill es idempotente, así que repetir tras un rebuild no
 # daña, pero cuesta dinero y tiempo: por eso el cierre también deja marcador.
@@ -148,13 +148,13 @@
 # corta -matar tarde es mejor que no matar-. `watch_long_running` mata el
 # árbol con `detener_arbol` (el mismo mecanismo del modo alto, DEVKIT-137),
 # deja "ALARMA: <nombre> matada a los N min" en watch.log y, al volver de
-# `wait`, `run_skill` avisa a la card con la causa, la duración y el comando
-# para relanzar a mano (`dk <skill> <arg>`, con el mismo argumento del
-# prompt que se mató: Clave o número de PR) vía `devkit-run --skill-matada`
-# -sin relanzo automático, ni por cuota ni por error transitorio: el sha
-# queda marcado como un fallo normal, igual que cualquier otro rc distinto de
-# cero-. `devkit-run.sh --worker` repite el mismo mecanismo para un
-# lanzamiento manual o de task-close/epic-plan, que no corre por acá.
+# `wait`, `run_skill` avisa a la card con la causa y la duración vía
+# `devkit-run --skill-matada` y relanza la misma skill una sola vez, como
+# `<nombre>-tope` (DEVKIT-380). Si el reintento también muere, ese mismo
+# subcomando bloquea la card: sin esto quedaba en Revisión automática con la
+# cola vacía. Un corte por tope no entra en la pausa por cuota ni en el
+# reintento por error transitorio. `devkit-run.sh --worker` repite el mismo
+# mecanismo para task-start, epic-plan y los lanzamientos manuales.
 #
 # Interruptor de tres posiciones (DEVKIT-136/DEVKIT-137), leído de MODO_FILE
 # con `devkit-run --pausa/--alto/--reanudar`: en pausa, `pasada` (el cuerpo
@@ -190,6 +190,9 @@ MODO_FILE="${DEVKIT_MODO_FILE:-$RUN_DIR/modo}"
 # card bloquear (DEVKIT-137). Vive en tmpfs, como skill.lock: sobra entre
 # lanzamientos y un `devkit recreate` no necesita arrastrarla.
 EN_CURSO="${DEVKIT_EN_CURSO_FILE:-$RUN_DIR/en-curso}"
+# Marca de sesión de Claude caducada (DEVKIT-388), la misma que escribe
+# devkit-run.sh: mientras exista, este bucle no lanza ninguna skill.
+SESION_FILE="${DEVKIT_SESION_FILE:-$RUN_DIR/sesion-caducada}"
 # Copia de las líneas `lanzando`/`terminado` fuera de tmpfs (DEVKIT-89): sin
 # ella, la única evidencia de costo por card muere en cada `devkit recreate`.
 # devkit-run.sh no se importa de este archivo: repite la misma variable y las
@@ -282,16 +285,22 @@ NOTION_BIN="${DEVKIT_NOTION_BIN:-$SCRIPTS_DIR/notion.sh}"
 # Los marcadores se reconocen por su texto, no por su autor: así valen aunque
 # el informe lo haya publicado el humano desde otra sesión. Lo humano es todo
 # lo que no lleva marcador, no lo firma la cuenta máquina y llega después del
-# último devkit-fix o devkit-block que lo haya atendido (DEVKIT-101): un
-# devkit-review posterior no cuenta para este corte, porque revisar no es
-# atender un comentario -solo corregir lo hace-, y si no ha habido ningún
-# devkit-fix ni devkit-block todavía se usa el último devkit-review como
+# último devkit-fix, devkit-block o devkit-resume que lo haya atendido
+# (DEVKIT-101, DEVKIT-288): un devkit-review posterior no cuenta para este
+# corte, porque revisar no es atender un comentario -solo corregir o volver a
+# entregar lo hacen-, y sin ninguno todavía se usa el primer devkit-review como
 # corte, para no reabrir un comentario que ya quedó atrás cuando se cerró el
 # primer ciclo (caso "comentario humano anterior al marcador" de
 # watch-test.sh). Los approve no cuentan (los cierra el auto-merge).
 # Un bloqueo manda hasta que aparece un devkit-fix posterior a él: esa
 # respuesta del corrector (al comentario humano) reanuda el ciclo y el head
-# nuevo vuelve a la rama normal (revisar). Los casos están en watch-test.sh.
+# nuevo vuelve a la rama normal (revisar). También lo levantan un devkit-review
+# posterior (alguien lanzó pr-review a mano) y el `devkit-resume` que publica
+# task-submit.sh al volver a entregar sobre el mismo PR. Vale igual sin ningún
+# informe todavía (DEVKIT-288): antes, un bloqueo previo al primer
+# devkit-review se ignoraba, el bucle gastaba la clave de `launched` en un
+# pr-review que no publicaba nada y el comentario del humano ya no lo
+# despertaba. Los casos están en watch-test.sh.
 # `revisar` también sale cuando el último informe es CAMBIOS para el head
 # vigente y el corrector ya respondió sin empujar commits (descartó todo o
 # solo comentó, DEVKIT-22): la referencia es igual al head y le dice a
@@ -353,6 +362,7 @@ def markers($re; $ts):
 # cambia con la mezcla) y para $manual_at (nunca lleva `manual=1`).
 | ([$fixes[] | select(.merge == null)]) as $real_fixes
 | (.comments | markers("<!-- devkit-block sha=(?<sha>[0-9a-f]+) -->"; "createdAt") | sort_by(.at)) as $blocks
+| (.comments | markers("<!-- devkit-resume sha=(?<sha>[0-9a-f]+) -->"; "createdAt")) as $resumes
 | (.comments | markers("<!-- devkit-doc sha=(?<sha>[0-9a-f]+) -->"; "createdAt")) as $docs
 # Hallazgo descartado por necesitar aprobación humana (DEVKIT-142): task-fix lo
 # marca con la frase fija "descartado | necesita aprobación humana" en la
@@ -375,23 +385,27 @@ def markers($re; $ts):
   ) as $needs_approval
 | ($reviews | last) as $last
 | (($blocks | last | .at) // "") as $block_at
-| ($block_at != "" and ([$real_fixes[] | select(.at > $block_at)] | length) > 0) as $resumed
-| ($block_at != "" and $last != null and $block_at > $last.at and ($resumed | not)) as $blocked
+| ($block_at != "" and ([($real_fixes + $resumes)[] | select(.at > $block_at)] | length) > 0) as $resumed
+| ($block_at != "" and $block_at > ($last.at // "")) as $block_after_review
+| ($block_after_review and ($resumed | not)) as $blocked
 | (([$reviews[] | select(.verdict == "OK") | .at] | max) // "") as $ok_at
 | (([$fixes[] | select(.manual != null) | .at] | max) // "") as $manual_at
 | ([$ok_at, $block_at, $manual_at] | max) as $reset_at
 | ([$reviews[] | select(.verdict == "CAMBIOS" and .at > $reset_at) | . as $r
     | select(any($real_fixes[]; .review == $r.sha and .at > $r.at))] | length) as $ciclos
 # Corte para "qué comentario humano ya está atendido": solo un devkit-fix (que
-# no sea la mezcla H0, DEVKIT-262 H1) o un devkit-block lo atienden; un
-# devkit-review no (DEVKIT-101). Sin ninguno todavía, se usa el primer
+# no sea la mezcla H0, DEVKIT-262 H1), un devkit-block o un devkit-resume lo
+# atienden; un devkit-review no (DEVKIT-101). El devkit-resume entra porque la
+# entrega nueva responde a lo dicho antes de ella (DEVKIT-288): sin él, un
+# comentario hecho durante el bloqueo seguía pendiente tras reanudar y el PR
+# quedaba en `fix-humano` para siempre. Sin ninguno todavía, se usa el primer
 # devkit-review como corte -no el último-: así un comentario anterior al
 # primer informe, ya cerrado con OK y documentado, no reabre el ciclo (caso
 # "comentario humano anterior al marcador" de watch-test.sh), pero uno
 # posterior al primer informe sigue pendiente aunque una mezcla de main, sin
 # ningún fix real de por medio, traiga después otro informe sobre un head
 # nuevo.
-| (([$real_fixes[].at, $blocks[].at] | max)
+| (([$real_fixes[].at, $blocks[].at, $resumes[].at] | max)
    // ($reviews | map(.at) | min)
    // "") as $human_cutoff
 | ([ (.reviews[] | select(.state != "APPROVED" and .state != "DISMISSED")
@@ -420,7 +434,10 @@ def markers($re; $ts):
 | ($needs_approval and ($pending_fix | not)) as $approval_pending
 | ($human | map(.body) | join("\n\n") | @base64) as $human_text
 | (($human | last | .at) // "-") as $human_at
-| ($last.at // "-") as $informe
+# Un bloqueo posterior al informe (o sin informe) entra en $informe, que es
+# parte de las claves de `launched`: al reanudar, `revisar` o `fix` son
+# lanzamientos nuevos aunque el head y el informe no hayan cambiado.
+| (($last.at // "-") + (if $block_after_review then "+" + $block_at else "" end)) as $informe
 | if $blocked then
     (if ($human | length) > 0 then ["fix-humano", $head, $human_at, $human_text, $informe]
      else ["bloqueado", $head, $block_at, "-", $informe] end)
@@ -751,8 +768,9 @@ transient_retry() {  # transient_retry <nombre> <prompt> <clave de launched o ->
 # árbol completo con `detener_arbol` -mismo mecanismo que el vigilante de
 # modo alto, DEVKIT-137- y deja una marca en `$RUN_DIR/$name.matada` con los
 # segundos corridos, antes de matar: `run_skill` la lee al volver de `wait`
-# para saber que el corte fue el tope de tiempo, no un error cualquiera, y
-# avisar a la card en vez de reintentar solo.
+# para saber que el corte fue el tope de tiempo, no un error cualquiera:
+# comenta en la card y reintenta una vez; al segundo corte la bloquea
+# (DEVKIT-380).
 watch_long_running() {  # watch_long_running <nombre> <pid>
   local name=$1 pid=$2 waited=0 alarmed=0
   while kill -0 "$pid" 2>/dev/null; do
@@ -840,6 +858,10 @@ vigilar_alto_once() {
 # presupuesto (DEVKIT-94). task-fix y task-document ya la traen en `prompt`
 # ("/task-fix DEVKIT-94 ..."); pr-review no ("/pr-review 68"), así que quien
 # la conoce por el título del PR la pasa aparte.
+#
+# TOPE_INTENTO lo pone esta misma función al reintentar tras el tope de
+# tiempo (DEVKIT-380); quien llama desde fuera no la usa. ULTIMO_LOG queda con
+# el log del último intento, para quien lee el resultado.
 run_skill() {
   local name=$1 prompt=$2 key=${3:--} attempt=${4:-1} forzado=${5:-} clave=${6:-} logf rc summary modelo esfuerzo presupuesto ronda skill_pid watcher_pid resultado en_linea turnos_reales clave_en_curso matada_min
   # Guarda de modo (DEVKIT-137, H3 de la revisión sobre el PR #103): en alto
@@ -859,7 +881,15 @@ run_skill() {
     [ "$key" = - ] || unmark "$key"
     return 76
   fi
+  # Sesión de Claude caducada (DEVKIT-388): mismo trato, con 77. La marca la
+  # quita la sonda de `pasada` o una skill lanzada a mano que termine bien.
+  if [ -f "$SESION_FILE" ]; then
+    log "$name no se lanza: sesión de Claude caducada"
+    [ "$key" = - ] || unmark "$key"
+    return 77
+  fi
   logf="$RUN_DIR/$name.log"
+  ULTIMO_LOG=$logf
   # `--rol` antes de la línea "lanzando" (DEVKIT-81): la fila de --estado
   # muestra modelo y esfuerzo desde que aparece, no solo al terminar. Costo:
   # mientras `--rol` espera la sonda de modelo (`modelo_disponible`), hasta
@@ -891,6 +921,13 @@ run_skill() {
     flock -u 9
     exec 9>&-
     return 76
+  fi
+  if [ -f "$SESION_FILE" ]; then
+    log "$name no se lanza: sesión de Claude caducada (tras esperar el candado)"
+    [ "$key" = - ] || unmark "$key"
+    flock -u 9
+    exec 9>&-
+    return 77
   fi
   # Con el candado tomado: task-block.sh, llamado por la skill o por --sync,
   # lo sabe por DEVKIT_LOCK_HELD y guarda el wip sin pedirlo otra vez.
@@ -941,7 +978,23 @@ run_skill() {
   # devkit-run.sh (DEVKIT-102): así también cubre `--worker` (task-start,
   # task-close, epic-plan y los lanzamientos manuales), no solo el bucle.
   [ "$rc" -eq 3 ] || "$DEVKIT_RUN" --guardar-transcripcion "$logf" "$RUN_DIR/$name-transcript.jsonl"
+  # DEVKIT-388: la credencial vencida no es culpa de la card ni del PR. Sin
+  # reintentos por cuota o error transitorio y sin bloqueo: se desmarca para
+  # que el bucle lo relance cuando la sesión vuelva.
+  # El `grep` evita arrancar devkit-run.sh en los cortes que no son de la API.
+  if [ $rc -ne 3 ] && [ -z "$matada_min" ] && tail -1 "$logf" 2>/dev/null | grep -q api_error \
+     && "$DEVKIT_RUN" --fallo-sesion "$prompt" "$logf"; then
+    [ $rc -ne 0 ] || rc=1
+    log "ALARMA: $name terminó con error (rc=$rc): sesión de Claude caducada: ejecuta claude y /login; $summary"
+    [ "$key" = - ] || unmark "$key"
+    work_state
+    return 77
+  fi
   if [ $rc -eq 0 ]; then
+    if [ -f "$SESION_FILE" ]; then
+      rm -f "$SESION_FILE"
+      log "sesión de Claude recuperada; vuelven los lanzamientos"
+    fi
     log "$name terminado: $summary"
     # Alarma 2 de 4: un `result` que termina en pregunta es la card en curso
     # cortando en seco en vez de resolver en un estado observable (AGENTS.md).
@@ -960,11 +1013,10 @@ run_skill() {
     # que reconoce `estado_filas` en devkit-run.sh para el cierre de la fila-
     # con "tope de tiempo" para que la tabla de `--estado` distinga este
     # corte de un error cualquiera. `--skill-matada` es quien de verdad avisa
-    # a la card (Notion), mismo patrón que `--presupuesto-corte`: sin
-    # relanzo automático, ni por cuota ni por error transitorio (el texto de
-    # este corte no calza con ninguno de los dos).
+    # a la card (Notion): comenta en el primer corte y la bloquea en el
+    # segundo (DEVKIT-380). El reintento va más abajo.
     log "ALARMA: $name terminó con error (rc=$rc): tope de tiempo, matada a los $matada_min min; ver $logf"
-    "$DEVKIT_RUN" --skill-matada "$prompt" "$logf" "$matada_min" "$clave"
+    "$DEVKIT_RUN" --skill-matada "$prompt" "$logf" "$matada_min" "$clave" "${TOPE_INTENTO:-1}"
   else
     # Alarma 3 de 4: cualquier skill que termina con error.
     log "ALARMA: $name terminó con error (rc=$rc): $summary; ver $logf"
@@ -988,10 +1040,17 @@ run_skill() {
   # lanzamiento, ambos gastan del mismo presupuesto de reintentos en vez de
   # tener el suyo propio. Es un caso raro -las dos causas de corte son
   # distintas- y no vale la pena separar los contadores para eso.
-  # DEVKIT-185: una skill matada por tope de tiempo nunca reintenta sola,
-  # aunque su log truncado calzara por casualidad con el texto de cuota o de
-  # un error transitorio -matar tarde es mejor que no matar, pero matar no
-  # autoriza a insistir sin que alguien lo pida-.
+  # DEVKIT-380: una skill matada por tope de tiempo se reintenta una sola
+  # vez, aquí mismo y no por las vías de cuota o error transitorio, aunque su
+  # log truncado calzara por casualidad con uno de esos textos.
+  if [ -n "$matada_min" ] && [ "${TOPE_INTENTO:-1}" -lt 2 ] && [ "$(modo_actual)" != alto ]; then
+    # `local`, no `TOPE_INTENTO=2 run_skill`: ese prefijo la exporta, y las
+    # autopruebas que corra el reintento la heredarían. Así la ven las
+    # llamadas anidadas de este shell y ningún proceso hijo.
+    local TOPE_INTENTO=2
+    run_skill "$name-tope" "$prompt" "$key" "$attempt" "$forzado" "$clave"
+    return $?
+  fi
   if [ $rc -ne 0 ] && [ $rc -ne 3 ] && [ -z "$matada_min" ]; then
     if quota_hit "$logf"; then
       quota_pause "$name" "$prompt" "$key" "$attempt" "$logf" "$forzado" "$clave"
@@ -1242,6 +1301,41 @@ project_code() {
   sed -n 's/^project[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$WS/.devkit/devkit.toml" | head -1
 }
 
+# --- Card desbloqueada en Notion sin comentario (DEVKIT-288) -----------------
+# `decide` solo lee el PR: mover la card a `Revisión automática` no levanta el
+# bloqueo, lo levanta el comentario. Mientras falte, queda un archivo por
+# Clave en ESPERA_COMENTARIO_DIR con el número de PR, que `devkit-run --estado`
+# muestra como "esperando comentario en el PR". Sin respuesta de Notion no se
+# toca nada: se reintenta en la pasada siguiente.
+ESPERA_COMENTARIO_DIR="$RUN_DIR/esperando-comentario"
+
+atender_bloqueado() {  # atender_bloqueado <num> <Clave> <fecha del bloqueo>
+  local num=$1 key=$2 block_at=$3 estado lkey
+  estado=$("$NOTION_BIN" card "$key" 2>/dev/null | jq -r '.estado // ""' 2>/dev/null)
+  [ -n "$estado" ] || return 0
+  if [ "$estado" != "Revisión automática" ]; then
+    rm -f "$ESPERA_COMENTARIO_DIR/$key"
+    return 0
+  fi
+  mkdir -p "$ESPERA_COMENTARIO_DIR"
+  printf '%s\n' "$num" >"$ESPERA_COMENTARIO_DIR/$key"
+  lkey="espera-comentario:$num:$block_at"
+  launched "$lkey" && return 0
+  mark "$lkey"
+  log "PR #$num ($key) card en Revisión automática con el PR bloqueado: esperando comentario en el PR"
+}
+
+# Borra la espera de las Claves cuyo PR ya no está abierto (mergeado o
+# cerrado): `procesar_pr` no vuelve a pasar por ellas.
+limpiar_espera_comentario() {  # limpiar_espera_comentario <números de PR abiertos>
+  local abiertos=" $1 " f num
+  for f in "$ESPERA_COMENTARIO_DIR"/*; do
+    [ -f "$f" ] || continue
+    read -r num <"$f"
+    case "$abiertos" in *" $num "*) ;; *) rm -f "$f" ;; esac
+  done
+}
+
 # Bloqueo por tres ciclos sin OK, en bash (DEVKIT-55). task-block.sh publica
 # el marcador en el PR antes de tocar Notion -es lo que detiene al bucle
 # aunque falle Notion- y luego cambia la card (DEVKIT-246: una sola
@@ -1319,15 +1413,16 @@ atender_fix() {  # atender_fix <num> <Clave> <url> <head> <ref> [clave de launch
   # en trabajo lo relance; seguir con `decision_fresca`/`fix_vacio` sobre un
   # log vacío gastaría un `gh pr view` en vano y, peor, podría relanzar
   # task-fix con otro modelo como si el primero hubiera respondido vacío.
-  [ "$rc" -eq 76 ] && return 0
+  # 77 (DEVKIT-388), sesión caducada: tampoco hay respuesta que juzgar.
+  case "$rc" in 76|77) return 0 ;; esac
   IFS=$'\t' read -r accion head_ahora < <(decision_fresca "$num")
-  fix_vacio "$RUN_DIR/$name.log" "${accion:-}" "${head_ahora:-}" "$head" || return 0
+  fix_vacio "$ULTIMO_LOG" "${accion:-}" "${head_ahora:-}" "$head" || return 0
   siguiente=$("$DEVKIT_RUN" --siguiente-modelo "$ULTIMO_MODELO")
-  log "ALARMA: $name terminó con \"$(frase_fix_vacio "$RUN_DIR/$name.log")\" con CAMBIOS vigente sobre ${head:0:7}; relanzo task-fix con ${siguiente:-el modelo del rol} (antes $ULTIMO_MODELO)"
+  log "ALARMA: $name terminó con \"$(frase_fix_vacio "$ULTIMO_LOG")\" con CAMBIOS vigente sobre ${head:0:7}; relanzo task-fix con ${siguiente:-el modelo del rol} (antes $ULTIMO_MODELO)"
   run_skill "$name-reintento" "/task-fix $key" "$lkey" 1 "$siguiente"
   IFS=$'\t' read -r accion head_ahora < <(decision_fresca "$num")
-  fix_vacio "$RUN_DIR/$name-reintento.log" "${accion:-}" "${head_ahora:-}" "$head" || return 0
-  log "ALARMA: $name-reintento también terminó con \"$(frase_fix_vacio "$RUN_DIR/$name-reintento.log")\" con CAMBIOS vigente sobre ${head:0:7}"
+  fix_vacio "$ULTIMO_LOG" "${accion:-}" "${head_ahora:-}" "$head" || return 0
+  log "ALARMA: $name-reintento también terminó con \"$(frase_fix_vacio "$ULTIMO_LOG")\" con CAMBIOS vigente sobre ${head:0:7}"
   block_pr "$num" "$key" "$url" "$head" "-" \
     "task-fix respondió sin corregir con dos modelos ($ULTIMO_MODELO el último) mientras el informe CAMBIOS sobre ${head:0:7} sigue vigente"
 }
@@ -1538,7 +1633,14 @@ elegir_y_lanzar() {  # elegir_y_lanzar <n>; solo desde `lanzar_cola`
   # H1): sin él, un archivo sin commit o un `claude -p` ajeno hacía fallar
   # `task-start` en cada pasada, y `task_begin_fallo` bloqueaba la cola
   # entera card por card, minuto a minuto.
+  # Excepción (DEVKIT-380): cambios sin commit sobre la rama de la propia card
+  # elegida, sin conflictos, no detienen nada: task-begin.sh los adopta.
   sucio=$(git -C "$WS" status --porcelain --untracked-files=all 2>/dev/null)
+  if [ -n "$sucio" ] \
+     && [[ $(git -C "$WS" branch --show-current 2>/dev/null) =~ ^(feat|fix|chore)/"$siguiente"(-|$) ]] \
+     && [ -z "$(git -C "$WS" ls-files --unmerged 2>/dev/null)" ]; then
+    sucio=""
+  fi
   if [ -n "$sucio" ]; then
     motivo="workspace sucio: $(printf '%s' "$sucio" | tr '\n' ' ')"
   elif ! otros=$("$DEVKIT_RUN" --otros-agentes 2>&1); then
@@ -1601,6 +1703,7 @@ intentar_lanzar_cola() {  # intentar_lanzar_cola <n>
     pausa) return 75 ;;
     alto) return 76 ;;
   esac
+  [ ! -f "$SESION_FILE" ] || return 77
   lanzar_cola "$1"
   return 0
 }
@@ -1661,6 +1764,9 @@ documentar_pr() {  # documentar_pr <num> <Clave> <head> <cuerpo del PR>
 # en draft y avisa de nuevo, que es inocuo (una línea en watch.log, nada más).
 atender_draft() {  # atender_draft <num> <Clave>
   local num=$1 key=$2 lkey="draft:$num"
+  # Mientras sea draft el bucle no atiende comentarios: el monitor no debe
+  # pedir uno (DEVKIT-288).
+  rm -f "$ESPERA_COMENTARIO_DIR/$key"
   launched "$lkey" && return 0
   mark "$lkey"
   log "PR #$num ($key) en draft; el bucle no lo toca"
@@ -1691,6 +1797,7 @@ procesar_pr() {  # procesar_pr <num> <url> <title> [draft de gh pr list: true|fa
     # (`run_skill` tarda minutos) corta antes del siguiente `caso_*` en vez
     # de seguir revisando, corrigiendo o documentando otros PRs.
     [ "$(modo_actual)" != alto ] || return 0
+    [ ! -f "$SESION_FILE" ] || return 0
     intentos=$((intentos + 1))
     # `body` viaja en la misma consulta que decide() ya hacía (DEVKIT-92): es
     # lo único que necesita el caso `documentar` para saber si el PR trae la
@@ -1708,6 +1815,7 @@ procesar_pr() {  # procesar_pr <num> <url> <title> [draft de gh pr list: true|fa
     [ -n "${action:-}" ] || return 0
     short=${head:0:7}
     cur="$action|$head|$ref|$informe"
+    [ "$action" = bloqueado ] || rm -f "$ESPERA_COMENTARIO_DIR/$key"
     case "$action" in
       mezclar)
         caso_mezclar "$num" "$key" "$head"
@@ -1748,7 +1856,10 @@ procesar_pr() {  # procesar_pr <num> <url> <title> [draft de gh pr list: true|fa
         block_pr "$num" "$key" "$url" "$head" "$ref"
         return 0
         ;;
-      bloqueado) return 0 ;;
+      bloqueado)
+        atender_bloqueado "$num" "$key" "$ref"
+        return 0
+        ;;
       *) log "PR #$num: decisión desconocida '$action'"; return 0 ;;
     esac
     [ "$cur" != "$prev" ] || return 0
@@ -1781,9 +1892,15 @@ close_pr() {  # close_pr <num> <Clave> <url> <mergedAt>
 # task-close.sh), y en alto no debe nacer ninguna skill nueva. No marca
 # `cerrar:<n>`, así que el cierre se hace al reanudar, en la siguiente pasada
 # de este mismo bucle.
+#
+# Con la sesión de Claude caducada (DEVKIT-388), mismo trato: el task-document
+# de una Épica moriría por autenticación y, con la Épica ya Hecha y
+# `cerrar:<n>` marcado, nadie lo reintentaría. La marca se vuelve a mirar antes
+# de cada PR porque el cierre anterior puede haberla dejado.
 check_merged_prs() {
   local code
   [ "$(modo_actual)" != alto ] || return 0
+  [ ! -f "$SESION_FILE" ] || return 0
   code=$(project_code)
   # `-u 3`/`3< <(...)` (DEVKIT-102, H4), no `gh pr list | while ...`: con la
   # tubería, el `while` toma la entrada estándar del bucle entero, así que
@@ -1791,6 +1908,7 @@ check_merged_prs() {
   # lance a su vez) la hereda y se come la siguiente fila en vez de leer la
   # suya. Un descriptor propio dejo la entrada estándar real intacta.
   while IFS=$'\t' read -r -u 3 num url merged_at title; do
+      [ ! -f "$SESION_FILE" ] || break
       key=$(key_of "$title" "$code") || continue
       launched "cerrar:$num" && continue
       IFS=$'\t' read -r action ref < <(
@@ -1836,6 +1954,11 @@ pasada() {
   local modo
   modo=$(modo_actual)
   registrar_cambio_modo "$modo"
+  # Con la sesión caducada (DEVKIT-388), una llamada de prueba por pasada, en
+  # cualquier modo, y no nace ninguna skill. El tick "consultando GitHub" de más
+  # abajo sigue saliendo salvo en alto o sin GH_TOKEN: ahí la sonda corre igual,
+  # pero `senal_bucle` dice SIN SEÑAL con el bucle vivo.
+  [ ! -f "$SESION_FILE" ] || "$DEVKIT_RUN" --sonda-sesion || true
 
   CODE=$(project_code)
   # Cada pasada, antes de drenar la cola: una Épica en Lista o En progreso
@@ -1863,15 +1986,19 @@ pasada() {
     # fila de otro PR de esta misma tubería- y también cola.sh,
     # task-document.sh y task-block.sh: con `cmd | while ...`, todos heredan
     # la tubería como entrada estándar.
+    local abiertos=""
     while IFS=$'\t' read -r -u 3 num url title draft; do
+        abiertos="$abiertos $num"
         # Guarda de modo (DEVKIT-137, H3): un alto llegado a mitad de esta
         # tubería (cada `procesar_pr` puede tardar minutos) corta antes del
         # siguiente PR en vez de lanzar pr-review/task-fix sobre los que
         # faltan por leer.
         [ "$(modo_actual)" != alto ] || break
+        [ ! -f "$SESION_FILE" ] || break
         procesar_pr "$num" "$url" "$title" "$draft"
     done 3< <(gh pr list --state open --limit 30 --json number,title,url,isDraft \
       --jq '.[] | "\(.number)\t\(.url)\t\(.title)\t\(.isDraft)"' 2>/dev/null)
+    [ "$(modo_actual)" = alto ] || limpiar_espera_comentario "$abiertos"
 
     # Al final (DEVKIT-470): una card que quedó en Lista para merge en esta
     # misma pasada se avisa sin esperar el intervalo siguiente.

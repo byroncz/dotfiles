@@ -258,6 +258,38 @@ check "DEVKIT-246: aprobación humana sin la frase exacta, con marcador: no revi
 check "DEVKIT-246: bloqueo por dominio tras push previo (sin devkit-fix): no revisa" bloqueado e5 \
   "$(rev T01 a1 CAMBIOS)" -- "$(block T02 e5)"
 
+# --- Bloqueo antes del primer informe (DEVKIT-288) --------------------------
+# PR #73 de intrinsica: la card se bloqueó tras abrir el PR y antes de que
+# pr-review publicara nada. Se ignoraba el marcador, se gastaba la clave de
+# `launched` en un pr-review sin informe y el comentario ya no despertaba.
+check "DEVKIT-288: bloqueo sin ningún informe: no revisa" bloqueado a1 -- "$(block T01 a1)"
+check "DEVKIT-288: bloqueo sin informe y comentario humano: atiende" fix-humano a1 -- \
+  "$(block T01 a1)" "$(comment humano T02 'corre la revisión tal cual')"
+check "DEVKIT-288: comentario humano anterior al bloqueo no lo levanta" bloqueado a1 -- \
+  "$(comment humano T01 'antes')" "$(block T02 a1)"
+check "DEVKIT-288: task-fix responde al comentario: revisa" revisar a1 -- \
+  "$(block T01 a1)" "$(comment humano T02 'sigue')" "$(fix T03 a1 a1)"
+resume() { comment "$BOT" "$1" "<!-- devkit-resume sha=$2 -->"; }
+check "DEVKIT-288: entrega nueva (devkit-resume) sin informe: revisa" revisar b2 -- \
+  "$(block T01 a1)" "$(resume T02 b2)"
+check "DEVKIT-288: entrega nueva (devkit-resume) con CAMBIOS previo: revisa" revisar b2 \
+  "$(rev T01 a1 CAMBIOS)" -- "$(block T02 a1)" "$(resume T03 b2)"
+check "DEVKIT-288: bloqueo posterior al devkit-resume vuelve a mandar" bloqueado b2 -- \
+  "$(block T01 a1)" "$(resume T02 b2)" "$(block T03 b2)"
+# El comentario hecho durante el bloqueo queda atendido por la entrega nueva:
+# si siguiera pendiente, `fix-humano` (con la clave ya gastada) taparía el
+# informe del head nuevo para siempre.
+check "DEVKIT-288: comentario previo al devkit-resume, CAMBIOS nuevo: corrige" fix b2 \
+  "$(rev T04 b2 CAMBIOS)" -- "$(block T01 a1)" "$(comment humano T02 'listo')" "$(resume T03 b2)"
+check "DEVKIT-288: comentario previo al devkit-resume, OK nuevo: documenta" documentar b2 \
+  "$(rev T04 b2 OK)" -- "$(block T01 a1)" "$(comment humano T02 'listo')" "$(resume T03 b2)"
+check "DEVKIT-288: comentario posterior al devkit-resume: atiende" fix-humano b2 \
+  "$(rev T04 b2 OK)" -- "$(block T01 a1)" "$(resume T02 b2)" "$(comment humano T03 'falta algo')"
+# El informe (campo 5) forma la clave de `launched`: tras reanudar, con el
+# mismo head y sin informe, `revisar` debe ser un lanzamiento nuevo.
+check_tsv "DEVKIT-288: el bloqueo entra en el informe (clave de launched nueva)" 5 "-+T01" a1 -- \
+  "$(block T01 a1)" "$(fix T02 a1 a1)"
+
 # --- Conflicto con main (DEVKIT-262) -----------------------------------------
 # `mergeable=CONFLICTING` manda por sobre cualquier otra acción, salvo un
 # bloqueo ya vigente: no importa en qué punto del ciclo esté el PR (sin
@@ -605,7 +637,7 @@ DEVKIT_WATCH_TRANSIENT_WAITS=2,1,1 \
 DEVKIT_WATCH_SKILL_TIMEOUT=1200 DEVKIT_WATCH_SKILL_POLL=5 \
   bash "$WATCH" --run-skill pr-review-9-abc1234 "/pr-review 9" "revisar:9:abc1234" "" >"$OUT" 2>&1 &
 pid529=$!
-for ((i = 0; i < 50; i++)); do
+for ((i = 0; i < 200; i++)); do
   grep -qE 'reintento 1/3 por error transitorio' "$OUT" 2>/dev/null && break
   sleep 0.05
 done
@@ -627,13 +659,15 @@ check_igual "tras el éxito, la clave queda marcada como un lanzamiento normal" 
 # nivel del reintento se agenda desde el subshell del nivel anterior, así que
 # el `wait` del hook solo alcanza al primero: se sondea el resto.
 TRANSIENT_WAITS_OVERRIDE=1,1,1 corre_doble 9 "API Error: 529 Overloaded"
-if ! esperar_llamadas 4; then
+# 30 s de tope: tres esperas de 1 s más cuatro ejecuciones no caben en los 5 s
+# por defecto con la máquina cargada; sale en cuanto llega la cuarta llamada.
+if ! esperar_llamadas 4 300; then
   printf 'FAIL %-58s no llegó a las 4 llamadas\n' "cuatro intentos en total (uno más tres reintentos)"
   fail=1
 fi
 # Espera la línea del tope en vez de un `sleep` fijo: run_skill sigue
 # trabajando (ALARMA, work_state) después de la 4a llamada.
-for ((i = 0; i < 50; i++)); do
+for ((i = 0; i < 300; i++)); do
   grep -qE 'sin más reintentos por error transitorio de la API' "$OUT" 2>/dev/null && break
   sleep 0.1
 done
@@ -846,10 +880,11 @@ check_log "alarma por skill que excede el tiempo límite" \
 # --- Tope duro de tiempo (DEVKIT-185) ---------------------------------------
 # A diferencia de SKILL_TIMEOUT, que solo avisa, DEVKIT_WATCH_SKILL_KILL sí
 # mata el árbol con `detener_arbol` (mismo mecanismo del modo alto,
-# DEVKIT-137) y deja el sha como un fallo normal, sin relanzo automático. El
-# doble duerme mucho más que el tope (2s aquí, muy por debajo del real de
-# 3600s) para que la prueba no tarde; SKILL_TIMEOUT queda muy por encima para
-# no mezclar su propia alarma de "lento" con la de la matada.
+# DEVKIT-137). Se reintenta una vez y el segundo corte bloquea la card
+# (DEVKIT-380). El doble duerme mucho más que el tope (2s aquí, muy por
+# debajo del real de 3600s) para que la prueba no tarde; SKILL_TIMEOUT queda
+# muy por encima para no mezclar su propia alarma de "lento" con la de la
+# matada.
 COMENTARIOS_MATADA="$TMP/comentarios-matada"
 NOTION_MATADA="$TMP/notion-matada"
 cat >"$NOTION_MATADA" <<FIN
@@ -866,21 +901,39 @@ rm -f "$COMENTARIOS_MATADA"
 # invocarlo -acá se reproduce eso a mano, ya que `--run-skill` la salta-, para
 # comprobar que el corte por tope de tiempo no la desmarca (a diferencia del
 # corte por modo alto, que sí la libera).
+BLOQUEO_MATADA="$TMP/task-block-matada"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s"\n' "$TMP/bloqueos-matada" >"$BLOQUEO_MATADA"
+chmod +x "$BLOQUEO_MATADA"
+rm -f "$TMP/bloqueos-matada"
+# Anota si los hijos de cada intento heredan TOPE_INTENTO.
+PREP_MATADA="$TMP/review-prep-matada"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${TOPE_INTENTO:-sin}" >>"%s"\nexec "%s" "$@"\n' \
+  "$TMP/tope-heredado" "$REVIEW_PREP_DOBLE" >"$PREP_MATADA"
+chmod +x "$PREP_MATADA"
+rm -f "$TMP/tope-heredado"
 PRESEED="revisar:9:abc1234" \
 DEVKIT_TEST_SLEEP=20 DEVKIT_WATCH_SKILL_TIMEOUT=100 DEVKIT_WATCH_SKILL_POLL=1 DEVKIT_WATCH_SKILL_KILL=2 \
-  NOTION_OVERRIDE="$NOTION_MATADA" CLAVE_OVERRIDE="DEVKIT-185" corre_doble 0
+  REVIEW_PREP_OVERRIDE="$PREP_MATADA" \
+  NOTION_OVERRIDE="$NOTION_MATADA" CLAVE_OVERRIDE="DEVKIT-185" BLOCK_OVERRIDE="$BLOQUEO_MATADA" corre_doble 0
+check_igual "tope de tiempo: el reintento no exporta TOPE_INTENTO a sus hijos" "sin sin" \
+  "$(tr '\n' ' ' <"$TMP/tope-heredado" 2>/dev/null | sed 's/ *$//')"
+REVIEW_PREP_OVERRIDE=""
 check_log "tope de tiempo: watch_long_running deja su propia ALARMA al matar" \
   'ALARMA: pr-review-9-abc1234 matada a los [0-9]+ min \(tope de tiempo, límite 2s\)'
 check_log "tope de tiempo: la línea de cierre queda como error con la cuña para el monitor" \
   'ALARMA: pr-review-9-abc1234 terminó con error \(rc=[0-9]+\): tope de tiempo, matada a los [0-9]+ min'
-check_igual "tope de tiempo: no reintenta sola" 1 "$LLAMADAS"
-check_igual "tope de tiempo: el sha queda marcado como un fallo normal, sin relanzo automático" \
+check_igual "tope de tiempo: reintenta una sola vez" 2 "$LLAMADAS"
+check_log "tope de tiempo: el reintento tiene su propio log" \
+  'pr-review-9-abc1234-tope lanzando \(origen=bucle\)'
+check_igual "tope de tiempo: el segundo corte bloquea la card, una vez" 1 \
+  "$(grep -cE '^DEVKIT-185 .*murió dos veces por tope de tiempo.*dk pr-review 9' "$TMP/bloqueos-matada" 2>/dev/null)"
+check_igual "tope de tiempo: el sha queda marcado, sin relanzo desde el sondeo" \
   "revisar:9:abc1234" "$(tr '\n' ' ' <"$LAUNCHED_FILE" 2>/dev/null | sed 's/ *$//')"
 check_igual "tope de tiempo: comenta en la Clave pasada por watch.sh" "card-185" \
   "$(cut -f1 "$COMENTARIOS_MATADA" 2>/dev/null)"
-check_igual "tope de tiempo: el comentario trae la causa, la duración y el comando para relanzar a mano" 1 \
-  "$(grep -coE 'Skill matada por tope de tiempo: pr-review llevaba [0-9]+ min corriendo \(límite 2s, DEVKIT_WATCH_SKILL_KILL\)\. No se relanza sola; para reintentar a mano: dk pr-review 9' "$COMENTARIOS_MATADA" 2>/dev/null)"
-NOTION_OVERRIDE="" CLAVE_OVERRIDE=""
+check_igual "tope de tiempo: el primer corte comenta la causa, la duración y que reintenta" 1 \
+  "$(grep -coE 'Skill matada por tope de tiempo: pr-review llevaba [0-9]+ min corriendo \(límite 2s, DEVKIT_WATCH_SKILL_KILL\)\. Se reintenta una vez' "$COMENTARIOS_MATADA" 2>/dev/null)"
+NOTION_OVERRIDE="" CLAVE_OVERRIDE="" BLOCK_OVERRIDE=""
 
 # 3. `result` que termina en pregunta en vez de resolver en un estado
 # observable (el defecto de DEVKIT-17/26/40 que AGENTS.md prohíbe).
@@ -1246,6 +1299,28 @@ check_igual "alto: check_merged_prs no cierra nada" "" "$(cat "$N/llamadas" 2>/d
 check_igual "alto: no marca cerrar:<n>, se reintenta al volver a trabajo" 0 \
   "$(grep -cx 'cerrar:41' "$CICLO/run/launched" 2>/dev/null)"
 : >"$CICLO/run/modo"
+
+# Con la sesión de Claude caducada (DEVKIT-388) tampoco: cerrar puede lanzar
+# el task-document de una Épica, que moriría sin que nadie lo reintente.
+: >"$N/llamadas"; : >"$N/lanzamientos"
+printf '1\tOAuth\n' >"$CICLO/run/sesion-caducada"
+env "${ciclo_env[@]}" bash "$WATCH" --merged-once >"$CICLO/merged-sesion.log" 2>&1
+check_igual "sesión: check_merged_prs no cierra ni lanza nada" "" \
+  "$(cat "$N/llamadas" "$N/lanzamientos" 2>/dev/null)"
+check_igual "sesión: no marca cerrar:<n>, se cierra al volver la sesión" 0 \
+  "$(grep -cx 'cerrar:41' "$CICLO/run/launched" 2>/dev/null)"
+rm "$CICLO/run/sesion-caducada"
+# La marca que deja un cierre corta antes del PR siguiente.
+printf '#!/usr/bin/env bash\necho "$1" >>"%s"\ntouch "%s"\n' \
+  "$CICLO/cierres" "$CICLO/run/sesion-caducada" >"$CICLO/close-caduca"
+chmod +x "$CICLO/close-caduca"
+printf '%s\thttps://github.com/o/r/pull/%s\t%s\tDEVKIT-%s algo\n' \
+  42 42 "$MERGED_AT" 3 43 43 "$MERGED_AT" 4 >"$CICLO/gh/mergeados"
+env "${ciclo_env[@]}" DEVKIT_TASK_CLOSE_BIN="$CICLO/close-caduca" \
+  bash "$WATCH" --merged-once >"$CICLO/merged-sesion.log" 2>&1
+check_igual "sesión: la marca puesta a mitad de la pasada corta el resto" "DEVKIT-3" \
+  "$(cat "$CICLO/cierres" 2>/dev/null)"
+rm "$CICLO/run/sesion-caducada"
 : >"$CICLO/gh/mergeados"
 
 # task-close.sh idempotente: card ya Hecha y marcador publicado -> no toca nada.
@@ -1348,6 +1423,32 @@ check_log "respaldo: el fallo queda registrado" 'falló el respaldo de Claude ::
 check_igual "respaldo: si falla, la siguiente card se lanza igual" 1 \
   "$(grep -c '^task-start DEVKIT-4' "$N/lanzamientos")"
 rm -f "$N/respaldo-falla"; : >"$N/cola-siguiente"
+
+# --- Árbol sucio al cerrar (DEVKIT-380, H6 del informe sobre el PR #190) ----
+# Misma excepción que watch.sh: los cambios sin commit en la rama de la card
+# elegida no detienen el lanzamiento; en la rama de otra card, sí.
+TCSUCIO="$CICLO/ws-sucio"
+mkdir -p "$TCSUCIO/.devkit"
+cp "$CICLO/ws/.devkit/devkit.toml" "$TCSUCIO/.devkit/"
+git init -q "$TCSUCIO"
+touch "$TCSUCIO/sin-commit.txt"
+cierre_sucio() {  # cierre_sucio <rama>
+  git -C "$TCSUCIO" symbolic-ref HEAD "refs/heads/$1"
+  tarea card-3 3 "Lista para merge" 1 "" >"$N/card-DEVKIT-3.json"
+  : >"$N/llamadas"; : >"$N/lanzamientos"; : >"$CICLO/run/watch.log"
+  env "${ciclo_env[@]}" DEVKIT_WS="$TCSUCIO" \
+    bash "$HERE/task-close.sh" DEVKIT-3 40 >/dev/null 2>&1
+}
+printf 'DEVKIT-4\n' >"$N/cola-siguiente"
+cierre_sucio feat/DEVKIT-4-a-medias
+check_igual "task-close: sucio en la rama de la card elegida, la lanza" "task-start DEVKIT-4" \
+  "$(grep '^task-start' "$N/lanzamientos")"
+cierre_sucio feat/DEVKIT-40-otra
+check_igual "task-close: sucio en la rama de otra card, no lanza" 0 \
+  "$(grep -c '^task-start' "$N/lanzamientos")"
+OUT="$CICLO/run/watch.log"
+check_log "task-close: sucio en otra rama, avisa el motivo" 'cola-40 espera: workspace sucio'
+: >"$N/cola-siguiente"
 
 # --- La siguiente card de la cola (DEVKIT-120) ------------------------------
 # lanzar_cola generaliza chain_next/task-next.sh (DEVKIT-56): en vez de mirar
@@ -1488,6 +1589,23 @@ check_igual "workspace sucio: no lanza task-start" "" \
 check_log "workspace sucio: cola-<n> espera queda en watch.log" \
   'cola-92 espera: workspace sucio'
 
+# Salvo que los cambios estén en la rama de la propia card elegida
+# (DEVKIT-380, H2 del informe sobre el PR #190): ahí se lanza, para que
+# task-begin.sh los adopte.
+git -C "$SUCIO/ws" symbolic-ref HEAD refs/heads/feat/DEVKIT-90-a-medias
+env DEVKIT_NOTION_BIN="$SUELTA/notion.sh" DEVKIT_PS_BIN="$SUELTA/ps-vacio" \
+    DEVKIT_RUN_BIN="$SUCIO/devkit-run" DEVKIT_RUN_DIR="$SUCIO/run" DEVKIT_WS="$SUCIO/ws" \
+  bash "$WATCH" --lanzar-cola 93 >"$SUCIO/watch.log" 2>&1
+check_igual "workspace sucio en la rama de la card elegida: lanza task-start" "task-start DEVKIT-90" \
+  "$(cat "$SUCIO/lanzamientos" 2>/dev/null)"
+rm -f "$SUCIO/lanzamientos"
+git -C "$SUCIO/ws" symbolic-ref HEAD refs/heads/feat/DEVKIT-900-otra
+env DEVKIT_NOTION_BIN="$SUELTA/notion.sh" DEVKIT_PS_BIN="$SUELTA/ps-vacio" \
+    DEVKIT_RUN_BIN="$SUCIO/devkit-run" DEVKIT_RUN_DIR="$SUCIO/run" DEVKIT_WS="$SUCIO/ws" \
+  bash "$WATCH" --lanzar-cola 94 >"$SUCIO/watch.log" 2>&1
+check_igual "workspace sucio en la rama de otra card: no lanza" "" \
+  "$(cat "$SUCIO/lanzamientos" 2>/dev/null)"
+
 # Cola que se vacía tras esperar (DEVKIT-269, H3): `lanzar_cola` sale en
 # silencio cuando cola.sh no devuelve nada, y el "cola-<n> espera: ..." de una
 # llamada anterior quedaba pegado en `dk --estado`. Dos llamadas en el mismo
@@ -1627,6 +1745,14 @@ jq '.comments = [
 : >"$CICLO/gh/comentarios"
 env "${ciclo_env[@]}" bash "$HERE/task-block.sh" DEVKIT-3 "bloqueo nuevo, mismo head" >/dev/null 2>&1
 check_igual "bloqueo H2: retomado con un devkit-fix posterior, publica un marcador nuevo" 1 \
+  "$(grep -c 'devkit-block sha=d4' "$CICLO/gh/comentarios")"
+
+# DEVKIT-288: lo mismo cuando lo retomó una entrega nueva (devkit-resume).
+jq '.comments[1].body = ("<!-- devkit-resume sha=" + .headRefOid + " -->\nentrega nueva")' \
+  "$CICLO/gh/pr.json" >"$CICLO/gh/pr2.json" && mv "$CICLO/gh/pr2.json" "$CICLO/gh/pr.json"
+: >"$CICLO/gh/comentarios"
+env "${ciclo_env[@]}" bash "$HERE/task-block.sh" DEVKIT-3 "bloqueo tras entrega nueva" >/dev/null 2>&1
+check_igual "bloqueo DEVKIT-288: retomado con devkit-resume, publica un marcador nuevo" 1 \
   "$(grep -c 'devkit-block sha=d4' "$CICLO/gh/comentarios")"
 
 # DEVKIT-246, H3 de pr-review #133: un PR ya cerrado sin merge no recibe
@@ -2198,6 +2324,61 @@ check_igual "procesar_pr: OK encadena vía cola.sh (lanzar_cola) una sola vez, e
 check_igual "procesar_pr: se detiene tras llegar a nada, sin de más" 6 \
   "$(grep -c '^pr view$' "$PP_STATE/gh-calls" 2>/dev/null || echo 0)"
 
+# --- Desbloqueo en los dos órdenes (DEVKIT-288) ------------------------------
+# PR bloqueado sin ningún informe. El humano mueve la card a Revisión
+# automática y comenta, en un orden u otro; cada paso es una pasada sobre el
+# PR. `decide` no lee Notion: lo que levanta el bloqueo es el comentario.
+DES=$(mktemp -d -p "$TMP")
+cat >"$DES/notion.sh" <<'FIN'
+#!/usr/bin/env bash
+[ "$1" = card ] || exit 1
+printf '{"id":"card-9","clave":"%s","estado":"%s"}\n' "$2" "$(cat "$PP_STATE/estado-card")"
+FIN
+chmod +x "$DES/notion.sh"
+des_preparar() {  # des_preparar <Estado de la card>
+  rm -rf "$DES/state" "$DES/run"
+  mkdir -p "$DES/state" "$DES/run"
+  echo a1b2c3d >"$DES/state/head"
+  : >"$DES/state/reviews"; : >"$DES/state/gh-calls"; : >"$DES/watch.log"
+  comment "$BOT" T01 '<!-- devkit-block sha=a1b2c3d -->' >"$DES/state/comments"
+  printf '\n' >>"$DES/state/comments"
+  echo "$1" >"$DES/state/estado-card"
+}
+des_comentar() {
+  comment humano T02 'corre la revisión tal cual' >>"$DES/state/comments"
+  printf '\n' >>"$DES/state/comments"
+}
+des_pasada() {
+  PP_STATE="$DES/state" PATH="$PP/bin:$PATH" DEVKIT_RUN_BIN="$PP/devkit-run" \
+  DEVKIT_NOTION_BIN="$DES/notion.sh" DEVKIT_TASK_DOCUMENT_BIN="$PP/task-document" \
+  DEVKIT_COLA_BIN="$PP/cola" DEVKIT_RUN_DIR="$DES/run" DEVKIT_WS="$PP" \
+    bash "$WATCH" --procesar-pr 73 https://github.com/o/r/pull/73 "DEVKIT-9 algo" "" \
+    >>"$DES/watch.log" 2>&1
+}
+des_fix() { grep -c 'comentario humano de T02: lanzando task-fix' "$DES/watch.log"; }
+des_revisiones() { grep -c 'lanzando pr-review' "$DES/watch.log"; }
+des_espera() { cat "$DES/run/esperando-comentario/DEVKIT-9" 2>/dev/null || echo no; }
+
+# Orden 1: mover la card y luego comentar.
+des_preparar "Bloqueada"; des_pasada
+check_igual "desbloqueo, mover y comentar: bloqueada, no lanza ni espera comentario" "0 0 no" \
+  "$(des_fix) $(des_revisiones) $(des_espera)"
+echo "Revisión automática" >"$DES/state/estado-card"; des_pasada; des_pasada
+check_igual "desbloqueo, mover sin comentar: el monitor sabe que falta el comentario" "0 0 73" \
+  "$(des_fix) $(des_revisiones) $(des_espera)"
+check_igual "desbloqueo, mover sin comentar: se anota una sola vez" 1 \
+  "$(grep -c 'esperando comentario en el PR' "$DES/watch.log")"
+des_comentar; des_pasada
+check_igual "desbloqueo, mover y comentar: lanza task-fix en la primera pasada" "1 no" \
+  "$(des_fix) $(des_espera)"
+check_igual "desbloqueo, mover y comentar: tras la respuesta, sigue el ciclo (dos revisiones)" 2 "$(des_revisiones)"
+
+# Orden 2: comentar y luego mover la card.
+des_preparar "Bloqueada"; des_comentar; des_pasada
+check_igual "desbloqueo, comentar y mover: lanza task-fix sin esperar a la card" "1 2 no" \
+  "$(des_fix) $(des_revisiones) $(des_espera)"
+
+
 # --- Draft: fuera del ciclo automático (DEVKIT-250) -------------------------
 # Un PR draft no lanza pr-review/task-fix/task-document/bloqueo, ni toca la
 # card. `procesar_pr` corta apenas ve `isDraft=true` -del mismo `gh pr list`
@@ -2213,12 +2394,16 @@ exit 1
 FIN
 chmod +x "$DRAFT/bin/gh"
 
+mkdir -p "$DRAFT/run/esperando-comentario"
+echo 90 >"$DRAFT/run/esperando-comentario/DEVKIT-90"
 DEVKIT_RUN_DIR="$DRAFT/run" PATH="$DRAFT/bin:$PATH" DEVKIT_WATCH_BOT=bot \
   bash "$WATCH" --procesar-pr 90 https://github.com/o/r/pull/90 "DEVKIT-90 algo" "" true \
   >"$DRAFT/watch.log" 2>&1
 OUT="$DRAFT/watch.log"
 check_log "draft: primera vez, avisa una línea y no toca gh" \
   'PR #90 \(DEVKIT-90\) en draft; el bucle no lo toca'
+check_igual "draft: deja de anunciar que espera un comentario (DEVKIT-288)" no \
+  "$([ -f "$DRAFT/run/esperando-comentario/DEVKIT-90" ] && echo si || echo no)"
 
 # Segunda pasada sobre el mismo PR, todavía draft: no repite la línea.
 DEVKIT_RUN_DIR="$DRAFT/run" PATH="$DRAFT/bin:$PATH" DEVKIT_WATCH_BOT=bot \
@@ -2746,5 +2931,174 @@ check_igual "espera: y reintenta en la pasada siguiente" 1 "$(avisos)"
 
 espera_limpiar; espera_pr "$(hace_horas 2)"; espera_pasada --pasada-n 2
 check_igual "espera: el bucle real avisa y alarma una vez en dos pasadas" "1 1" "$(avisos) $(alarmas)"
+
+# --- Sesión de Claude caducada (DEVKIT-388) ----------------------------------
+# De punta a punta con el JSON que dejó task-start-40.log: devkit-run.sh,
+# task-begin.sh y watch.sh reales; dobles de `claude` y de Notion.
+SES="$TMP/sesion"
+mkdir -p "$SES/run/frontera" "$SES/proyectos"
+: >"$SES/run/ready"
+for m in fable opus sonnet; do printf si >"$SES/run/frontera/$m"; done
+git init -q --bare "$SES/origin.git"
+git init -q "$SES/ws"
+git -C "$SES/ws" config user.email test@example.com
+git -C "$SES/ws" config user.name test
+git -C "$SES/ws" commit -q --allow-empty -m init --no-gpg-sign
+git -C "$SES/ws" branch -q -m main
+git -C "$SES/ws" remote add origin "$SES/origin.git"
+git -C "$SES/ws" push -q -u origin main
+cat >"$SES/claude" <<FIN
+#!/usr/bin/env bash
+case "\$*" in */usage*) exit 1 ;; esac
+cat >/dev/null
+echo x >>"$SES/llamadas"
+if [ -e "$SES/sobrecarga" ]; then
+  printf '{"is_error":true,"terminal_reason":"api_error","result":"API Error: 529 overloaded"}\n'
+  exit 1
+fi
+if [ -e "$SES/caducada" ]; then
+  printf '{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","num_turns":1,"duration_ms":96,"total_cost_usd":0,"result":"Failed to authenticate: OAuth session expired and could not be refreshed"}\n'
+  exit 1
+fi
+printf '{"is_error":false,"terminal_reason":"completed","num_turns":3,"total_cost_usd":0.01,"result":"listo"}\n'
+FIN
+cat >"$SES/notion" <<FIN
+#!/usr/bin/env bash
+case "\$1" in
+  card) printf '{"id":"c388","clave":"DEVKIT-9388","estado":"%s","titulo":"prueba","tipo":"bug"}\n' "\$(cat "$SES/estado")" ;;
+  set) shift 2; for p in "\$@"; do case "\$p" in Estado=*) printf '%s' "\${p#Estado=}" >"$SES/estado" ;; esac; done ;;
+  comentar) echo "\$3" >>"$SES/comentarios" ;;
+  contenido) echo '## Objetivo' ;;
+  comentarios) : ;;
+  *) exit 1 ;;
+esac
+FIN
+printf '#!/usr/bin/env bash\necho "$*" >>"%s"\n' "$SES/bloqueos" >"$SES/task-block"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$SES/libre"
+chmod +x "$SES/claude" "$SES/notion" "$SES/task-block" "$SES/libre"
+ses_env=(DEVKIT_WS="$SES/ws" DEVKIT_RUN_DIR="$SES/run" DEVKIT_CLAUDE_BIN="$SES/claude"
+  DEVKIT_NOTION_BIN="$SES/notion" DEVKIT_TASK_BLOCK_BIN="$SES/task-block" DEVKIT_RUN_BIN="$SES/libre"
+  DEVKIT_FRONTERA_CACHE_DIR="$SES/run/frontera" DEVKIT_COSTOS_LOG="$SES/costos.log"
+  DEVKIT_CLAUDE_PROJECTS_DIR="$SES/proyectos" DEVKIT_ARRANQUE_ESPERA=20)
+ses_run() { env "${ses_env[@]}" bash "$HERE/devkit-run.sh" "$@"; }
+llamadas_ses() { wc -l <"$SES/llamadas" 2>/dev/null | tr -d ' '; }
+marca_ses() { [ -f "$SES/run/sesion-caducada" ] && echo si || echo no; }
+
+printf Lista >"$SES/estado"
+: >"$SES/caducada"
+ses_salida=$(ses_run task-start DEVKIT-9388 2>&1); ses_rc=$?
+check_igual "sesión: la card vuelve a Lista, no a Bloqueada" Lista "$(cat "$SES/estado")"
+check_igual "sesión: sin task-block ni comentario en Notion" "" \
+  "$(cat "$SES/bloqueos" "$SES/comentarios" 2>/dev/null)"
+check_igual "sesión: el motivo queda en watch.log" 1 \
+  "$(grep -c 'ALARMA: sesión de Claude caducada.*OAuth session expired' "$SES/run/watch.log")"
+check_igual "sesión: deja la marca" si "$(marca_ses)"
+check_igual "sesión: quien lanza a mano ve la causa, no 'no arrancó'" "71 1 0" \
+  "$ses_rc $(grep -c 'no lanzó: sesión de Claude caducada' <<<"$ses_salida") $(grep -c 'no arrancó' "$SES/run/watch.log")"
+
+ses_estado=$(ses_run --estado --foto 2>&1)
+check_igual "sesión: --estado muestra la fila de alerta" 1 \
+  "$(grep -c '^ALERTA: sesión de Claude caducada: ejecuta claude y /login' <<<"$ses_estado")"
+check_igual "sesión: la fila en espera dice la causa, no 'bucle parado'" "1 0" \
+  "$(grep -c '(en espera).*sesión de Claude' <<<"$ses_estado") $(grep -c '(en espera).*bucle parado' <<<"$ses_estado")"
+
+env "${ses_env[@]}" bash "$WATCH" --intentar-lanzar-cola 1 >/dev/null 2>&1
+check_igual "sesión: el bucle no toma la cola" 77 "$?"
+ses_antes=$(llamadas_ses)
+env "${ses_env[@]}" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" \
+  bash "$WATCH" --run-skill pr-review-9-abc1234 "/pr-review 9" revisar:9:abc1234 >"$SES/bucle.out" 2>&1
+check_igual "sesión: el bucle no lanza skills con la marca puesta" "$ses_antes" "$(llamadas_ses)"
+
+ses_run --sonda-sesion; ses_rc=$?
+check_igual "sesión: la sonda que falla mantiene la marca" "1 si" "$ses_rc $(marca_ses)"
+ses_desde=$(cut -f1 "$SES/run/sesion-caducada")
+: >"$SES/sobrecarga"
+ses_run --sonda-sesion; ses_run --sonda-sesion; ses_rc=$?
+rm "$SES/sobrecarga"
+check_igual "sesión: la sonda que falla por otra causa mantiene la marca y su hora" "1 $ses_desde" \
+  "$ses_rc $(cut -f1 "$SES/run/sesion-caducada")"
+check_igual "sesión: y deja el motivo real en watch.log, una sola vez" 1 \
+  "$(grep -c 'sonda de sesión: falló por otra causa (API Error: 529 overloaded)' "$SES/run/watch.log")"
+# Bucle vivo y bucle caído (H8), con un `ps` doble: el real depende del contenedor.
+printf '#!/usr/bin/env bash\necho "1 bash /opt/devkit/scripts/watch.sh"\n' >"$SES/ps-vivo"
+printf '#!/usr/bin/env bash\necho "1 bash otra-cosa"\n' >"$SES/ps-caido"
+chmod +x "$SES/ps-vivo" "$SES/ps-caido"
+printf '%s consultando GitHub\n' "$(date +%FT%T%:z)" >>"$SES/run/watch.log"
+ses_estado=$(DEVKIT_PS_BIN="$SES/ps-vivo" ses_run --estado --foto 2>&1)
+check_igual "sesión: con otra causa, --estado dice el motivo real y no pide /login" "1 1 0" \
+  "$(grep -c '^ALERTA: Claude no responde: API Error: 529 overloaded; el bucle reintenta solo (hace' <<<"$ses_estado") $(grep -c '(en espera).*Claude no responde' <<<"$ses_estado") $(grep -c '^ALERTA.*/login' <<<"$ses_estado")"
+ses_estado=$(DEVKIT_PS_BIN="$SES/ps-caido" ses_run --estado --foto 2>&1)
+check_igual "sesión: con otra causa y el bucle caído, --estado no promete un reintento" "1 1 0" \
+  "$(grep -c '^ALERTA: Claude no responde: API Error: 529 overloaded; bucle parado, nadie reintenta (hace' <<<"$ses_estado") $(grep -c '(en espera).*Claude no responde' <<<"$ses_estado") $(grep -c 'reintenta solo' <<<"$ses_estado")"
+# SIN SEÑAL con el bucle vivo (H9): en alto y sin GH_TOKEN `pasada` corre la
+# sonda pero no da el tick, así que la alerta no afirma que esté parado ni que
+# reintente. Cada caso aísla su causa (H10): en alto hay token y un `gh` doble,
+# así solo el modo puede suprimir el tick.
+mkdir -p "$SES/bin"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$SES/bin/gh"
+chmod +x "$SES/bin/gh"
+: >"$SES/sobrecarga"
+for ses_caso in alto sin-token; do
+  sed -i '/ consultando GitHub$/d' "$SES/run/watch.log"
+  ses_token=(-u GH_TOKEN)
+  if [ "$ses_caso" = alto ]; then
+    echo alto >"$SES/run/modo"
+    ses_token=(GH_TOKEN=x PATH="$SES/bin:$PATH")
+  fi
+  ses_antes=$(llamadas_ses)
+  env "${ses_token[@]}" "${ses_env[@]}" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" \
+    bash "$WATCH" --pasada >"$SES/pasada.out" 2>&1
+  check_igual "sesión, $ses_caso: la pasada corre la sonda y no da el tick" "1 0" \
+    "$(($(llamadas_ses) - ses_antes)) $(cat "$SES/pasada.out" "$SES/run/watch.log" | grep -c 'consultando GitHub$')"
+  ses_estado=$(DEVKIT_PS_BIN="$SES/ps-vivo" ses_run --estado --foto 2>&1)
+  check_igual "sesión, $ses_caso: --estado no afirma que el bucle esté parado ni que reintente" "1 1 0" \
+    "$(grep -c '^ALERTA: Claude no responde: API Error: 529 overloaded; bucle sin señal reciente (normal en modo alto o sin GH_TOKEN) (hace' <<<"$ses_estado") $(grep -c '(en espera).*Claude no responde' <<<"$ses_estado") $(grep -cE 'bucle parado|reintenta' <<<"$ses_estado")"
+  rm -f "$SES/run/modo"
+done
+rm "$SES/sobrecarga"
+ses_run --sonda-sesion
+ses_estado=$(ses_run --estado --foto 2>&1)
+check_igual "sesión: si vuelve a fallar por autenticación, --estado pide /login otra vez" "$ses_desde 1 0" \
+  "$(cut -f1 "$SES/run/sesion-caducada") $(grep -c '^ALERTA: sesión de Claude caducada: ejecuta claude y /login' <<<"$ses_estado") $(grep -c '^ALERTA.*529' <<<"$ses_estado")"
+rm "$SES/caducada"
+ses_run --sonda-sesion; ses_rc=$?
+check_igual "sesión: la sonda que pasa quita la marca" "0 no" "$ses_rc $(marca_ses)"
+
+# La card devuelta conserva su rama vacía: al relanzar parte del main actual.
+git -C "$SES/ws" switch -q main
+git -C "$SES/ws" commit -q --allow-empty -m "otro merge" --no-gpg-sign
+git -C "$SES/ws" push -q origin main
+ses_run task-start DEVKIT-9388 >/dev/null 2>&1
+check_igual "sesión: la rama devuelta avanza a main sin force push" \
+  "$(git -C "$SES/ws" rev-parse main)" "$(git -C "$SES/ws" rev-parse HEAD)"
+
+# Reanudación: la card ya estaba En progreso, así que no hay a dónde
+# devolverla y watch.log dice cómo relanzarla.
+printf 'En progreso' >"$SES/estado"
+: >"$SES/caducada"
+ses_run task-start DEVKIT-9388 >/dev/null 2>&1
+check_igual "sesión al reanudar: la card sigue En progreso" "En progreso" "$(cat "$SES/estado")"
+check_igual "sesión al reanudar: watch.log dice cómo relanzarla" 1 \
+  "$(grep -c 'DEVKIT-9388 queda En progreso sin agente.*dk task-start DEVKIT-9388' "$SES/run/watch.log")"
+rm "$SES/run/sesion-caducada"
+
+# Camino del bucle (--sync): pr-review pierde la sesión a mitad del ciclo.
+: >"$SES/caducada"
+rm -f "$SES/bloqueos" "$SES/llamadas"
+echo revisar:9:abc1234 >"$SES/run/launched"
+env "${ses_env[@]}" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" DEVKIT_REVIEW_PREP_BIN="$REVIEW_PREP_DOBLE" \
+  bash "$WATCH" --run-skill pr-review-9-abc1234 "/pr-review 9" revisar:9:abc1234 DEVKIT-9388 >"$SES/bucle.out" 2>&1
+check_igual "sesión en el bucle: un solo intento, sin cuota ni reintento" 1 "$(llamadas_ses)"
+check_igual "sesión en el bucle: no bloquea la card" "" "$(cat "$SES/bloqueos" 2>/dev/null)"
+check_igual "sesión en el bucle: desmarca para relanzar al volver" 0 \
+  "$(grep -c 'revisar:9:abc1234' "$SES/run/launched" 2>/dev/null)"
+check_igual "sesión en el bucle: deja la causa en el log" 1 \
+  "$(grep -c 'ALARMA: pr-review-9-abc1234 terminó con error (rc=1): sesión de Claude caducada' "$SES/bucle.out")"
+
+printf '{"is_error":true,"terminal_reason":"api_error","result":"API Error: 500"}\n' >"$SES/otro.log"
+ses_run --fallo-sesion "/pr-review 9" "$SES/otro.log"; ses_rc=$?
+printf '{"is_error":false,"result":"El endpoint respondió 401 por OAuth"}\n' >"$SES/otro.log"
+ses_run --fallo-sesion "/pr-review 9" "$SES/otro.log"
+check_igual "sesión: otro api_error y un resultado que habla de 401 no cuentan" "1 1" "$ses_rc $?"
 
 exit $fail

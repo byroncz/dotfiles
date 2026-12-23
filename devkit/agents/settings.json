@@ -37,6 +37,7 @@
       "Bash(bash devkit/scripts/cola.sh --test:*)",
       "Bash(bash devkit/scripts/declarar.sh --test:*)",
       "Bash(bash devkit/scripts/devkit-run.sh --test:*)",
+      "Bash(bash devkit/scripts/doc-repair.sh --test:*)",
       "Bash(bash devkit/scripts/gen-readme.sh --test:*)",
       "Bash(bash devkit/scripts/gen-stack.sh --test:*)",
       "Bash(bash devkit/scripts/image-drift.sh --test:*)",
