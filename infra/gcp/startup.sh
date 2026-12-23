@@ -1,13 +1,69 @@
 # Arranque de la VM de devkit (DEVKIT-457): levanta los contenedores sin que
 # nadie entre por SSH. Lo corre el agente invitado de Google como root en cada
 # arranque. No se ejecuta suelto: main.tf le antepone el shebang,
-# DEVKIT_USER y DEVKIT_PROJECT.
+# DEVKIT_USER, DEVKIT_PROJECT y DEVKIT_APAGADO_B64 (apagado.sh en base64).
 set -eu
 
 fallar() {
   echo "devkit-startup: $*" >&2
   exit 1
 }
+
+# Apagado automático (DEVKIT-460): instala apagado.sh y su temporizador. Va
+# antes que todo para que exista aunque devkit no levante; sin contenedor,
+# apagado.sh no apaga. DEVKIT_RAIZ solo la usan las pruebas.
+instalar_apagado() {
+  local raiz="${DEVKIT_RAIZ:-}"
+  local bin="$raiz/usr/local/sbin/devkit-apagado"
+  local conf="$raiz/etc/default/devkit-apagado"
+  local unidades="$raiz/etc/systemd/system"
+  local minutos
+
+  mkdir -p "${bin%/*}" "${conf%/*}" "$unidades" &&
+    echo "$DEVKIT_APAGADO_B64" | base64 -d > "$bin" &&
+    chmod 755 "$bin" || return 1
+
+  # Solo se crea si falta: lo que cambie el humano se conserva.
+  [ -f "$conf" ] || cat > "$conf" <<'FIN' || return 1
+# Apagado automático de la VM de devkit (ver infra/gcp/README.md).
+# on apaga la VM cuando no hay trabajo; cualquier otro valor lo desactiva.
+DEVKIT_APAGADO=on
+# Lecturas ociosas seguidas antes de apagar (mínimo 2).
+DEVKIT_APAGADO_LECTURAS=3
+# Minutos entre lecturas. Para aplicar un cambio:
+# sudo google_metadata_script_runner startup
+DEVKIT_APAGADO_MINUTOS=5
+FIN
+
+  minutos="$(. "$conf" >/dev/null 2>&1; echo "${DEVKIT_APAGADO_MINUTOS:-5}")"
+  [[ "$minutos" =~ ^[1-9][0-9]*$ ]] || minutos=5
+
+  cat > "$unidades/devkit-apagado.service" <<FIN || return 1
+[Unit]
+Description=Apaga la VM si devkit no tiene trabajo
+
+[Service]
+Type=oneshot
+Environment=DEVKIT_PROJECT=$DEVKIT_PROJECT
+ExecStart=$bin
+FIN
+  cat > "$unidades/devkit-apagado.timer" <<FIN || return 1
+[Unit]
+Description=Pregunta cada $minutos min si devkit tiene trabajo
+
+[Timer]
+OnBootSec=${minutos}min
+OnUnitActiveSec=${minutos}min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
+FIN
+  systemctl daemon-reload &&
+    systemctl enable devkit-apagado.timer &&
+    systemctl restart devkit-apagado.timer
+}
+instalar_apagado || echo "devkit-startup: no se pudo instalar el apagado automático" >&2
 
 home="$(getent passwd "$DEVKIT_USER" | cut -d: -f6)"
 [ -n "$home" ] || fallar "no existe el usuario $DEVKIT_USER"

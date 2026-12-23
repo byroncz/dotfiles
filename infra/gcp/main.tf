@@ -111,7 +111,8 @@ resource "google_compute_instance" "devkit" {
     scopes = ["https://www.googleapis.com/auth/devstorage.read_write"]
   }
 
-  # Levanta devkit en cada arranque (startup.sh). Se usa la clave de metadatos
+  # Levanta devkit en cada arranque (startup.sh) e instala el apagado
+  # automático (apagado.sh). Se usa la clave de metadatos
   # y no `metadata_startup_script`: con ese atributo, el proveedor recrea la VM
   # (y borra su disco) al agregarlo o cambiarlo.
   metadata = {
@@ -119,6 +120,7 @@ resource "google_compute_instance" "devkit" {
       "#!/bin/bash",
       "DEVKIT_USER='${var.devkit_user}'",
       "DEVKIT_PROJECT='${var.devkit_project}'",
+      "DEVKIT_APAGADO_B64='${filebase64("${path.module}/apagado.sh")}'",
       file("${path.module}/startup.sh"),
     ])
   }
