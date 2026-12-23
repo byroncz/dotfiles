@@ -303,8 +303,8 @@ cmd_pagina() {  # cmd_pagina <page_id>
 # una en la página. Puro: recibe la página y los pares, para la autoprueba.
 PROPIEDADES='
 reduce $pares[] as $par ({};
-  ($par | index("=")) as $i
-  | ($par[:$i]) as $k | ($par[$i+1:]) as $v
+  ($par | split("=")) as $trozos
+  | $trozos[0] as $k | ($trozos[1:] | join("=")) as $v
   | ($pagina.properties[$k].type // error("propiedad desconocida: \($k)")) as $t
   | . + {($k):
       (if $t == "select" then {select: (if $v == "" then null else {name: $v} end)}
@@ -1194,6 +1194,10 @@ FIN
   env "${entorno[@]}" bash "$HERE/notion.sh" set card-55 Inventada=1 >/dev/null 2>&1
   check "set: propiedad desconocida sale con 64 sin escribir" "64 1" \
     "$? $(grep -c '^PATCH' "$tmp/llamadas")"
+
+  got=$(jq -nc --argjson pagina '{"properties":{"Título":{"type":"title"}}}' \
+    '$ARGS.positional as $pares | '"$PROPIEDADES" --args 'Título=a = b' | jq -r '."Título".title[0].text.content')
+  check "set: propiedad con tilde y valor con '='" "a = b" "$got"
 
   # comentar: las URL como enlace, sin la puntuación final.
   resp POST__comments '{"object":"comment"}'
