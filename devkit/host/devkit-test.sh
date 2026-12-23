@@ -1583,10 +1583,12 @@ corre_sync() {  # corre_sync <vueltas>; deja en $SUBIDAS las llamadas a rclone
     bash "$HERE/../scripts/sync-sandbox.sh" "$SYNC/local" remoto:dir/sandbox.local >/dev/null 2>&1
   SUBIDAS=$(grep -c sync "$SYNC/llamadas")
 }
-nuevo_sandbox() {  # sandbox con un archivo que nunca se subió
+nuevo_sandbox() {  # sandbox con un archivo que nunca se subió; con fecha
+  # vieja, fuera del segundo de margen con el que el sync vuelve a subir
   rm -rf "$SYNC/local"; mkdir -p "$SYNC/local"
   touch -t 197001020000 "$SYNC/local/.last-sync"
   echo x > "$SYNC/local/datos.csv"
+  touch -t 197001030000 "$SYNC/local/datos.csv" "$SYNC/local"
 }
 nuevo_sandbox; DEVKIT_TEST_FALLOS=1 corre_sync 3
 check "sync: el fallo se reintenta en la vuelta siguiente, y solo hasta subir" 2 "$SUBIDAS"

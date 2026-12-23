@@ -12,11 +12,13 @@ stamp="$local_dir/.last-sync"
 # subida termina bien; si no, lo que falló no se reintentaría tras recrear. La
 # hora se toma antes de subir, para no perder lo escrito durante la subida, y
 # fuera de $local_dir: un temporal ahí cambiaría la fecha del directorio y se
-# subiría sin fin.
+# subiría sin fin. Va un segundo atrás porque `-newer` es estricto y el kernel
+# repite la misma fecha dentro de un tic: ante la duda se sube de nuevo, que es
+# gratis; un archivo no detectado se perdería.
 mark="$(mktemp)"
 while true; do
   if [ -n "$(find "$local_dir" -newer "$stamp" -not -name '.last-sync' -print -quit 2>/dev/null)" ]; then
-    touch "$mark"
+    touch -d "-1 second" "$mark"
     if rclone sync "$local_dir" "$remote" \
       --exclude '.last-sync' --exclude '.restored' \
       --backup-dir "${remote%/*}/.trash/$(date +%Y%m%d)" \
