@@ -120,7 +120,7 @@ restaurar() {
 }
 
 forzar() {
-  local f tmp rc resp="" bajados=()
+  local f tmp rc resp="" previo bajados=()
   printf 'Se sobrescriben %s en %s con el último respaldo de "%s".\n' "${ARCHIVOS[*]}" "$DIR" "$PROYECTO"
   printf 'Cierra antes las sesiones de Claude abiertas: al salir pueden reescribir .claude.json.\n'
   printf 'Escribe "si" para seguir: '
@@ -139,9 +139,12 @@ forzar() {
     esac
   done
   for f in "${bajados[@]}"; do
-    [ ! -f "$DIR/$f" ] || cp -p "$DIR/$f" "$DIR/$f.antes-de-restaurar"
+    previo=""
+    if [ -f "$DIR/$f" ] && cp -p "$DIR/$f" "$DIR/$f.antes-de-restaurar"; then
+      previo=" (el anterior quedó en $f.antes-de-restaurar)"
+    fi
     chmod 600 "$tmp/$f"
-    mv "$tmp/$f" "$DIR/$f" && say "$f restaurado (el anterior quedó en $f.antes-de-restaurar)"
+    mv "$tmp/$f" "$DIR/$f" && say "$f restaurado$previo"
   done
   rm -rf "$tmp"
   [ "${#bajados[@]}" -gt 0 ]
@@ -270,6 +273,9 @@ FIN
   echo si | correr restaurar --forzar; check "forzar confirmado: sale con 0" 0 $?
   check "forzar confirmado: sobrescribe y guarda el anterior" '{"v":"cred2"} {"v":"vivo"}' \
     "$(vol .credentials.json) $(vol .credentials.json.antes-de-restaurar)"
+  rm -f "$tmp/vol/.credentials.json" "$tmp/vol/.claude.json"
+  echo si | correr restaurar --forzar
+  check "forzar sin archivo previo: no anuncia una copia" 0 "$(grep -c 'el anterior quedó' "$tmp/salida")"
 
   rm -rf "$tmp"
   return "$fallo"
