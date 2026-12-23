@@ -174,6 +174,9 @@ RUN_DIR="${DEVKIT_RUN_DIR:-/run/devkit}"
 LAUNCHED="$RUN_DIR/launched"
 POKE="$RUN_DIR/poke"
 LOCK="$RUN_DIR/skill.lock"
+# Candado de "elegir y lanzar" la siguiente card (DEVKIT-472), compartido con
+# task-close.sh. No es `skill.lock`: ese lo retiene la skill mientras corre.
+COLA_LOCK="${DEVKIT_COLA_LOCK:-$RUN_DIR/cola.lock}"
 WATCH_LOG_FILE="${DEVKIT_WATCH_LOG:-$RUN_DIR/watch.log}"
 # Interruptor de tres posiciones (DEVKIT-136/DEVKIT-137): mismo archivo que
 # escribe `devkit-run --pausa/--alto/--reanudar`. devkit-run.sh ya lo obedece
@@ -1502,7 +1505,9 @@ arrastrar_hijas() {  # arrastrar_hijas <n>
 # Idempotente: `cola.sh` (sin argumento) no devuelve nada si ya hay una card
 # `En progreso` o `Revisión automática` en el proyecto, o
 # un `task-start` vivo para una card en `Lista` -la guarda vive en cola.sh, no
-# aquí-, así que dos llamadas seguidas no lanzan dos veces.
+# aquí-, así que dos llamadas seguidas no lanzan dos veces. Dos llamadas
+# simultáneas -esta pasada y task-close.sh al cerrar un PR- las separa
+# `$COLA_LOCK` (ver `lanzar_cola`, DEVKIT-472).
 #
 # Persiste entre pasadas del bucle principal, que vive en este mismo proceso
 # (DEVKIT-120, H1): guarda el último motivo por el que no se lanzó, para
@@ -1514,7 +1519,7 @@ LANZAR_COLA_ULTIMO_MOTIVO=""
 # (`motivo_espera_cola`); sin ella, el "cola-<n> espera: ..." quedaría pegado
 # en DETALLE aunque la cola ya se hubiera vaciado. Sin motivo pendiente no
 # escribe nada: una cola vacía de por sí no deja rastro en watch.log.
-lanzar_cola() {  # lanzar_cola <n>
+elegir_y_lanzar() {  # elegir_y_lanzar <n>; solo desde `lanzar_cola`
   local n=$1 siguiente out rc estado sucio otros motivo
   siguiente=$("$COLA_BIN" 2>&1)
   rc=$?
@@ -1547,13 +1552,32 @@ lanzar_cola() {  # lanzar_cola <n>
     return 0
   fi
   LANZAR_COLA_ULTIMO_MOTIVO=""
-  out=$(DEVKIT_ORIGEN=bucle "$DEVKIT_RUN" task-start "$siguiente" 2>&1)
+  # `7>&-`: el worker sobrevive a esta función y no debe heredar `$COLA_LOCK`.
+  out=$(DEVKIT_ORIGEN=bucle "$DEVKIT_RUN" task-start "$siguiente" 2>&1 7>&-)
   rc=$?
   printf '%s\n' "$out" >"$RUN_DIR/cola-$n.log"
   estado=terminado
   [ "$rc" -eq 0 ] || estado="falló (rc=$rc)"
   log "cola-$n $estado: bash, lanzada la siguiente card: task-start $siguiente :: $(printf '%s' "$out" | tail -1 | cut -c1-160)"
   [ "$rc" -eq 0 ] || log "ALARMA: cola-$n terminó con error (rc=$rc); ver $RUN_DIR/cola-$n.log"
+}
+
+# Entre que cola.sh mira si hay un `task-start` vivo y que el worker nuevo
+# aparece en `ps` pasan varios segundos (consultas a Notion, sonda de modelo).
+# Sin candado, el bucle y task-close.sh elegían en ese rato la misma card y
+# nacían dos workers (DEVKIT-472, PR #171). Quien no consigue `$COLA_LOCK`
+# cede sin esperar: el otro está lanzando y, si no lanzó nada porque miró
+# Notion antes del cierre, la pasada siguiente del sondeo lo vuelve a intentar.
+# Grupo `{ }` y no `( )`: `LANZAR_COLA_ULTIMO_MOTIVO` debe sobrevivir.
+lanzar_cola() {  # lanzar_cola <n>
+  {
+    if flock -n 7; then
+      elegir_y_lanzar "$1"
+      flock -u 7
+    else
+      log "cola-$1 cede: otro proceso ya está eligiendo y lanzando la siguiente card"
+    fi
+  } 7>"$COLA_LOCK"
 }
 
 # Guarda de modo sobre `lanzar_cola` (DEVKIT-137): ni en pausa ni en alto se

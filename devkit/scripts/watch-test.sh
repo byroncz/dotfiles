@@ -1173,6 +1173,64 @@ check_log "task-close en pausa: lanzar_cola avisa el motivo en watch.log" \
   'cola-40 no se llama: modo pausa'
 : >"$CICLO/run/modo"
 
+# --- Cierre de PR y pasada del bucle en la misma ventana (DEVKIT-472) -------
+# El caso del PR #171: task-close.sh y el bucle eligen la siguiente card antes
+# de que exista el worker del otro. El doble de cola.sh deja al primero
+# detenido eligiendo y, mientras tanto, corre el segundo. El doble de
+# devkit-run deja un "worker" vivo después de volver, como el real.
+COIN="$TMP/coincidencia"
+mkdir -p "$COIN/ws"
+cat >"$COIN/cola" <<'FIN'
+#!/usr/bin/env bash
+[ -f "$COIN/lanzada" ] && exit 0
+if mkdir "$COIN/primero" 2>/dev/null; then
+  t=0
+  while [ ! -f "$COIN/seguir" ] && [ "$t" -lt 100 ]; do sleep 0.1; t=$((t + 1)); done
+fi
+echo DEVKIT-4
+FIN
+cat >"$COIN/devkit-run" <<'FIN'
+#!/usr/bin/env bash
+[ "$1" = task-start ] || exit 0
+printf '%s %s\n' "${DEVKIT_ORIGEN:-}" "$*" >>"$COIN/lanzamientos"
+touch "$COIN/lanzada"
+sleep 2 >/dev/null 2>&1 &
+FIN
+chmod +x "$COIN/cola" "$COIN/devkit-run"
+coin_env=("${ciclo_env[@]}" COIN="$COIN" DEVKIT_COLA_BIN="$COIN/cola" DEVKIT_RUN_BIN="$COIN/devkit-run"
+          DEVKIT_RUN_DIR="$COIN/run" DEVKIT_WS="$COIN/ws")
+coin_bucle() { env "${coin_env[@]}" bash "$WATCH" --lanzar-cola 40 >>"$COIN/run/watch.log" 2>&1; }
+coin_cierre() {
+  tarea card-3 3 "Lista para merge" 1 "" >"$N/card-DEVKIT-3.json"
+  env "${coin_env[@]}" bash "$HERE/task-close.sh" DEVKIT-3 40 >/dev/null 2>&1
+}
+coincidencia() {  # coincidencia <primero> <segundo>
+  rm -rf "$COIN/run" "$COIN/primero" "$COIN/seguir" "$COIN/lanzada" "$COIN/lanzamientos"
+  mkdir -p "$COIN/run"
+  "$1" &
+  local primero=$! t=0
+  while [ ! -d "$COIN/primero" ] && [ "$t" -lt 100 ]; do sleep 0.1; t=$((t + 1)); done
+  "$2"
+  touch "$COIN/seguir"
+  wait "$primero"
+}
+
+coincidencia coin_bucle coin_cierre
+check_igual "coincidencia, bucle primero: un solo worker, con origen bucle" \
+  "bucle task-start DEVKIT-4" "$(cat "$COIN/lanzamientos" 2>/dev/null)"
+check_igual "coincidencia, bucle primero: task-close cede y lo dice" 1 \
+  "$(grep -c 'cola-40 cede:' "$COIN/run/watch.log")"
+check_igual "coincidencia: el worker vivo no retiene el candado de la cola" libre \
+  "$(flock -n "$COIN/run/cola.lock" true && echo libre || echo ocupado)"
+
+coincidencia coin_cierre coin_bucle
+check_igual "coincidencia, task-close primero: un solo worker, con origen task-close" \
+  "task-close task-start DEVKIT-4" "$(cat "$COIN/lanzamientos" 2>/dev/null)"
+check_igual "coincidencia, task-close primero: el bucle cede y lo dice" 1 \
+  "$(grep -c 'cola-40 cede:' "$COIN/run/watch.log")"
+# La tarea de la prueba anterior queda como la dejó el bloque de pausa.
+tarea card-3 3 "Lista para merge" 1 "" >"$N/card-DEVKIT-3.json"
+
 # --- check_merged_prs no hace nada en alto (H4 de la revisión sobre el
 # PR #103) ---------------------------------------------------------------
 # Cerrar un PR mergeado puede lanzar el agente task-document de una Épica o
