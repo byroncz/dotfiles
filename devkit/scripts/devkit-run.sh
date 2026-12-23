@@ -10898,6 +10898,22 @@ FIN
   oc_correr DEVKIT_NOTION_BIN="$oc/notion-dep"
   check "--ocioso: dependencia ilegible no se confunde con cola vacía" 2 "$oc_rc"
 
+  # H1 de pr-review: rc 0 con la respuesta vacía no es una cola vacía.
+  for oc_falla in activas sueltas epicas-backlog sueltas-backlog; do
+    oc_limpiar; : >"$oc/$oc_falla.json"; oc_correr
+    check "--ocioso: respuesta vacía con rc 0 ($oc_falla) sale 2" 2 "$oc_rc"
+  done
+  local oc_epica='[{"clave":"DEVKIT-60","estado":"Lista","nivel":"Épica"}]'
+  local oc_card='{"id":"epica-60","clave":"DEVKIT-60","estado":"Lista","nivel":"Épica"}'
+  for oc_falla in card hijas; do
+    oc_limpiar; echo "$oc_epica" >"$oc/activas.json"; echo "$oc_card" >"$oc/card.json"
+    : >"$oc/$oc_falla.json"; oc_correr
+    check "--ocioso: respuesta vacía con rc 0 ($oc_falla) sale 2" 2 "$oc_rc"
+  done
+  oc_limpiar; echo "${oc_suelta/'"depende":[]'/'"depende":["card-40"]'}" >"$oc/sueltas.json"
+  : >"$oc/pagina.json"; oc_correr
+  check "--ocioso: respuesta vacía con rc 0 (pagina) sale 2" 2 "$oc_rc"
+
   oc_limpiar; oc_correr DEVKIT_COLA_BIN=/bin/true
   check "--ocioso: cola.sh sin respuesta (salida vacía) sale 2" 2 "$oc_rc"
   oc_correr DEVKIT_PS_BIN=/bin/false

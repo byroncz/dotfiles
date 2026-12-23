@@ -125,6 +125,12 @@ criterios_definidos() {  # criterios_definidos <page_id>
   [ -n "$criterios" ] && ! printf '%s' "$criterios" | grep -qiE 'pendientes? de definir'
 }
 
+# Salir con 0 no basta: una respuesta vacía o cortada se recorrería sin filas y
+# daría la cola por vacía (H1 de pr-review, DEVKIT-459).
+es_tipo() {  # es_tipo <array|object> <texto>
+  jq -es --arg t "$1" 'length == 1 and (.[0] | type) == $t' >/dev/null 2>&1 <<<"$2"
+}
+
 # Caché de la pasada (DEVKIT-468). En disco y no en un arreglo porque
 # `armar_cola` y compañía corren dentro de `$(...)`, y un subshell no devuelve
 # variables. Guarda <id>.json (leída), <id>.ilegible (no se pudo), `raices`,
@@ -144,7 +150,7 @@ leer_pagina() {  # leer_pagina <page_id> <page_id de quien la pide>
   local id=$1 pide=$2 salida
   if [ -f "$CACHE/$id.json" ]; then cat "$CACHE/$id.json"; return 0; fi
   [ ! -f "$CACHE/$id.ilegible" ] || return 1
-  if salida=$("$NOTION" pagina "$id" 2>"$CACHE/error"); then
+  if salida=$("$NOTION" pagina "$id" 2>"$CACHE/error") && es_tipo object "$salida"; then
     printf '%s\n' "$salida" | tee "$CACHE/$id.json"
     return 0
   fi
@@ -325,7 +331,7 @@ armar_cola() {  # armar_cola <activas JSON>
   local epicas_cards=() clave c
   while IFS= read -r clave; do
     [ -n "$clave" ] || continue
-    if ! c=$("$NOTION" card "$clave" 2>&1); then
+    if ! c=$("$NOTION" card "$clave" 2>&1) || ! es_tipo object "$c"; then
       err "no pude leer Notion (card $clave): $c"
       return 1
     fi
@@ -341,7 +347,7 @@ armar_cola() {  # armar_cola <activas JSON>
   local epica_id epica_clave hijas elegibles item rc
   while IFS=$'\t' read -r epica_id epica_clave; do
     [ -n "$epica_id" ] || continue
-    if ! hijas=$("$NOTION" hijas "$epica_id" 2>&1); then
+    if ! hijas=$("$NOTION" hijas "$epica_id" 2>&1) || ! es_tipo array "$hijas"; then
       err "no pude leer Notion (hijas $epica_id): $hijas"
       return 1
     fi
@@ -359,7 +365,7 @@ armar_cola() {  # armar_cola <activas JSON>
   done < <(jq -r '.[] | [.id, .clave] | @tsv' <<<"$epicas_ordenadas")
 
   local sueltas elegibles2
-  if ! sueltas=$("$NOTION" sueltas "$(project_code)" 2>&1); then
+  if ! sueltas=$("$NOTION" sueltas "$(project_code)" 2>&1) || ! es_tipo array "$sueltas"; then
     err "no pude leer Notion (sueltas): $sueltas"
     return 1
   fi
@@ -383,7 +389,7 @@ armar_cola() {  # armar_cola <activas JSON>
   # propia lista a `notion.sh epicas-backlog`.
   local epicas_backlog epicas_backlog_ordenadas='[]'
   codigo3=$(project_code)
-  if ! epicas_backlog=$("$NOTION" epicas-backlog "$codigo3" 2>&1); then
+  if ! epicas_backlog=$("$NOTION" epicas-backlog "$codigo3" 2>&1) || ! es_tipo array "$epicas_backlog"; then
     err "no pude leer Notion (epicas-backlog): $epicas_backlog"
     return 1
   fi
@@ -394,7 +400,7 @@ armar_cola() {  # armar_cola <activas JSON>
 
   while IFS=$'\t' read -r epica_id epica_clave; do
     [ -n "$epica_id" ] || continue
-    if ! hijas=$("$NOTION" hijas "$epica_id" 2>&1); then
+    if ! hijas=$("$NOTION" hijas "$epica_id" 2>&1) || ! es_tipo array "$hijas"; then
       err "no pude leer Notion (hijas $epica_id): $hijas"
       return 1
     fi
@@ -415,7 +421,7 @@ armar_cola() {  # armar_cola <activas JSON>
 
   # Grupo 4: tareas sueltas en Backlog, mismo trato que el grupo 2.
   local sueltas_backlog elegibles3
-  if ! sueltas_backlog=$("$NOTION" sueltas-backlog "$codigo3" 2>&1); then
+  if ! sueltas_backlog=$("$NOTION" sueltas-backlog "$codigo3" 2>&1) || ! es_tipo array "$sueltas_backlog"; then
     err "no pude leer Notion (sueltas-backlog): $sueltas_backlog"
     return 1
   fi
@@ -721,6 +727,7 @@ case "$1 $2" in
     ]' ;;
   "epicas-abiertas DEVKIT")
     echo '[{"id":"epica-50"}]' ;;
+  "sueltas DEVKIT"|"epicas-backlog DEVKIT"|"sueltas-backlog DEVKIT"|"hijas "*) echo '[]' ;;
 esac
 FIN
   chmod +x "$notion_fake"
@@ -786,6 +793,7 @@ case "\$1 \$2" in
   "hijas epica-50")
     echo "rate limit" >&2
     exit 1 ;;
+  "sueltas DEVKIT"|"epicas-backlog DEVKIT"|"sueltas-backlog DEVKIT"|"hijas "*) echo '[]' ;;
 esac
 FIN
   chmod +x "$notion_falla_hijas"
@@ -859,6 +867,7 @@ case "\$1 \$2" in
     echo '[]' ;;
   "sueltas-backlog DEVKIT")
     echo '[]' ;;
+  "sueltas DEVKIT"|"epicas-backlog DEVKIT"|"sueltas-backlog DEVKIT"|"hijas "*) echo '[]' ;;
 esac
 FIN
   chmod +x "$notion_epica_progreso"
@@ -889,6 +898,7 @@ case "\$1 \$2" in
     echo '[]' ;;
   "sueltas-backlog DEVKIT")
     echo '[]' ;;
+  "sueltas DEVKIT"|"epicas-backlog DEVKIT"|"sueltas-backlog DEVKIT"|"hijas "*) echo '[]' ;;
 esac
 FIN
   chmod +x "$notion_epica_sin_hijas"
@@ -944,6 +954,7 @@ case "\$1 \$2" in
     echo ok ;;
   "en-lista DEVKIT"|"epicas-abiertas DEVKIT")
     echo '[]' ;;
+  "sueltas DEVKIT"|"epicas-backlog DEVKIT"|"sueltas-backlog DEVKIT"|"hijas "*) echo '[]' ;;
 esac
 FIN
   chmod +x "$notion_backlog"
@@ -1066,6 +1077,7 @@ case "\$1 \$2" in
     echo '[]' ;;
   "sueltas-backlog DEVKIT")
     echo '[]' ;;
+  "sueltas DEVKIT"|"epicas-backlog DEVKIT"|"sueltas-backlog DEVKIT"|"hijas "*) echo '[]' ;;
 esac
 FIN
   chmod +x "$notion_segunda_pasada"
@@ -1103,6 +1115,7 @@ case "\$1 \$2" in
     echo ok ;;
   "comentar epica-320")
     echo ok ;;
+  "sueltas DEVKIT"|"epicas-backlog DEVKIT"|"sueltas-backlog DEVKIT"|"hijas "*) echo '[]' ;;
 esac
 FIN
   chmod +x "$notion_orden_pendiente"
@@ -1130,6 +1143,7 @@ case "\$1 \$2" in
     echo ok ;;
   "comentar card-310")
     echo ok ;;
+  "sueltas DEVKIT"|"epicas-backlog DEVKIT"|"sueltas-backlog DEVKIT"|"hijas "*) echo '[]' ;;
 esac
 FIN
   chmod +x "$notion_grupo4"
@@ -1165,6 +1179,7 @@ case "$1 $2" in
   "pagina card-41") echo '{"clave":"DEVKIT-41","nivel":"Tarea","estado":"Lista"}' ;;
   "pagina card-42") echo '{"clave":"DEVKIT-42","nivel":"Tarea","estado":"Hecha"}' ;;
   "pagina epica-70") echo '{"clave":"DEVKIT-70","nivel":"Épica","estado":"Backlog"}' ;;
+  "sueltas DEVKIT"|"epicas-backlog DEVKIT"|"sueltas-backlog DEVKIT"|"hijas "*) echo '[]' ;;
 esac
 FIN
   chmod +x "$notion_retenidas"
