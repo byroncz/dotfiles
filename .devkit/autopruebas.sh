@@ -47,6 +47,11 @@ fi
 
 salida=$(mktemp) || exit 1
 trap 'rm -f "$salida"' EXIT
+# `timeout` abre su propio grupo de procesos: si cortan este script (el límite
+# de verify-run.sh, Ctrl-C), hay que pasarle la señal o la prueba en curso
+# queda huérfana. Por eso corre en segundo plano y se espera con `wait`.
+pid=""
+trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null; exit 143' INT TERM
 fallidas=()
 for prueba in "${pruebas[@]}"; do
   read -r archivo opcion <<<"$prueba"
@@ -55,8 +60,11 @@ for prueba in "${pruebas[@]}"; do
   # ignorado y las pruebas de Ctrl-C fallan sin que haya defecto: perl le
   # devuelve la disposición por defecto (DEVKIT-93).
   perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' \
-    timeout --kill-after=10 "$limite" bash "$archivo" ${opcion:+"$opcion"} </dev/null >"$salida" 2>&1
+    timeout --kill-after=10 "$limite" bash "$archivo" ${opcion:+"$opcion"} </dev/null >"$salida" 2>&1 &
+  pid=$!
+  wait "$pid"
   rc=$?
+  pid=""
   dur=$((SECONDS - inicio))
   if [ "$rc" -eq 0 ]; then
     printf 'ok    %s (%s s)\n' "$prueba" "$dur"

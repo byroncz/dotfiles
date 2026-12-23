@@ -904,13 +904,10 @@ alarma_sin_notion() {  # alarma_sin_notion <prompt>
 # plano en la primera línea del prompt para que la skill arme el comando sin
 # `$` de por medio.
 #
-# Solo pr-review recibe además permiso para correr `--test` y `--check` (y
-# `watch-test.sh`, `devkit-test.sh` y `startup-test.sh`, que son la prueba
-# entera y no llevan opción, DEVKIT-471 y DEVKIT-484) sobre los scripts que de
-# verdad existen en el worktree que `review-prep.sh` ya dejó armado (DEVKIT-93): las comprobaciones mecánicas fijas de la rúbrica
-# (`devkit-run.sh --test`, `watch-test.sh`) ya corrieron y están en
-# `## Material`, pero un criterio de la card puede pedir el `--test` de otro
-# script (p. ej. `pr-guard.sh`) que esa lista fija no cubre. Un patrón con un
+# pr-review no ejecuta autopruebas: las corre CI y `review-prep.sh` le entrega
+# el resultado en `## Material` (DEVKIT-488). Sobre los scripts que de verdad
+# existen en el worktree que `review-prep.sh` ya dejó armado (DEVKIT-93)
+# recibe solo `--check` y `bash -n`, que comprueban sin probar. Un patrón con un
 # `*` a mitad de ruta (`.../*.sh`) tampoco hace match: la sintaxis `:*` de
 # Claude Code es un prefijo literal seguido de comodín al final, no un glob de
 # shell (H4), así que en vez de eso se expande la lista real de scripts del
@@ -945,14 +942,7 @@ perfil_de() {  # perfil_de <skill> [worktree de pr-review]
         local script
         for script in "$worktree"/devkit/scripts/*.sh; do
           [ -e "$script" ] || continue
-          printf 'Bash(bash %s --test:*)\n' "$script"
           printf 'Bash(bash %s --check:*)\n' "$script"
-        done
-        # Una por una, no por patrón: una prueba nueva se declara a conciencia.
-        for script in "$worktree/devkit/scripts/watch-test.sh" \
-                      "$worktree/devkit/host/devkit-test.sh" \
-                      "$worktree/infra/gcp/startup-test.sh"; do
-          [ ! -e "$script" ] || printf 'Bash(bash %s:*)\n' "$script"
         done
         printf 'Bash(git -C %s diff:*)\n' "$worktree"
         printf 'Bash(git -C %s log:*)\n' "$worktree"
@@ -5678,10 +5668,8 @@ mcp__claude_ai_Notion' \
   : >"$worktree_perfil/devkit/scripts/pr-guard.sh"
   : >"$worktree_perfil/devkit/entrypoint.sh"
   : >"$worktree_perfil/new-project.sh"
-  check "perfil_de: --test y --check del worktree, un patrón literal por script real" \
-    "Bash(bash $worktree_perfil/devkit/scripts/devkit-run.sh --test:*)
-Bash(bash $worktree_perfil/devkit/scripts/devkit-run.sh --check:*)
-Bash(bash $worktree_perfil/devkit/scripts/pr-guard.sh --test:*)
+  check "perfil_de: --check del worktree, un patrón literal por script real" \
+    "Bash(bash $worktree_perfil/devkit/scripts/devkit-run.sh --check:*)
 Bash(bash $worktree_perfil/devkit/scripts/pr-guard.sh --check:*)
 Bash(git -C $worktree_perfil diff:*)
 Bash(git -C $worktree_perfil log:*)
@@ -5691,21 +5679,16 @@ Bash(bash -n $worktree_perfil/new-project.sh:*)
 Bash(bash -n $worktree_perfil/devkit/entrypoint.sh:*)
 Bash(bash -n $worktree_perfil/devkit/scripts/devkit-run.sh:*)
 Bash(bash -n $worktree_perfil/devkit/scripts/pr-guard.sh:*)" \
-    "$(perfil_de pr-review "$worktree_perfil" | tail -12)"
-  # DEVKIT-471: watch-test.sh es la prueba entera, sin opción (PR #118).
-  local worktree_wt="$tmp/worktree-perfil-471"
-  mkdir -p "$worktree_wt/devkit/scripts"
-  : >"$worktree_wt/devkit/scripts/watch-test.sh"
-  check "perfil_de: watch-test.sh del worktree corre sin argumentos (DEVKIT-471)" 1 \
-    "$(perfil_de pr-review "$worktree_wt" | grep -cxF "Bash(bash $worktree_wt/devkit/scripts/watch-test.sh:*)")"
-  # DEVKIT-484: las pruebas que viven fuera de devkit/scripts/.
+    "$(perfil_de pr-review "$worktree_perfil" | tail -10)"
+  # DEVKIT-488: las autopruebas las corre CI, el revisor no puede ejecutarlas.
   local worktree_484="$tmp/worktree-perfil-484" prueba_484
-  mkdir -p "$worktree_484/devkit/host" "$worktree_484/infra/gcp"
+  mkdir -p "$worktree_484/devkit/scripts" "$worktree_484/devkit/host" "$worktree_484/infra/gcp"
+  : >"$worktree_484/devkit/scripts/watch-test.sh"
   : >"$worktree_484/devkit/host/devkit-test.sh"
   : >"$worktree_484/infra/gcp/startup-test.sh"
+  check "perfil_de: pr-review no recibe permiso para ejecutar autopruebas del worktree (DEVKIT-488)" 0 \
+    "$(perfil_de pr-review "$worktree_484" | grep -c -- '--test\|^Bash(bash [^-].*-test\.sh:')"
   for prueba_484 in devkit/host/devkit-test.sh infra/gcp/startup-test.sh; do
-    check "perfil_de: $prueba_484 del worktree corre sin argumentos (DEVKIT-484)" 1 \
-      "$(perfil_de pr-review "$worktree_484" | grep -cxF "Bash(bash $worktree_484/$prueba_484:*)")"
     check "perfil_de: bash -n de $prueba_484 en el worktree (DEVKIT-484)" 1 \
       "$(perfil_de pr-review "$worktree_484" | grep -cxF "Bash(bash -n $worktree_484/$prueba_484:*)")"
     check "settings.json: permite $prueba_484 (DEVKIT-484)" true \
@@ -5984,23 +5967,11 @@ FIN
   git -C "$rp_dir/ws" branch -q -m main
   git -C "$rp_dir/ws" push -q -u origin main
   git -C "$rp_dir/ws" switch -q -c feat/DEVKIT-9302-probar-review-prep
-  # Un devkit-run.sh de mentira: falla si `DEVKIT_RONDA` sigue exportada
-  # cuando la comprobación mecánica "devkit-run.sh --test" lo corre (para que
-  # H2 delate si review-prep.sh no anuló el entorno heredado), o si SIGINT le
-  # llega ignorado (para que H8 delate si review-prep.sh no lo restauró antes
-  # de encadenar la autoprueba).
-  cat >"$rp_dir/ws/devkit/scripts/devkit-run.sh" <<'FIN'
+  # Un devkit-run.sh de mentira: deja una marca si alguien lo ejecuta. Las
+  # autopruebas las corre CI, review-prep.sh no (DEVKIT-488).
+  cat >"$rp_dir/ws/devkit/scripts/devkit-run.sh" <<FIN
 #!/usr/bin/env bash
-if [ "${DEVKIT_RONDA:-}" = "-" ]; then
-  echo "DEVKIT_RONDA se filtró a la comprobación mecánica" >&2
-  exit 1
-fi
-sigign=$(awk '/^SigIgn:/ {print $2}' /proc/self/status 2>/dev/null)
-if [ -n "$sigign" ] && [ $(( 0x$sigign & 2 )) -ne 0 ]; then
-  echo "SIGINT llegó ignorado a la comprobación mecánica" >&2
-  exit 1
-fi
-exit 0
+: >"$rp_dir/ejecutado"
 FIN
   # pyproject.toml sin ruff ni uv: review-prep.sh debe avisarlo (H2, DEVKIT-447).
   printf '[project]\nname = "probe"\n' >"$rp_dir/ws/pyproject.toml"
@@ -6041,11 +6012,6 @@ FIN
   env "${rp_env[@]}" bash "$HERE/review-prep.sh" 9302 >"$rp_dir/salida-2.out" 2>"$rp_dir/salida-2.err"
   check "review-prep.sh de verdad: un worktree atascado no bloquea el ciclo siguiente (H1)" 0 "$?"
 
-  env "${rp_env[@]}" DEVKIT_RONDA=- DEVKIT_MODELO_FORZADO=modelo-x DEVKIT_LOCK_HELD=1 DEVKIT_LANZADOR=watch \
-    bash "$HERE/review-prep.sh" 9302 >"$rp_dir/salida-3.out" 2>"$rp_dir/salida-3.err"
-  check "review-prep.sh de verdad: DEVKIT_RONDA=- no se filtra a devkit-run.sh --test (H2)" 1 \
-    "$(grep -c '\*\*devkit-run.sh --test\*\*: Verificado' "$rp_dir/salida-3.out")"
-
   # H2 (DEVKIT-447): con pyproject.toml y sin ruff ni uv, la fila no se omite
   # en silencio: dice "No verificado" y no cuenta como Falla.
   env "${rp_env[@]}" DEVKIT_RUFF_BIN="$rp_dir/no-existe-ruff" DEVKIT_UV_BIN="$rp_dir/no-existe-uv" \
@@ -6071,14 +6037,51 @@ FIN
   check "review-prep.sh de verdad: no espera más allá del tope" si \
     "$([ $((SECONDS - rp_inicio)) -lt 30 ] && echo si || echo no)"
 
-  # `watch.sh:496` lanza su `--sync` con `&` desde un shell no interactivo:
-  # SIGINT le llega ignorado a ese job y a todo lo que corre debajo. `trap ''
-  # INT` reproduce esa herencia para esta corrida.
-  ( trap '' INT
-    env "${rp_env[@]}" bash "$HERE/review-prep.sh" 9302 >"$rp_dir/salida-4.out" 2>"$rp_dir/salida-4.err"
-  )
-  check "review-prep.sh de verdad: SIGINT heredado ignorado no filtra Falla falsos (H8)" 1 \
-    "$(grep -c '\*\*devkit-run.sh --test\*\*: Verificado' "$rp_dir/salida-4.out")"
+  check "review-prep.sh de verdad: no ejecuta las autopruebas del PR (DEVKIT-488)" 1 \
+    "$([ -e "$rp_dir/ejecutado" ] && echo 0 || echo 1)"
+  check "review-prep.sh de verdad: sin workflow de PR no habla de CI (DEVKIT-488)" 0 \
+    "$(grep -c '\*\*CI' "$rp_dir/salida-2.out")"
+
+  # --- Lectura del CI (DEVKIT-488): el workflow está en main y no en el head.
+  cat >"$rp_dir/gh-ci" <<FIN
+#!/usr/bin/env bash
+if [ "\$1 \$2" = "pr checks" ]; then
+  [ ! -e "$rp_dir/gh-caido" ] || { echo "HTTP 502" >&2; exit 1; }
+  [ -e "$rp_dir/checks.json" ] || { echo "no checks reported on the branch" >&2; exit 1; }
+  cat "$rp_dir/checks.json"
+  exit 8
+fi
+exec "$rp_dir/gh-doble" "\$@"
+FIN
+  chmod +x "$rp_dir/gh-ci"
+  git -C "$rp_dir/ws" switch -q main
+  mkdir -p "$rp_dir/ws/.github/workflows"
+  printf 'on:\n  pull_request:\n    branches: [main]\n' >"$rp_dir/ws/.github/workflows/autopruebas.yml"
+  git -C "$rp_dir/ws" add -A
+  git -C "$rp_dir/ws" commit -q -m ci --no-gpg-sign
+  git -C "$rp_dir/ws" push -q origin main
+  local rp_ci=("${rp_env[@]}" DEVKIT_GH_BIN="$rp_dir/gh-ci" DEVKIT_UV_BIN="$rp_dir/no-existe-uv"
+    DEVKIT_RUFF_BIN="$rp_dir/no-existe-ruff" DEVKIT_REVIEW_CI_GRACIA=1 DEVKIT_REVIEW_CI_TIMEOUT=1
+    DEVKIT_REVIEW_CI_INTERVALO=1)
+  printf '[{"name":"autopruebas","bucket":"pass","link":"u1"},{"name":"linters","bucket":"fail","link":"u2"}]' \
+    >"$rp_dir/checks.json"
+  env "${rp_ci[@]}" bash "$HERE/review-prep.sh" 9302 >"$rp_dir/salida-ci.out" 2>"$rp_dir/salida-ci.err"
+  check "review-prep.sh de verdad: un check en verde queda Verificado" 1 \
+    "$(grep -c '\*\*CI: autopruebas\*\*: Verificado' "$rp_dir/salida-ci.out")"
+  check "review-prep.sh de verdad: un check en rojo queda Falla" 1 \
+    "$(grep -c '\*\*CI: linters\*\*: Falla' "$rp_dir/salida-ci.out")"
+  printf '[{"name":"autopruebas","bucket":"pending","link":"u1"}]' >"$rp_dir/checks.json"
+  env "${rp_ci[@]}" bash "$HERE/review-prep.sh" 9302 >"$rp_dir/salida-ci.out" 2>"$rp_dir/salida-ci.err"
+  check "review-prep.sh de verdad: un check que no termina queda Falla" 1 \
+    "$(grep -c '\*\*CI: autopruebas\*\*: Falla' "$rp_dir/salida-ci.out")"
+  rm -f "$rp_dir/checks.json"
+  env "${rp_ci[@]}" bash "$HERE/review-prep.sh" 9302 >"$rp_dir/salida-ci.out" 2>"$rp_dir/salida-ci.err"
+  check "review-prep.sh de verdad: sin checks, CI no corrió es Falla" 1 \
+    "$(grep -c '\*\*CI\*\*: Falla' "$rp_dir/salida-ci.out")"
+  : >"$rp_dir/gh-caido"
+  env "${rp_ci[@]}" bash "$HERE/review-prep.sh" 9302 >/dev/null 2>&1
+  check "review-prep.sh de verdad: gh pr checks caído es un fallo, no un verde" 1 "$?"
+  rm -f "$rp_dir/gh-caido"
 
   # --- review-publish.sh de verdad: no confunde un informe distinto con un
   # reintento del mismo (H7 de la revisión del PR 67) -------------------------

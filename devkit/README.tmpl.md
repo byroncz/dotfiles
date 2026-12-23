@@ -212,15 +212,18 @@ agente sigue. La lista completa está en `perfil_de` (`devkit-run.sh`) más
 
 | Skill | Qué tiene preaprobado |
 |---|---|
-| `pr-review` | Leer y buscar archivos, Notion, `gh pr`, `gh api`, `gh run list`, `gh run view`, `git diff`/`log`/`show`, `review-prep.sh`, `review-publish.sh`, `notion.sh` y, sobre el worktree del PR, `git -C`, `bash -n`, `--test`, `--check` y las pruebas de archivo entero. `ruff` y `pytest` vienen de `settings.json`. Sin `Edit`, `Write`, `commit` ni `push` |
+| `pr-review` | Leer y buscar archivos, Notion, `gh pr`, `gh api`, `gh run list`, `gh run view`, `git diff`/`log`/`show`, `review-prep.sh`, `review-publish.sh`, `notion.sh` y, sobre el worktree del PR, `git -C`, `bash -n` y `--check`. `ruff` y `pytest` vienen de `settings.json`. No ejecuta autopruebas: lee el resultado de CI. Sin `Edit`, `Write`, `commit` ni `push` |
 | `task-document` | Lo mismo que `pr-review`, sin `gh run` ni el worktree |
 | `task-start`, `task-fix`, `task-submit`, `epic-plan` | `Bash`, `Read`, `Edit`, `Write` y Notion, menos lo que niegan `settings.json` (`deny`) y `pr-guard.sh` |
 
 ## Tope de tiempo
 
-- Cada comprobación mecánica de `pr-review` (`ruff`, `pytest`, autopruebas)
-  corre bajo `DEVKIT_REVIEW_CHECK_TIMEOUT` (900 s). La que lo vence queda
+- Cada comprobación mecánica de `pr-review` (`ruff`, `pytest`) corre bajo
+  `DEVKIT_REVIEW_CHECK_TIMEOUT` (900 s). La que lo vence queda
   `No verificado (humano)` en el informe.
+- Si el repo tiene un workflow de `pull_request`, `pr-review` espera a CI hasta
+  `DEVKIT_REVIEW_CI_TIMEOUT` (1200 s). CI sin checks tras
+  `DEVKIT_REVIEW_CI_GRACIA` (180 s), sin terminar o en rojo es `Falla`.
 - Una skill entera se mata a los `DEVKIT_WATCH_SKILL_KILL` segundos (3600). Se
   reintenta una vez; si vuelve a morir, la card pasa a Bloqueada con el motivo.
 - Si el corte dejó cambios sin commit en la rama de la card, quedan en un

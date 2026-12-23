@@ -10,9 +10,6 @@ name: autopruebas
 on:
   pull_request:
     branches: [main]
-  # TEMPORAL (DEVKIT-488): para medir en un runner antes de abrir el PR.
-  push:
-    branches: ['feat/DEVKIT-488-*']
 
 permissions:
   contents: read
