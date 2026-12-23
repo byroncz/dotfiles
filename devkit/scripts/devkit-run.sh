@@ -875,9 +875,9 @@ alarma_sin_notion() {  # alarma_sin_notion <prompt>
 # `$` de por medio.
 #
 # Solo pr-review recibe además permiso para correr `--test` y `--check` (y
-# `watch-test.sh`, que es la prueba entera y no lleva opción, DEVKIT-471)
-# sobre los scripts que de verdad existen en el worktree que `review-prep.sh` ya dejó
-# armado (DEVKIT-93): las comprobaciones mecánicas fijas de la rúbrica
+# `watch-test.sh`, `devkit-test.sh` y `startup-test.sh`, que son la prueba
+# entera y no llevan opción, DEVKIT-471 y DEVKIT-484) sobre los scripts que de
+# verdad existen en el worktree que `review-prep.sh` ya dejó armado (DEVKIT-93): las comprobaciones mecánicas fijas de la rúbrica
 # (`devkit-run.sh --test`, `watch-test.sh`) ya corrieron y están en
 # `## Material`, pero un criterio de la card puede pedir el `--test` de otro
 # script (p. ej. `pr-guard.sh`) que esa lista fija no cubre. Un patrón con un
@@ -916,14 +916,18 @@ perfil_de() {  # perfil_de <skill> [worktree de pr-review]
           printf 'Bash(bash %s --test:*)\n' "$script"
           printf 'Bash(bash %s --check:*)\n' "$script"
         done
-        script="$worktree/devkit/scripts/watch-test.sh"
-        [ ! -e "$script" ] || printf 'Bash(bash %s:*)\n' "$script"
+        # Una por una, no por patrón: una prueba nueva se declara a conciencia.
+        for script in "$worktree/devkit/scripts/watch-test.sh" \
+                      "$worktree/devkit/host/devkit-test.sh" \
+                      "$worktree/infra/gcp/startup-test.sh"; do
+          [ ! -e "$script" ] || printf 'Bash(bash %s:*)\n' "$script"
+        done
         printf 'Bash(git -C %s diff:*)\n' "$worktree"
         printf 'Bash(git -C %s log:*)\n' "$worktree"
         printf 'Bash(git -C %s show:*)\n' "$worktree"
         printf 'Bash(git -C %s grep:*)\n' "$worktree"
         for script in "$worktree"/*.sh "$worktree"/devkit/*.sh \
-                      "$worktree"/devkit/*/*.sh; do
+                      "$worktree"/devkit/*/*.sh "$worktree"/infra/*/*.sh; do
           [ -e "$script" ] || continue
           printf 'Bash(bash -n %s:*)\n' "$script"
         done
@@ -5356,12 +5360,25 @@ Bash(bash -n $worktree_perfil/devkit/scripts/pr-guard.sh:*)" \
   : >"$worktree_wt/devkit/scripts/watch-test.sh"
   check "perfil_de: watch-test.sh del worktree corre sin argumentos (DEVKIT-471)" 1 \
     "$(perfil_de pr-review "$worktree_wt" | grep -cxF "Bash(bash $worktree_wt/devkit/scripts/watch-test.sh:*)")"
+  # DEVKIT-484: las pruebas que viven fuera de devkit/scripts/.
+  local worktree_484="$tmp/worktree-perfil-484" prueba_484
+  mkdir -p "$worktree_484/devkit/host" "$worktree_484/infra/gcp"
+  : >"$worktree_484/devkit/host/devkit-test.sh"
+  : >"$worktree_484/infra/gcp/startup-test.sh"
+  for prueba_484 in devkit/host/devkit-test.sh infra/gcp/startup-test.sh; do
+    check "perfil_de: $prueba_484 del worktree corre sin argumentos (DEVKIT-484)" 1 \
+      "$(perfil_de pr-review "$worktree_484" | grep -cxF "Bash(bash $worktree_484/$prueba_484:*)")"
+    check "perfil_de: bash -n de $prueba_484 en el worktree (DEVKIT-484)" 1 \
+      "$(perfil_de pr-review "$worktree_484" | grep -cxF "Bash(bash -n $worktree_484/$prueba_484:*)")"
+    check "settings.json: permite $prueba_484 (DEVKIT-484)" true \
+      "$(jq --arg regla "Bash(bash $prueba_484:*)" '.permissions.allow | index($regla) != null' "$HERE/../agents/settings.json")"
+  done
   # settings.json lleva una regla exacta por script: esta prueba es la que
   # avisa cuando un script nuevo gana `--test` o `--check` y no la agrega.
   local opcion script_471 faltan_471=""
   for script_471 in "$HERE"/*.sh; do
     for opcion in test check; do
-      grep -qE "^(if .*\\\$\{1:-\}\" = \"?--$opcion\"? |  --$opcion\)|  '' \| --$opcion\))" "$script_471" || continue
+      grep -qE "^(if .*\\\$\{1:-\}\" = \"?--$opcion\"? |  --$opcion\)|  \"--$opcion \"\)|  '' \| --$opcion\))" "$script_471" || continue
       jq -e --arg regla "Bash(bash devkit/scripts/${script_471##*/} --$opcion:*)" \
         '.permissions.allow | index($regla)' "$HERE/../agents/settings.json" >/dev/null \
         || faltan_471="$faltan_471 ${script_471##*/}:--$opcion"
