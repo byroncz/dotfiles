@@ -26,12 +26,16 @@ for variable in $(compgen -e); do
 done
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 
+# Anclado al inicio de línea: un comentario que nombre `--test` no cuenta.
+patron='^[[:space:]]*(--test\)|if \[ "\$\{1:-\}" = "?--test"? \])'
+yo=".devkit/$(basename "${BASH_SOURCE[0]}")"
 pruebas=()
 while IFS= read -r f; do
   [ -f "$f" ] || continue
+  [ "$f" != "$yo" ] || continue # correrse a sí mismo no termina nunca
   case "$f" in
     *-test.sh) pruebas+=("$f") ;;
-    *) grep -qE '^[[:space:]]*--test\)|"\$\{1:-\}" = "?--test"? \]' "$f" && pruebas+=("$f --test") ;;
+    *) grep -qE "$patron" "$f" && pruebas+=("$f --test") ;;
   esac
 done < <(git ls-files --cached --others --exclude-standard -- '*.sh')
 
