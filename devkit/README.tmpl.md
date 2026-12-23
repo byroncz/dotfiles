@@ -184,6 +184,29 @@ uv sync
 Detalle y convenciones de cada transición:
 [`devkit/agents/skills/README.md`](devkit/agents/skills/README.md).
 
+## Permisos de las skills headless
+
+El bucle y `dk` corren cada skill con `claude -p`: nadie puede aprobar un
+permiso, así que un comando fuera del perfil se rechaza al instante y el
+agente sigue. La lista completa está en `perfil_de` (`devkit-run.sh`) más
+`devkit/agents/settings.json`.
+
+| Skill | Qué tiene preaprobado |
+|---|---|
+| `pr-review` | Leer y buscar archivos, Notion, `gh pr`, `gh api`, `gh run list`, `gh run view`, `git diff`/`log`/`show`, `review-prep.sh`, `review-publish.sh`, `notion.sh` y, sobre el worktree del PR, `git -C`, `bash -n`, `--test`, `--check` y las pruebas de archivo entero. `ruff` y `pytest` vienen de `settings.json`. Sin `Edit`, `Write`, `commit` ni `push` |
+| `task-document` | Lo mismo que `pr-review`, sin `gh run` ni el worktree |
+| `task-start`, `task-fix`, `task-submit`, `epic-plan` | `Bash`, `Read`, `Edit`, `Write` y Notion, menos lo que niegan `settings.json` (`deny`) y `pr-guard.sh` |
+
+## Tope de tiempo
+
+- Cada comprobación mecánica de `pr-review` (`ruff`, `pytest`, autopruebas)
+  corre bajo `DEVKIT_REVIEW_CHECK_TIMEOUT` (900 s). La que lo vence queda
+  `No verificado (humano)` en el informe.
+- Una skill entera se mata a los `DEVKIT_WATCH_SKILL_KILL` segundos (3600). Se
+  reintenta una vez; si vuelve a morir, la card pasa a Bloqueada con el motivo.
+- Si el corte dejó cambios sin commit en la rama de la card, el siguiente
+  `task-start` de esa card los guarda en un commit `wip(<Clave>): ...`.
+
 ## Integraciones
 
 - **Notion**: centro de tareas (bases Proyectos, Tareas y Documentación). Los

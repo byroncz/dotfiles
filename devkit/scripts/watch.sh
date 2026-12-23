@@ -148,13 +148,13 @@
 # corta -matar tarde es mejor que no matar-. `watch_long_running` mata el
 # árbol con `detener_arbol` (el mismo mecanismo del modo alto, DEVKIT-137),
 # deja "ALARMA: <nombre> matada a los N min" en watch.log y, al volver de
-# `wait`, `run_skill` avisa a la card con la causa, la duración y el comando
-# para relanzar a mano (`dk <skill> <arg>`, con el mismo argumento del
-# prompt que se mató: Clave o número de PR) vía `devkit-run --skill-matada`
-# -sin relanzo automático, ni por cuota ni por error transitorio: el sha
-# queda marcado como un fallo normal, igual que cualquier otro rc distinto de
-# cero-. `devkit-run.sh --worker` repite el mismo mecanismo para un
-# lanzamiento manual o de task-close/epic-plan, que no corre por acá.
+# `wait`, `run_skill` avisa a la card con la causa y la duración vía
+# `devkit-run --skill-matada` y relanza la misma skill una sola vez, como
+# `<nombre>-tope` (DEVKIT-380). Si el reintento también muere, ese mismo
+# subcomando bloquea la card: sin esto quedaba en Revisión automática con la
+# cola vacía. Un corte por tope no entra en la pausa por cuota ni en el
+# reintento por error transitorio. `devkit-run.sh --worker` repite el mismo
+# mecanismo para task-start, epic-plan y los lanzamientos manuales.
 #
 # Interruptor de tres posiciones (DEVKIT-136/DEVKIT-137), leído de MODO_FILE
 # con `devkit-run --pausa/--alto/--reanudar`: en pausa, `pasada` (el cuerpo
@@ -840,6 +840,10 @@ vigilar_alto_once() {
 # presupuesto (DEVKIT-94). task-fix y task-document ya la traen en `prompt`
 # ("/task-fix DEVKIT-94 ..."); pr-review no ("/pr-review 68"), así que quien
 # la conoce por el título del PR la pasa aparte.
+#
+# TOPE_INTENTO lo pone esta misma función al reintentar tras el tope de
+# tiempo (DEVKIT-380); quien llama desde fuera no la usa. ULTIMO_LOG queda con
+# el log del último intento, para quien lee el resultado.
 run_skill() {
   local name=$1 prompt=$2 key=${3:--} attempt=${4:-1} forzado=${5:-} clave=${6:-} logf rc summary modelo esfuerzo presupuesto ronda skill_pid watcher_pid resultado en_linea turnos_reales clave_en_curso matada_min
   # Guarda de modo (DEVKIT-137, H3 de la revisión sobre el PR #103): en alto
@@ -860,6 +864,7 @@ run_skill() {
     return 76
   fi
   logf="$RUN_DIR/$name.log"
+  ULTIMO_LOG=$logf
   # `--rol` antes de la línea "lanzando" (DEVKIT-81): la fila de --estado
   # muestra modelo y esfuerzo desde que aparece, no solo al terminar. Costo:
   # mientras `--rol` espera la sonda de modelo (`modelo_disponible`), hasta
@@ -960,11 +965,10 @@ run_skill() {
     # que reconoce `estado_filas` en devkit-run.sh para el cierre de la fila-
     # con "tope de tiempo" para que la tabla de `--estado` distinga este
     # corte de un error cualquiera. `--skill-matada` es quien de verdad avisa
-    # a la card (Notion), mismo patrón que `--presupuesto-corte`: sin
-    # relanzo automático, ni por cuota ni por error transitorio (el texto de
-    # este corte no calza con ninguno de los dos).
+    # a la card (Notion): comenta en el primer corte y la bloquea en el
+    # segundo (DEVKIT-380). El reintento va más abajo.
     log "ALARMA: $name terminó con error (rc=$rc): tope de tiempo, matada a los $matada_min min; ver $logf"
-    "$DEVKIT_RUN" --skill-matada "$prompt" "$logf" "$matada_min" "$clave"
+    "$DEVKIT_RUN" --skill-matada "$prompt" "$logf" "$matada_min" "$clave" "${TOPE_INTENTO:-1}"
   else
     # Alarma 3 de 4: cualquier skill que termina con error.
     log "ALARMA: $name terminó con error (rc=$rc): $summary; ver $logf"
@@ -988,10 +992,13 @@ run_skill() {
   # lanzamiento, ambos gastan del mismo presupuesto de reintentos en vez de
   # tener el suyo propio. Es un caso raro -las dos causas de corte son
   # distintas- y no vale la pena separar los contadores para eso.
-  # DEVKIT-185: una skill matada por tope de tiempo nunca reintenta sola,
-  # aunque su log truncado calzara por casualidad con el texto de cuota o de
-  # un error transitorio -matar tarde es mejor que no matar, pero matar no
-  # autoriza a insistir sin que alguien lo pida-.
+  # DEVKIT-380: una skill matada por tope de tiempo se reintenta una sola
+  # vez, aquí mismo y no por las vías de cuota o error transitorio, aunque su
+  # log truncado calzara por casualidad con uno de esos textos.
+  if [ -n "$matada_min" ] && [ "${TOPE_INTENTO:-1}" -lt 2 ] && [ "$(modo_actual)" != alto ]; then
+    TOPE_INTENTO=2 run_skill "$name-tope" "$prompt" "$key" "$attempt" "$forzado" "$clave"
+    return $?
+  fi
   if [ $rc -ne 0 ] && [ $rc -ne 3 ] && [ -z "$matada_min" ]; then
     if quota_hit "$logf"; then
       quota_pause "$name" "$prompt" "$key" "$attempt" "$logf" "$forzado" "$clave"
@@ -1321,13 +1328,13 @@ atender_fix() {  # atender_fix <num> <Clave> <url> <head> <ref> [clave de launch
   # task-fix con otro modelo como si el primero hubiera respondido vacío.
   [ "$rc" -eq 76 ] && return 0
   IFS=$'\t' read -r accion head_ahora < <(decision_fresca "$num")
-  fix_vacio "$RUN_DIR/$name.log" "${accion:-}" "${head_ahora:-}" "$head" || return 0
+  fix_vacio "$ULTIMO_LOG" "${accion:-}" "${head_ahora:-}" "$head" || return 0
   siguiente=$("$DEVKIT_RUN" --siguiente-modelo "$ULTIMO_MODELO")
-  log "ALARMA: $name terminó con \"$(frase_fix_vacio "$RUN_DIR/$name.log")\" con CAMBIOS vigente sobre ${head:0:7}; relanzo task-fix con ${siguiente:-el modelo del rol} (antes $ULTIMO_MODELO)"
+  log "ALARMA: $name terminó con \"$(frase_fix_vacio "$ULTIMO_LOG")\" con CAMBIOS vigente sobre ${head:0:7}; relanzo task-fix con ${siguiente:-el modelo del rol} (antes $ULTIMO_MODELO)"
   run_skill "$name-reintento" "/task-fix $key" "$lkey" 1 "$siguiente"
   IFS=$'\t' read -r accion head_ahora < <(decision_fresca "$num")
-  fix_vacio "$RUN_DIR/$name-reintento.log" "${accion:-}" "${head_ahora:-}" "$head" || return 0
-  log "ALARMA: $name-reintento también terminó con \"$(frase_fix_vacio "$RUN_DIR/$name-reintento.log")\" con CAMBIOS vigente sobre ${head:0:7}"
+  fix_vacio "$ULTIMO_LOG" "${accion:-}" "${head_ahora:-}" "$head" || return 0
+  log "ALARMA: $name-reintento también terminó con \"$(frase_fix_vacio "$ULTIMO_LOG")\" con CAMBIOS vigente sobre ${head:0:7}"
   block_pr "$num" "$key" "$url" "$head" "-" \
     "task-fix respondió sin corregir con dos modelos ($ULTIMO_MODELO el último) mientras el informe CAMBIOS sobre ${head:0:7} sigue vigente"
 }

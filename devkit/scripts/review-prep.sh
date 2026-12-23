@@ -19,6 +19,12 @@
 # skill- con el motivo en stdout, una sola línea. Cualquier otra salida
 # distinta de cero es un fallo real (gh o Notion no respondieron): el motivo
 # va en stderr, y quien llama no debe tratarlo como "nada que revisar".
+#
+# Tope por comprobación (DEVKIT-380): este script corre antes del agente, así
+# que un `pytest` o una autoprueba colgada no gasta turnos ni deja rastro,
+# solo consume el tope de la skill entera. Cada comprobación mecánica corre
+# bajo `timeout` (DEVKIT_REVIEW_CHECK_TIMEOUT, 900 s por defecto), sin
+# entrada estándar; la que lo vence queda `No verificado (humano)`.
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS="${DEVKIT_WS:-/workspace}"
@@ -29,6 +35,7 @@ UV="${DEVKIT_UV_BIN:-uv}"
 # /tmp por defecto, igual que el paso 4 actual de la skill; sustituible para
 # que la autoprueba no deje worktrees de verdad.
 WORKTREE_DIR="${DEVKIT_REVIEW_WORKTREE_DIR:-/tmp}"
+CHECK_TIMEOUT="${DEVKIT_REVIEW_CHECK_TIMEOUT:-900}"
 
 # Este script corre antes de que `run_claude` arme el entorno limpio del
 # `claude -p` hijo (DEVKIT-93, H2 de la revisión del PR 67): hereda tal cual
@@ -202,6 +209,33 @@ $salida
 \`\`\`}"
   }
 
+  # comprobar <nombre> <directorio> <autoprueba: si|no> <comando...>. La salida
+  # va a un archivo y no a `$(...)`: un proceso que la comprobación deje en
+  # segundo plano heredaría la tubería y la sustitución esperaría por él más
+  # allá del tope.
+  comprobar() {
+    local nombre=$1 dir=$2 es_autoprueba=$3 tmp salida rc inicio
+    shift 3
+    tmp=$(mktemp)
+    inicio=$SECONDS
+    timeout -k 10 "$CHECK_TIMEOUT" env -C "$dir" "$@" >"$tmp" 2>&1 </dev/null
+    rc=$?
+    salida=$(cat "$tmp")
+    rm -f "$tmp"
+    # 124: venció el tope. 137: hizo falta SIGKILL; antes del tope es otra
+    # cosa (falta de memoria, por ejemplo) y cuenta como Falla.
+    if [ "$rc" -eq 124 ] || { [ "$rc" -eq 137 ] && [ $((SECONDS - inicio)) -ge "$CHECK_TIMEOUT" ]; }; then
+      agregar_fila "$nombre" "No verificado (humano)" "superó el tope de ${CHECK_TIMEOUT}s y se mató (DEVKIT_REVIEW_CHECK_TIMEOUT). Mira el CI del PR; si el diff puede causar el cuelgue, es un hallazgo. Últimas líneas:
+$(tail -n10 <<<"$salida")"
+    elif [ "$rc" -eq 0 ]; then
+      agregar_fila "$nombre" Verificado
+    elif [ "$es_autoprueba" = si ]; then
+      agregar_fila "$nombre" Falla "$(resumen_autoprueba "$salida")"
+    else
+      agregar_fila "$nombre" Falla "$salida"
+    fi
+  }
+
   # Para una autoprueba (devkit-run.sh --test, watch-test.sh) la salida
   # completa en `Falla` puede ser cientos de líneas (H6 de la revisión del PR
   # 67): se recorta a las líneas `FAIL` y las últimas diez, que es lo que
@@ -229,26 +263,14 @@ $salida
   # ellos no recibe un "Falla" por una herramienta que no instaló.
   if [ -f "$worktree/pyproject.toml" ]; then
     if command -v "$RUFF" >/dev/null 2>&1; then
-      if salida=$(cd "$worktree" && "$RUFF" check . 2>&1); then
-        agregar_fila "ruff check ." Verificado
-      else
-        agregar_fila "ruff check ." Falla "$salida"
-      fi
-      if salida=$(cd "$worktree" && "$RUFF" format --check . 2>&1); then
-        agregar_fila "ruff format --check ." Verificado
-      else
-        agregar_fila "ruff format --check ." Falla "$salida"
-      fi
+      comprobar "ruff check ." "$worktree" no "$RUFF" check .
+      comprobar "ruff format --check ." "$worktree" no "$RUFF" format --check .
     else
       agregar_fila "ruff" "No verificado (humano)" "ruff no está instalado ($RUFF): el worktree trae pyproject.toml y no se pudo correr ruff check ni ruff format --check."
     fi
     if command -v "$UV" >/dev/null 2>&1 \
        && { [ -d "$worktree/tests" ] || grep -qi pytest "$worktree/pyproject.toml" 2>/dev/null; }; then
-      if salida=$(cd "$worktree" && "$UV" run pytest 2>&1); then
-        agregar_fila "uv run pytest" Verificado
-      else
-        agregar_fila "uv run pytest" Falla "$salida"
-      fi
+      comprobar "uv run pytest" "$worktree" no "$UV" run pytest
     elif ! command -v "$UV" >/dev/null 2>&1 \
          && { [ -d "$worktree/tests" ] || grep -qi pytest "$worktree/pyproject.toml" 2>/dev/null; }; then
       agregar_fila "uv run pytest" "No verificado (humano)" "uv no está instalado ($UV): el worktree trae pruebas de Python y no se pudo correr pytest."
@@ -265,18 +287,10 @@ $salida
   # arranca el `--test` ya no hereda SIGINT ignorado.
   sigint_default=(perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV')
   if grep -qxF "devkit/scripts/devkit-run.sh" <<<"$archivos"; then
-    if salida=$("${sigint_default[@]}" bash "$worktree/devkit/scripts/devkit-run.sh" --test 2>&1); then
-      agregar_fila "devkit-run.sh --test" Verificado
-    else
-      agregar_fila "devkit-run.sh --test" Falla "$(resumen_autoprueba "$salida")"
-    fi
+    comprobar "devkit-run.sh --test" . si "${sigint_default[@]}" bash "$worktree/devkit/scripts/devkit-run.sh" --test
   fi
   if grep -qE '^devkit/scripts/watch(-test)?\.sh$' <<<"$archivos"; then
-    if salida=$("${sigint_default[@]}" bash "$worktree/devkit/scripts/watch-test.sh" 2>&1); then
-      agregar_fila "watch-test.sh" Verificado
-    else
-      agregar_fila "watch-test.sh" Falla "$(resumen_autoprueba "$salida")"
-    fi
+    comprobar "watch-test.sh" . si "${sigint_default[@]}" bash "$worktree/devkit/scripts/watch-test.sh"
   fi
 
   # git grep de cada identificador que el diff renombra o borra: nombres de

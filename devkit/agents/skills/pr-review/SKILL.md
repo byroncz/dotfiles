@@ -28,6 +28,15 @@ No vuelvas a consultar el PR con `gh pr view` ni la card con Notion para
 nada de lo que ya está en `## Material`: releerlo es el mismo desperdicio de
 turnos que esta card elimina.
 
+Nadie aprueba permisos en modo headless: un comando fuera del perfil se
+rechaza al instante. No lo repitas con otra forma salvo que la forma sea el
+problema (abajo). El CI del PR se lee con `gh pr checks <N>`, `gh run list` y
+`gh run view <id> --log`; nunca con `--watch` ni `gh run watch`, que esperan.
+
+Una comprobación mecánica que dice "superó el tope" no terminó a tiempo: mira
+el CI, y si el diff puede causar el cuelgue (un bucle, un candado, una espera
+de red), repórtalo como hallazgo.
+
 ## Pasos
 
 1. Aplica la rúbrica, en este orden:

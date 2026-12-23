@@ -846,10 +846,11 @@ check_log "alarma por skill que excede el tiempo límite" \
 # --- Tope duro de tiempo (DEVKIT-185) ---------------------------------------
 # A diferencia de SKILL_TIMEOUT, que solo avisa, DEVKIT_WATCH_SKILL_KILL sí
 # mata el árbol con `detener_arbol` (mismo mecanismo del modo alto,
-# DEVKIT-137) y deja el sha como un fallo normal, sin relanzo automático. El
-# doble duerme mucho más que el tope (2s aquí, muy por debajo del real de
-# 3600s) para que la prueba no tarde; SKILL_TIMEOUT queda muy por encima para
-# no mezclar su propia alarma de "lento" con la de la matada.
+# DEVKIT-137). Se reintenta una vez y el segundo corte bloquea la card
+# (DEVKIT-380). El doble duerme mucho más que el tope (2s aquí, muy por
+# debajo del real de 3600s) para que la prueba no tarde; SKILL_TIMEOUT queda
+# muy por encima para no mezclar su propia alarma de "lento" con la de la
+# matada.
 COMENTARIOS_MATADA="$TMP/comentarios-matada"
 NOTION_MATADA="$TMP/notion-matada"
 cat >"$NOTION_MATADA" <<FIN
@@ -866,21 +867,29 @@ rm -f "$COMENTARIOS_MATADA"
 # invocarlo -acá se reproduce eso a mano, ya que `--run-skill` la salta-, para
 # comprobar que el corte por tope de tiempo no la desmarca (a diferencia del
 # corte por modo alto, que sí la libera).
+BLOQUEO_MATADA="$TMP/task-block-matada"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s"\n' "$TMP/bloqueos-matada" >"$BLOQUEO_MATADA"
+chmod +x "$BLOQUEO_MATADA"
+rm -f "$TMP/bloqueos-matada"
 PRESEED="revisar:9:abc1234" \
 DEVKIT_TEST_SLEEP=20 DEVKIT_WATCH_SKILL_TIMEOUT=100 DEVKIT_WATCH_SKILL_POLL=1 DEVKIT_WATCH_SKILL_KILL=2 \
-  NOTION_OVERRIDE="$NOTION_MATADA" CLAVE_OVERRIDE="DEVKIT-185" corre_doble 0
+  NOTION_OVERRIDE="$NOTION_MATADA" CLAVE_OVERRIDE="DEVKIT-185" BLOCK_OVERRIDE="$BLOQUEO_MATADA" corre_doble 0
 check_log "tope de tiempo: watch_long_running deja su propia ALARMA al matar" \
   'ALARMA: pr-review-9-abc1234 matada a los [0-9]+ min \(tope de tiempo, límite 2s\)'
 check_log "tope de tiempo: la línea de cierre queda como error con la cuña para el monitor" \
   'ALARMA: pr-review-9-abc1234 terminó con error \(rc=[0-9]+\): tope de tiempo, matada a los [0-9]+ min'
-check_igual "tope de tiempo: no reintenta sola" 1 "$LLAMADAS"
-check_igual "tope de tiempo: el sha queda marcado como un fallo normal, sin relanzo automático" \
+check_igual "tope de tiempo: reintenta una sola vez" 2 "$LLAMADAS"
+check_log "tope de tiempo: el reintento tiene su propio log" \
+  'pr-review-9-abc1234-tope lanzando \(origen=bucle\)'
+check_igual "tope de tiempo: el segundo corte bloquea la card, una vez" 1 \
+  "$(grep -cE '^DEVKIT-185 .*murió dos veces por tope de tiempo.*dk pr-review 9' "$TMP/bloqueos-matada" 2>/dev/null)"
+check_igual "tope de tiempo: el sha queda marcado, sin relanzo desde el sondeo" \
   "revisar:9:abc1234" "$(tr '\n' ' ' <"$LAUNCHED_FILE" 2>/dev/null | sed 's/ *$//')"
 check_igual "tope de tiempo: comenta en la Clave pasada por watch.sh" "card-185" \
   "$(cut -f1 "$COMENTARIOS_MATADA" 2>/dev/null)"
-check_igual "tope de tiempo: el comentario trae la causa, la duración y el comando para relanzar a mano" 1 \
-  "$(grep -coE 'Skill matada por tope de tiempo: pr-review llevaba [0-9]+ min corriendo \(límite 2s, DEVKIT_WATCH_SKILL_KILL\)\. No se relanza sola; para reintentar a mano: dk pr-review 9' "$COMENTARIOS_MATADA" 2>/dev/null)"
-NOTION_OVERRIDE="" CLAVE_OVERRIDE=""
+check_igual "tope de tiempo: el primer corte comenta la causa, la duración y que reintenta" 1 \
+  "$(grep -coE 'Skill matada por tope de tiempo: pr-review llevaba [0-9]+ min corriendo \(límite 2s, DEVKIT_WATCH_SKILL_KILL\)\. Se reintenta una vez' "$COMENTARIOS_MATADA" 2>/dev/null)"
+NOTION_OVERRIDE="" CLAVE_OVERRIDE="" BLOCK_OVERRIDE=""
 
 # 3. `result` que termina en pregunta en vez de resolver en un estado
 # observable (el defecto de DEVKIT-17/26/40 que AGENTS.md prohíbe).
