@@ -41,6 +41,7 @@ BLOQUES[contenedor]="devkit code <proyecto>
 devkit shell <proyecto>
 devkit recreate <proyecto>
 devkit rebuild <proyecto>
+devkit reset-workspace <proyecto>
 devkit awake <proyecto>"
 BLOQUES[agentes]="dk --estado [--foto]
 dk --tablero [--foto]

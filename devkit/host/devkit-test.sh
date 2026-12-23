@@ -131,6 +131,27 @@ case "${1:-}" in
     # DEVKIT-258 (H1): simula un `compose up` que falla a mitad de `update`,
     # para comprobar que el refresco de bin/devkit no se salta con `set -eu`.
     [ "${DEVKIT_TEST_COMPOSE_FAIL:-0}" = 1 ] && exit 1
+    # DEVKIT-478: solo con DEVKIT_TEST_REPO, `compose up` modela el volumen.
+    # DEVKIT_TEST_WS es el /workspace del contenedor: sin volumen en
+    # compose.yaml ($3 es --project-directory) un recrear lo vacía; y si queda
+    # sin .git corre el bloque de clonado del entrypoint.sh real.
+    if [ -n "${DEVKIT_TEST_REPO:-}" ] && [ "${4:-}" = up ]; then
+      case "$*" in
+        *--force-recreate*)
+          grep -q -- '- workspace:/workspace' "$3/compose.yaml" \
+            || find "$DEVKIT_TEST_WS" -mindepth 1 -delete ;;
+      esac
+      WS="$DEVKIT_TEST_WS" DEVKIT_REPO="$DEVKIT_TEST_REPO" bash -c '
+        log() { :; }; warn() { echo "$*" >&2; }
+        eval "$(sed -n "/^# --- 4. Workspace/,/^cd \"\$WS\"/p" "$1")"' bash "$DEVKIT_TEST_ENTRYPOINT"
+    fi
+    exit 0 ;;
+  volume)
+    # DEVKIT-478: borrar el volumen es vaciar el /workspace del contenedor.
+    if [ "${2:-}" = rm ]; then
+      [ "${DEVKIT_TEST_VOLUME_RM_FAIL:-0}" = 1 ] && exit 1
+      [ -n "${DEVKIT_TEST_REPO:-}" ] && find "$DEVKIT_TEST_WS" -mindepth 1 -delete
+    fi
     exit 0 ;;
   inspect)
     # DEVKIT-159: wait_ready pide dos formatos distintos: Running (true/false,
@@ -142,8 +163,13 @@ case "${1:-}" in
       # DEVKIT-159 (H3): wait_ready pide el arranque del contenedor actual para
       # no leer logs de un arranque anterior con --since.
       *State.StartedAt*) echo "${DEVKIT_TEST_STARTED_AT:-2024-01-01T00:00:00.000000000Z}"; exit 0 ;;
+      # DEVKIT-478: el volumen montado en /workspace. DEVKIT_TEST_MOUNT=""
+      # simula un contenedor creado antes del volumen.
+      *Mounts*)
+        [ "${DEVKIT_TEST_DOWN:-0}" = 1 ] && exit 1
+        printf '%s\n' "${DEVKIT_TEST_MOUNT-workspace-p}"; exit 0 ;;
       *)
-        [ "${DEVKIT_TEST_DOWN:-0}" = 1 ] && { echo false; exit 0; }
+        [ "${DEVKIT_TEST_DOWN:-0}" = 1 ] && ! grep -q 'up -d' "$DEVKIT_TEST_LOG" && { echo false; exit 0; }
         echo true; exit 0 ;;
     esac ;;
   logs)
@@ -178,7 +204,32 @@ case "${1:-}" in
       # DEVKIT-138: `devkit-run.sh --agentes-vivos` vía sh -c, no el alias
       # devkit-run (ver el comentario de agentes_vivos en devkit.sh).
       *devkit-run.sh*--agentes-vivos*)
+        # DEVKIT-478: DEVKIT_TEST_AGENTE_TARDE=1 hace aparecer un agente desde
+        # la segunda consulta (mientras el humano leía la confirmación).
+        if [ "${DEVKIT_TEST_AGENTE_TARDE:-0}" = 1 ] && [ "$(grep -c -- '--agentes-vivos' "$DEVKIT_TEST_LOG")" -ge 2 ]; then
+          printf '4242\tDEVKIT-46\ttask-fix\n'; exit 0
+        fi
         printf '%s\n' "${DEVKIT_TEST_AGENTES_VIVOS:-sin agentes vivos}"; exit 0 ;;
+      # DEVKIT-478: corre el guion real, con su jq, contra un notion.sh falso
+      # que imprime DEVKIT_TEST_ACTIVAS. $3 es el guion y $5 el código.
+      *notion.sh*activas*)
+        [ "${DEVKIT_TEST_NOTION_FAIL:-0}" = 1 ] && exit 1
+        falso="$(dirname "$DEVKIT_TEST_LOG")/notion-falso"
+        printf '%s\n' '#!/bin/sh' 'printf "%s\n" "${DEVKIT_TEST_ACTIVAS:-[]}"' > "$falso"
+        chmod +x "$falso"
+        guion="$(printf '%s\n' "$3" | sed -e '/run\/devkit\/env/d' -e "s#/opt/devkit/scripts/notion.sh#$falso#")"
+        sh -c "$guion" sh "$5"; exit $? ;;
+      # DEVKIT-478: el listado de pérdidas corre de verdad sobre el workspace.
+      # $3 es el guion (`sh -c <guion> sh /workspace <log del sync>`). El sync
+      # del sandbox lo decide un pgrep falso: vivo con DEVKIT_TEST_SYNC_VIVO=1.
+      *"git stash list"*)
+        dobles="$(dirname "$DEVKIT_TEST_LOG")/dobles-sync"
+        mkdir -p "$dobles"
+        printf '%s\n' '#!/bin/sh' '[ "${DEVKIT_TEST_SYNC_VIVO:-0}" = 1 ]' > "$dobles/pgrep"
+        chmod +x "$dobles/pgrep"
+        PATH="$dobles:$PATH" sh -c "$3" sh "$DEVKIT_TEST_WS" "$(dirname "$DEVKIT_TEST_LOG")/sync.log"
+        exit $? ;;
+      "test -d /workspace/.git") [ -d "$DEVKIT_TEST_WS/.git" ]; exit $? ;;
       # DEVKIT-182: `devkit proxy` lee .devkit/devkit.toml de una rama en
       # origin sin clonarla de nuevo. El doble de "origin" es un directorio de
       # archivos <rama>.toml ($DEVKIT_TEST_ORIGIN_DIR); sin archivo para esa
@@ -271,12 +322,13 @@ escenario() {
 }
 
 # corre <comando> [caído] [token] [extra]: ejecuta `devkit <comando> p
-# [extra]` contra el doble, respondiendo "si" a la confirmación. `extra`
-# (DEVKIT-138) es para "--force". Deja la salida en $OUT.
+# [extra]` contra el doble, respondiendo "si" a la confirmación (o
+# $DEVKIT_TEST_RESPUESTA). `extra` (DEVKIT-138) es para "--force". Deja la
+# salida en $OUT.
 OUT="$TMP/salida"
 corre() {
   : > "$DEVKIT_TEST_LOG"
-  printf 'si\n' | env DEVKIT_HOME="$TMP/root" DEVKIT_TEST_WS="$TMP/ws" \
+  printf '%s\n' "${DEVKIT_TEST_RESPUESTA:-si}" | env DEVKIT_HOME="$TMP/root" DEVKIT_TEST_WS="$TMP/ws" \
     DEVKIT_TEST_LOG="$DEVKIT_TEST_LOG" DEVKIT_TEST_DOWN="${2:-0}" \
     DEVKIT_TEST_TOKEN="${3:-}" DEVKIT_TEST_ORIGIN_DIR="$TMP/origin" \
     sh "$DEVKIT" "$1" p ${4:-} >"$OUT" 2>&1
@@ -1370,6 +1422,223 @@ check "case con \"(\" dentro de \$( ) o fuera de él: el detector calla" 0 \
 sin_par="$(case_sin_parentesis "$HERE/devkit.sh" "$HERE/../../new-project.sh")"
 check "devkit.sh y new-project.sh: ningún case en \$( ) sin \"(\" (bash 3.2)" "" "$sin_par"
 [ -z "$sin_par" ] || printf '%s\n' "$sin_par" | sed 's/^/     /'
+
+# --- /workspace en un volumen y reset-workspace (DEVKIT-478) -----------------
+# El doble de docker modela el volumen (ver los casos `compose` y `volume`): un
+# recrear conserva el /workspace solo si compose.yaml lo declara, y un
+# workspace sin .git lo clona el bloque real de entrypoint.sh desde un repo
+# local. El compose.yaml que se usa es el del template.
+COMPOSE_REAL="$HERE/../compose.yaml"
+check "compose.yaml monta el volumen en /workspace" 1 "$(grep -c '^      - workspace:/workspace$' "$COMPOSE_REAL")"
+check "compose.yaml nombra el volumen por proyecto" 'name: workspace-${DEVKIT_PROJECT}' \
+  "$(sed -n '/^volumes:/,/^secrets:/p' "$COMPOSE_REAL" | grep -A1 '^  workspace:' | sed -n 's/^    //p')"
+
+export DEVKIT_TEST_ENTRYPOINT="$HERE/../entrypoint.sh"
+ORIGEN_WS="$TMP/origen-ws.git"
+git_t() { git -c user.name=t -c user.email=t@t "$@"; }
+git init -q -b main "$TMP/semilla"
+mkdir -p "$TMP/semilla/.devkit"
+printf '[devkit]\ntemplate = "0.1.0"\nproject  = "TEST"\n' > "$TMP/semilla/.devkit/devkit.toml"
+echo de-origin > "$TMP/semilla/README.md"
+echo '*.local' > "$TMP/semilla/.gitignore"
+git_t -C "$TMP/semilla" add -A
+git_t -C "$TMP/semilla" commit -qm inicial
+git clone -q --bare "$TMP/semilla" "$ORIGEN_WS"
+export DEVKIT_TEST_REPO="$ORIGEN_WS"
+
+# escenario_volumen: el workspace es un clon de origin con trabajo que solo
+# vive ahí: un commit local, un stash, un archivo sin commit y un *.local.
+escenario_volumen() {
+  escenario 0.1.0
+  rm -rf "$TMP/ws"
+  git clone -q "$ORIGEN_WS" "$TMP/ws"
+  cp "$COMPOSE_REAL" "$TMP/root/p/compose.yaml"
+  cp "$COMPOSE_REAL" "$TMP/root/p/template/compose.yaml"
+  cp "$TMP/ws/.devkit/devkit.toml" "$TMP/origin/main.toml"
+  echo local > "$TMP/ws/local.txt"
+  git_t -C "$TMP/ws" add local.txt
+  git_t -C "$TMP/ws" commit -qm "commit solo local"
+  echo guardado >> "$TMP/ws/README.md"
+  git_t -C "$TMP/ws" stash -q
+  echo sin-commit > "$TMP/ws/sucio.txt"
+  echo secreto > "$TMP/ws/notas.local"
+}
+existe() { [ -e "$TMP/ws/$1" ] && echo si || echo no; }
+
+escenario_volumen; corre recreate
+check        "volumen: recreate termina bien" 0 "$ESTADO"
+check_docker "volumen: recreate recrea de verdad" si 'up -d --build --force-recreate'
+check        "volumen: lo sin commitear sobrevive a recreate" sin-commit "$(cat "$TMP/ws/sucio.txt" 2>/dev/null)"
+check        "volumen: el commit local sobrevive a recreate" si "$(existe local.txt)"
+check_salida "volumen: recreate dice que /workspace se conserva" "al recrear, /workspace se conserva"
+check_salida "volumen: la confirmación lo dice también" "/workspace se conserva; lo escrito fuera"
+
+escenario_volumen
+grep -v -- '- workspace:/workspace' "$COMPOSE_REAL" > "$TMP/root/p/compose.yaml"
+cp "$TMP/root/p/compose.yaml" "$TMP/root/p/template/compose.yaml"
+DEVKIT_TEST_MOUNT="" corre recreate
+check        "control sin volumen: recreate sí pierde lo sin commitear" no "$(existe sucio.txt)"
+check        "control sin volumen: y vuelve a clonar" de-origin "$(cat "$TMP/ws/README.md" 2>/dev/null)"
+check_salida "control sin volumen: la confirmación lo advierte" "Lo no committeado fuera de sandbox.local se pierde"
+
+# El primer arranque con el volumen: el contenedor vivo todavía no lo monta.
+escenario_volumen
+DEVKIT_TEST_MOUNT="" corre recreate
+check_salida "primer volumen: recreate avisa que hoy sí se pierde" "primer arranque de p con /workspace en un volumen"
+escenario_volumen
+DEVKIT_TEST_MOUNT="" DEVKIT_TEST_RESPUESTA=no corre up
+check        "primer volumen: up pide confirmación y se cancela" 1 "$ESTADO"
+check_docker "primer volumen: up cancelado no levanta nada" no 'up -d'
+escenario_volumen; corre up
+check        "con volumen ya montado: up no pregunta" no \
+             "$(grep -q 'Escribe "si"' "$OUT" && echo si || echo no)"
+escenario_volumen; corre down
+check_salida "con volumen: down dice que /workspace se conserva" "/workspace se conserva"
+
+escenario_volumen
+DEVKIT_TEST_AGENTES_VIVOS="$(printf '4242\tDEVKIT-46\ttask-fix')" corre reset-workspace
+check        "reset: con un agente vivo se detiene" 1 "$ESTADO"
+check_salida "reset: lista el agente vivo" "DEVKIT-46.*task-fix"
+check_docker "reset: con agente vivo no borra el volumen" no 'volume rm'
+check_docker "reset: con agente vivo no quita el contenedor" no ' rm -s -f dev'
+check        "reset: con agente vivo el workspace sigue" si "$(existe sucio.txt)"
+DEVKIT_TEST_AGENTES_VIVOS="$(printf '4242\tDEVKIT-46\ttask-fix')" corre reset-workspace 0 "" --force
+check        "reset: --force no salta un agente vivo" 1 "$ESTADO"
+check_docker "reset: --force con agente vivo no borra el volumen" no 'volume rm'
+
+EPICA='{"clave":"TEST-1","estado":"En progreso","nivel":"Épica"}'
+TAREA='{"clave":"TEST-7","estado":"En progreso","nivel":"Tarea"}'
+escenario_volumen
+DEVKIT_TEST_ACTIVAS="[$EPICA,$TAREA]" corre reset-workspace 0 "" --force
+check        "reset: card En progreso lo detiene, también con --force" 1 "$ESTADO"
+check_salida "reset: nombra la card en curso" "TEST-7"
+check        "reset: no nombra la Épica como card en curso" no \
+             "$(grep -q 'TEST-1' "$OUT" && echo si || echo no)"
+check_docker "reset: con card en curso no borra el volumen" no 'volume rm'
+
+escenario_volumen; DEVKIT_TEST_ACTIVAS="[$EPICA]" corre reset-workspace
+check        "reset: una Épica sin Tareas en curso no lo detiene" 0 "$ESTADO"
+check_docker "reset: con solo la Épica borra el volumen" si 'volume rm'
+
+escenario_volumen; DEVKIT_TEST_RESPUESTA=no corre reset-workspace
+check        "reset: sin confirmar no hace nada" 1 "$ESTADO"
+check_docker "reset: sin confirmar no borra el volumen" no 'volume rm'
+check        "reset: sin confirmar el workspace sigue" si "$(existe sucio.txt)"
+
+escenario_volumen; DEVKIT_TEST_AGENTE_TARDE=1 corre reset-workspace
+check        "reset: un agente que aparece tras confirmar lo detiene" 1 "$ESTADO"
+check_docker "reset: agente tardío, no borra el volumen" no 'volume rm'
+
+escenario_volumen; corre reset-workspace
+check        "reset: termina bien" 0 "$ESTADO"
+check_salida "reset: lista los cambios sin commit" '\?\? sucio\.txt'
+check_salida "reset: lista los commits locales" "commit solo local"
+check_salida "reset: lista los stashes" "WIP on main"
+check_salida "reset: lista los ignorados" "notas\.local"
+check_salida "reset: dice que sandbox.local no tiene respaldo" "sandbox\.local: SIN respaldo"
+check_docker "reset: borra el volumen del proyecto" si '^docker volume rm workspace-p$'
+check        "reset: vacía lo sin commitear" no "$(existe sucio.txt)"
+check        "reset: vacía el commit local" no "$(existe local.txt)"
+check        "reset: vuelve a clonar desde origin" de-origin "$(cat "$TMP/ws/README.md" 2>/dev/null)"
+check_salida "reset: lo confirma" "vaciado y clonado de nuevo desde origin/main"
+
+# .restored sobrevive en el volumen: solo hay respaldo con el sync vivo y sin
+# fallos.
+escenario_sandbox() {  # escenario_sandbox <línea del log del sync>
+  escenario_volumen
+  mkdir -p "$TMP/ws/sandbox.local"
+  date > "$TMP/ws/sandbox.local/.restored"
+  echo x > "$TMP/ws/sandbox.local/datos.csv"
+  printf '%s\n' "$1" > "$(dirname "$DEVKIT_TEST_LOG")/sync.log"
+}
+escenario_sandbox ""; DEVKIT_TEST_RESPUESTA=no corre reset-workspace
+check_salida "sandbox: sin sync vivo no promete respaldo" "puede NO estar respaldado: el sync no está corriendo"
+check_salida "sandbox: sin sync vivo lista lo que hay" "sandbox\.local/datos\.csv"
+escenario_sandbox "2026-12-23T01:00:00+00:00 sync falló"
+DEVKIT_TEST_SYNC_VIVO=1 DEVKIT_TEST_RESPUESTA=no corre reset-workspace
+check_salida "sandbox: con fallos en el log no promete respaldo" "puede NO estar respaldado: el sync registra fallos"
+escenario_sandbox ""; DEVKIT_TEST_SYNC_VIVO=1 DEVKIT_TEST_RESPUESTA=no corre reset-workspace
+check_salida "sandbox: con sync vivo y sin fallos, se restaura" "sandbox\.local: se restaura desde Dropbox"
+
+# El sync real, con un rclone falso que falla las primeras DEVKIT_TEST_FALLOS
+# veces y un sleep falso que lo mata al cabo de <vueltas>.
+SYNC="$TMP/sync"; mkdir -p "$SYNC/bin" "$SYNC/local"
+cat >"$SYNC/bin/rclone" <<'FIN'
+#!/bin/sh
+echo sync >> "$DEVKIT_TEST_SYNC/llamadas"
+if [ -n "${DEVKIT_TEST_ESCRIBE:-}" ] && [ ! -f "$2/$DEVKIT_TEST_ESCRIBE" ]; then
+  echo x > "$2/$DEVKIT_TEST_ESCRIBE"
+fi
+[ "$(wc -l < "$DEVKIT_TEST_SYNC/llamadas")" -gt "${DEVKIT_TEST_FALLOS:-0}" ]
+FIN
+cat >"$SYNC/bin/sleep" <<'FIN'
+#!/bin/sh
+echo . >> "$DEVKIT_TEST_SYNC/vueltas"
+[ "$(wc -l < "$DEVKIT_TEST_SYNC/vueltas")" -lt "$DEVKIT_TEST_VUELTAS" ] || kill "$PPID"
+FIN
+chmod +x "$SYNC/bin/rclone" "$SYNC/bin/sleep"
+corre_sync() {  # corre_sync <vueltas>; deja en $SUBIDAS las llamadas a rclone
+  : > "$SYNC/llamadas"; : > "$SYNC/vueltas"
+  PATH="$SYNC/bin:$PATH" TMPDIR="$SYNC" DEVKIT_TEST_SYNC="$SYNC" DEVKIT_TEST_VUELTAS="$1" \
+    bash "$HERE/../scripts/sync-sandbox.sh" "$SYNC/local" remoto:dir/sandbox.local >/dev/null 2>&1
+  SUBIDAS=$(grep -c sync "$SYNC/llamadas")
+}
+nuevo_sandbox() {  # sandbox con un archivo que nunca se subió; con fecha
+  # vieja, fuera del segundo de margen con el que el sync vuelve a subir
+  rm -rf "$SYNC/local"; mkdir -p "$SYNC/local"
+  touch -t 197001020000 "$SYNC/local/.last-sync"
+  echo x > "$SYNC/local/datos.csv"
+  touch -t 197001030000 "$SYNC/local/datos.csv" "$SYNC/local"
+}
+nuevo_sandbox; DEVKIT_TEST_FALLOS=1 corre_sync 3
+check "sync: el fallo se reintenta en la vuelta siguiente, y solo hasta subir" 2 "$SUBIDAS"
+nuevo_sandbox; DEVKIT_TEST_FALLOS=9 corre_sync 1
+corre_sync 1
+check "sync: lo que falló se reintenta tras reiniciar" 1 "$SUBIDAS"
+corre_sync 1
+check "sync: lo ya subido no se repite tras reiniciar" 0 "$SUBIDAS"
+nuevo_sandbox; DEVKIT_TEST_ESCRIBE=tarde.csv corre_sync 2
+check "sync: lo escrito durante la subida sube en la vuelta siguiente" 2 "$SUBIDAS"
+
+escenario_volumen; DEVKIT_TEST_VOLUME_RM_FAIL=1 corre reset-workspace
+check        "reset: si el volumen no se puede borrar, falla" 1 "$ESTADO"
+check_docker "reset: y levanta de nuevo el contenedor" si 'compose .* up -d'
+check        "reset: y el workspace sigue" si "$(existe sucio.txt)"
+
+escenario_volumen; DEVKIT_TEST_NOTION_FAIL=1 corre reset-workspace
+check        "reset: sin poder consultar las cards se detiene" 1 "$ESTADO"
+check_docker "reset: sin consulta de cards no borra" no 'volume rm'
+escenario_volumen; DEVKIT_TEST_NOTION_FAIL=1 corre reset-workspace 0 "" --force
+check        "reset: --force salta lo que no se puede comprobar" 0 "$ESTADO"
+check        "reset: --force vacía el workspace" no "$(existe sucio.txt)"
+
+escenario_volumen; corre reset-workspace 1
+check        "reset: contenedor apagado, se detiene" 1 "$ESTADO"
+check_docker "reset: contenedor apagado, no borra" no 'volume rm'
+escenario_volumen; corre reset-workspace 1 "" --force
+check        "reset: contenedor apagado con --force sigue" 0 "$ESTADO"
+check_salida "reset: apagado, dice que no puede listar" "no se puede listar"
+check        "reset: apagado, vacía y clona" no "$(existe sucio.txt)"
+
+escenario dev; corre reset-workspace
+check        "reset: compose.yaml sin volumen, se niega" 1 "$ESTADO"
+check_salida "reset: compose.yaml sin volumen, lo explica" "no declara el volumen"
+check_docker "reset: compose.yaml sin volumen, no toca nada" no 'volume rm|compose '
+# El aviso de versión del arranque, con el bloque real de entrypoint.sh.
+aviso_version() {  # aviso_version <template del checkout> <versión de la imagen>
+  mkdir -p "$TMP/aviso/.devkit"
+  printf '[devkit]\ntemplate = "%s"\n' "$1" > "$TMP/aviso/.devkit/devkit.toml"
+  WS="$TMP/aviso" DEVKIT_VERSION="$2" DEVKIT_PROJECT=p bash -c '
+    warn() { echo "$*"; }
+    eval "$(sed -n "/^# --- 5. Versión/,/^# --- 6. Sandbox/p" "$1")"' bash "$DEVKIT_TEST_ENTRYPOINT" >"$OUT" 2>&1
+}
+aviso_version 0.9.0 0.10.0
+check_salida "arranque: checkout atrasado, pide git pull" "haz .git pull. en"
+check        "arranque: checkout atrasado, no manda a devkit update" no \
+             "$(grep -q 'devkit update' "$OUT" && echo si || echo no)"
+aviso_version 0.10.0 0.9.0
+check_salida "arranque: imagen atrasada, pide devkit update" "ejecuta .devkit update p."
+unset DEVKIT_TEST_REPO DEVKIT_TEST_ENTRYPOINT
 
 # --- devkit code -------------------------------------------------------------
 escenario dev; corre code 0 secreto123

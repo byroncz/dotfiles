@@ -63,12 +63,17 @@
 <div class="tarjeta">
   <div class="comando">devkit recreate &lt;proyecto&gt;</div>
   <div class="ejemplo">$ devkit recreate ventas</div>
-  <p class="descripcion">Recrea los contenedores, reconstruyendo solo las capas que cambiaron. Úsalo tras tocar <code>.devkit/devkit.toml</code> o, en modo dev, el propio <code>devkit/</code>. Se niega si hay un agente en curso; <code>--force</code> salta la guarda. <code>/workspace</code> no es un volumen: se vuelve a clonar desde <code>origin/&lt;rama&gt;</code>, así que antes de confirmar dice de dónde sale ese <code>.devkit/devkit.toml</code> y avisa si el que hay ahora en el contenedor difiere (cambios sin commit o una rama de card): eso se pierde.</p>
+  <p class="descripcion">Recrea los contenedores, reconstruyendo solo las capas que cambiaron. Úsalo tras tocar <code>.devkit/devkit.toml</code> o, en modo dev, el propio <code>devkit/</code>. Se niega si hay un agente en curso; <code>--force</code> salta la guarda. <code>/workspace</code> es un volumen por proyecto y sobrevive, así que no trae lo último de <code>origin</code>: en modo dev, haz <code>git pull</code> antes. <code>domains</code>, <code>apt</code> y <code>extensions</code> salen de <code>origin/&lt;rama&gt;</code>, y avisa si el <code>.devkit/devkit.toml</code> del contenedor difiere. Si el contenedor aún no monta el volumen (primer recrear tras actualizar <code>compose.yaml</code>), lo no commiteado se pierde y lo dice antes de confirmar.</p>
 </div>
 <div class="tarjeta">
   <div class="comando">devkit rebuild &lt;proyecto&gt;</div>
   <div class="ejemplo">$ devkit rebuild ventas</div>
   <p class="descripcion">Reconstruye las imágenes desde cero y recrea. Úsalo cuando cambies el Dockerfile o sospeches que la imagen quedó corrupta; <code>recreate</code> no alcanza. Sumar una extensión, un dominio o un paquete apt no lo necesita: se declara con <code>dk --declarar</code> y basta <code>recreate</code>. Misma guarda de agentes en curso y mismo aviso de <code>.devkit/devkit.toml</code> que <code>recreate</code>.</p>
+</div>
+<div class="tarjeta">
+  <div class="comando">devkit reset-workspace &lt;proyecto&gt;</div>
+  <div class="ejemplo">$ devkit reset-workspace ventas</div>
+  <p class="descripcion">Vacía el volumen de <code>/workspace</code> y el arranque vuelve a clonar desde <code>origin/&lt;rama&gt;</code>. Úsalo cuando el workspace quedó roto (rama equivocada, merge a medias, basura). Destructivo: lista lo que se pierde y pide "si". Se niega si hay un agente vivo o una card En progreso; <code>--force</code> solo salta lo que no se pueda comprobar (contenedor apagado o workspace roto).</p>
 </div>
 <div class="tarjeta">
   <div class="comando">devkit awake &lt;proyecto&gt;</div>

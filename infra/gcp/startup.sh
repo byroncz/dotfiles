@@ -24,7 +24,8 @@ until docker info >/dev/null 2>&1; do
 done
 
 # Con `dev` ya creado no se llama `devkit up` (DEVKIT-458): reconstruye la
-# imagen y, si cambió, recrea `dev`, y /workspace no es un volumen. Cuenta que
+# imagen y, si cambió, recrea `dev`. Con /workspace en un volumen (DEVKIT-478)
+# ya no borra nada, pero `docker start` es más rápido y predecible. Cuenta que
 # exista, no que corra: tras apagar la VM los contenedores quedan en `exited`.
 # `docker start` no hace nada con uno que ya está arriba.
 dev="devkit-$DEVKIT_PROJECT"

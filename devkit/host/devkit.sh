@@ -6,16 +6,17 @@
 #   devkit shell <proyecto>     abrir una shell dentro del contenedor
 #   devkit code <proyecto>      abrir el editor VS Code del proyecto en el navegador
 #   devkit stop <proyecto>      detener sin perder nada
-#   devkit down <proyecto>      destruir el contenedor (el código no committeado se pierde)
+#   devkit down <proyecto>      destruir el contenedor (/workspace es un volumen y se
+#                               conserva)
 #   devkit recreate <proyecto> [--force]
 #                               recrear los contenedores: relee secretos y devkit.env, y
 #                               reconstruye las capas que cambiaron (en modo dev,
 #                               con el devkit/ del workspace). Se niega si hay un
 #                               agente en curso dentro del contenedor; --force lo salta.
 #                               Antes de pedir confirmación dice de dónde sale el
-#                               .devkit/devkit.toml que va a quedar tras recrear
-#                               (origin/<rama> del proyecto) y avisa si el que hay
-#                               ahora en el contenedor difiere: eso se pierde
+#                               apt, domains y extensions (origin/<rama> del
+#                               proyecto) y avisa si el .devkit/devkit.toml del
+#                               contenedor difiere. /workspace se conserva
 #   devkit rebuild <proyecto> [--force]
 #                               reconstruir las imágenes desde cero y recrear; misma
 #                               guarda de agentes en curso y mismo aviso que recreate
@@ -23,6 +24,12 @@
 #                               mismo aviso que recreate si el toml vivo del contenedor
 #                               difiere del de origin/<rama> antes de recrear. También
 #                               deja el propio comando devkit del host en esa versión.
+#   devkit reset-workspace <proyecto> [--force]
+#                               vaciar el volumen de /workspace y volver a clonar
+#                               desde origin. Destructivo: lista lo que se pierde y
+#                               pide "si". Se niega con un agente vivo o una card En
+#                               progreso; --force solo salta lo que no se pueda
+#                               comprobar (contenedor apagado o workspace roto)
 #   devkit logs <proyecto>      ver el arranque y los bucles
 #   devkit net-open <proyecto>  red abierta en esta sesión (solo depuración)
 #   devkit proxy <proyecto> [--ref <rama>]
@@ -49,7 +56,7 @@ for arg in "$@"; do
 done
 set -- $resto
 cmd="${1:-}"; proj="${2:-}"
-usage() { sed -n '2,34p' "$0"; exit 1; }  # el bloque de comentario de la cabecera
+usage() { sed -n '2,41p' "$0"; exit 1; }  # el bloque de comentario de la cabecera
 [ -n "$cmd" ] || usage
 if [ "$cmd" = "ls" ]; then ls -1 "$ROOT" 2>/dev/null | grep -v -e '^bin$' -e '^bws-token$' -e '^cache$'; exit 0; fi
 [ -n "$proj" ] || usage
@@ -65,10 +72,10 @@ toml_list() {
 # `apt`, `domains` y `extensions` de .devkit/devkit.toml alimentan el build y
 # el proxy vía compose, que los interpola desde este .env: sin esto, editar
 # devkit.toml no hacía nada (DEVKIT-6). Salen de origin/<rama>
-# (leer_toml_origin), la misma fuente que el entrypoint reclona en /workspace
-# al recrear, y no del checkout vivo: un PR -0 (dk --declarar) no hace pull en
-# /workspace, y con una card en curso el checkout vivo es la rama de la card,
-# así que el primer recreate tras el merge aplicaba la lista vieja (DEVKIT-270).
+# (leer_toml_origin) y no del checkout vivo: un PR -0 (dk --declarar) no hace
+# pull en /workspace, y con una card en curso el checkout vivo es la rama de la
+# card, así que el primer recreate tras el merge aplicaba la lista vieja
+# (DEVKIT-270).
 # `extensions` (DEVKIT-181) sale cruda (sin resolver contra Open VSX): la deja
 # en DEVKIT_PROJECT_EXTENSIONS para que resolve_extensions la una con la del
 # template sin leer el contenedor por su cuenta.
@@ -88,14 +95,28 @@ sync_toml_env() {
   { cat "$dir/.env.tmp"; printf 'DEVKIT_EXTRA_APT=%s\n' "$apt"; printf 'DEVKIT_ALLOW_DOMAINS=%s\n' "$domains"; printf 'DEVKIT_PROJECT_EXTENSIONS=%s\n' "$extensions"; } > "$dir/.env"
   rm -f "$dir/.env.tmp"
 }
-# Rama que el entrypoint clona en /workspace en cada recreate/rebuild/update:
-# /workspace no es un volumen (DEVKIT-183), así que --force-recreate lo vacía
-# y el contenedor arranca clonando de nuevo DEVKIT_REPO_REF (fijado solo al
-# instanciar el proyecto, new-project.sh --ref) o la rama principal si no se
-# fijó ninguno.
+# Rama que el entrypoint clona cuando /workspace está vacío (primer arranque o
+# reset-workspace): DEVKIT_REPO_REF (fijado solo al instanciar el proyecto,
+# new-project.sh --ref) o la rama principal si no se fijó ninguno.
 repo_ref() {
   ref="$(sed -n 's/^DEVKIT_REPO_REF=//p' "$dir/devkit.env" 2>/dev/null | tail -1)"
   printf '%s' "${ref:-main}"
+}
+# ¿/workspace sobrevive a un recrear? (DEVKIT-478) Hacen falta las dos cosas:
+# que $dir/compose.yaml declare el volumen (solo new-project.sh lo escribe, ver
+# warn_host_stale) y que el contenedor vivo ya lo monte. En el primer recrear
+# tras actualizar compose.yaml el volumen nace vacío y lo que hay en la capa del
+# contenedor viejo se pierde: eso es `primer_volumen`.
+compose_declara_workspace() { grep -q -- '- workspace:/workspace' "$dir/compose.yaml" 2>/dev/null; }
+# Sale con 0 si hay un contenedor y no monta un volumen en /workspace.
+contenedor_sin_volumen() {
+  montado="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.Name}}{{end}}{{end}}' "devkit-$proj" 2>/dev/null)" || return 1
+  [ -z "$montado" ]
+}
+primer_volumen() { compose_declara_workspace && contenedor_sin_volumen; }
+workspace_persiste() { compose_declara_workspace && ! contenedor_sin_volumen; }
+aviso_primer_volumen() {
+  echo "devkit: aviso: es el primer arranque de $proj con /workspace en un volumen. El volumen nace vacío y lo que hay hoy en /workspace se pierde: comitea y pushea antes" >&2
 }
 # Lee .devkit/devkit.toml de origin/<rama> dentro del contenedor (el token de
 # GitHub vive en /run/devkit/env, mismo patrón que agentes_vivos) y deja el
@@ -111,15 +132,14 @@ leer_toml_origin() {
   toml_leido="$(docker exec "devkit-$proj" git -C /workspace show "origin/$rama_origin:.devkit/devkit.toml" 2>/dev/null)" || return 1
   SHA_ORIGIN="$sha_leido"; TOML_ORIGIN="$toml_leido"
 }
-# Antes de recrear/actualizar: dice de dónde sale el .devkit/devkit.toml que
-# va a quedar en /workspace (origin/<rama>, no el checkout vivo del
-# contenedor: eso se pierde al recrear, DEVKIT-183) y la lista de domains/apt
-# que sync_toml_env va a escribir en .env, de esa misma fuente (DEVKIT-270).
-# Si el checkout vivo difiere de origin/<rama> en domains, apt o extensions
-# (cambios sin commit, o una rama de card que aún no llegó a
-# origin/<rama>), avisa con el diff de esos tres campos: lo del checkout
-# vivo se pierde al recrear. Deja FUENTE_DIFIERE en 1 para que quien llame
-# decida si eso exige una confirmación aparte. Sin --efectivo, si origin/<rama>
+# Antes de recrear/actualizar: dice de qué origin/<rama> sale la lista de
+# domains/apt que sync_toml_env va a escribir en .env (DEVKIT-270). Si el
+# checkout vivo difiere de origin/<rama> en domains, apt o extensions (cambios
+# sin commit, o una rama de card que aún no llegó a origin/<rama>), avisa con
+# el diff de esos tres campos. Con /workspace en un volumen (DEVKIT-478) el
+# checkout vivo se conserva y solo no vale para .env; sin volumen se pierde al
+# recrear (DEVKIT-183) y deja FUENTE_DIFIERE en 1 para que quien llame exija
+# una confirmación aparte. Sin --efectivo, si origin/<rama>
 # no se lee, sale con 1: quien llama corta antes de confirmar, descargar o
 # tocar nada, porque sync_toml_env abortaría igual después (DEVKIT-270). Con
 # --efectivo (`up`) solo avisa: `up` no depende de origin.
@@ -159,7 +179,13 @@ mostrar_fuente_toml() {  # mostrar_fuente_toml [--efectivo]
     echo "devkit: domains que se van a escribir en .env (de origin/$ref): ${dom_ref:-(ninguno)}"
     echo "devkit: apt que se va a escribir en .env (de origin/$ref): ${apt_ref:-(ninguno)}"
   fi
-  echo "devkit: al recrear, /workspace se clona de nuevo desde origin/$ref @$sha_ref: ese será el .devkit/devkit.toml"
+  persiste=0
+  workspace_persiste && persiste=1
+  if [ "$persiste" = 1 ]; then
+    echo "devkit: al recrear, /workspace se conserva; domains, apt y extensions salen de origin/$ref @$sha_ref"
+  else
+    echo "devkit: al recrear, /workspace se clona de nuevo desde origin/$ref @$sha_ref: ese será el .devkit/devkit.toml"
+  fi
   [ "$toml_ref" = "$toml_vivo" ] && return 0
   dif=""
   for campo in domains apt extensions; do
@@ -170,9 +196,14 @@ mostrar_fuente_toml() {  # mostrar_fuente_toml [--efectivo]
 "
   done
   [ -n "$dif" ] || return 0
-  FUENTE_DIFIERE=1
+  if [ "$persiste" = 1 ]; then
+    consecuencia="al recrear valen las listas de origin/$ref, no estas"
+  else
+    consecuencia="esto se pierde al recrear"
+    FUENTE_DIFIERE=1
+  fi
   {
-    echo "devkit: aviso: .devkit/devkit.toml vivo (el del contenedor) difiere de origin/$ref; esto se pierde al recrear:"
+    echo "devkit: aviso: .devkit/devkit.toml vivo (el del contenedor) difiere de origin/$ref; $consecuencia:"
     printf '%s' "$dif"
     echo "devkit: camino correcto: comitea en la rama de la card y corre 'devkit proxy $proj --ref <rama>' para los domains, o abre un PR chore/<CÓDIGO>-0-... a main con el cambio del toml"
   } >&2
@@ -648,7 +679,12 @@ awake() {
 }
 confirm() {  # confirm [detalle-extra, para el aviso de FUENTE_DIFIERE]
   [ -n "${1:-}" ] && printf '%s\n' "$1"
-  printf 'Se destruye el contenedor actual. Lo no committeado fuera de sandbox.local se pierde. Escribe "si": '
+  if workspace_persiste; then
+    printf 'Se destruye el contenedor actual. /workspace se conserva; lo escrito fuera de él y de los demás volúmenes se pierde. Escribe "si": '
+  else
+    primer_volumen && aviso_primer_volumen
+    printf 'Se destruye el contenedor actual. Lo no committeado fuera de sandbox.local se pierde. Escribe "si": '
+  fi
   read -r ok; [ "$ok" = "si" ]
 }
 # Igual que confirm, pero antes muestra de dónde sale el .devkit/devkit.toml
@@ -685,6 +721,141 @@ guarda_agentes_vivos() {
   printf '%s\n' "$salida" | sed 's/^/  /' >&2
   echo "devkit: pausa el bucle primero (docker exec devkit-$proj devkit-run --pausa, o --alto) y espera a que terminen, o repite con --force" >&2
   return 1
+}
+# --- devkit reset-workspace (DEVKIT-478) -------------------------------------
+# Con /workspace en un volumen, recrear ya no arregla un workspace roto (rama
+# equivocada, merge a medias, basura): esta es la salida de emergencia. Vacía
+# el volumen y deja que el arranque clone de nuevo.
+#
+# Las comprobaciones usan los scripts de la imagen (/opt/devkit/scripts) y no
+# los del workspace, que en modo dev pueden ser justo lo que está roto.
+contenedor_corriendo() { [ "$(docker inspect -f '{{.State.Running}}' "devkit-$proj" 2>/dev/null)" = true ]; }
+# Una comprobación que no se pudo hacer detiene el comando, salvo --force.
+sin_comprobar() {  # sin_comprobar <qué>
+  if [ "$force" = 1 ]; then
+    echo "devkit: aviso: no se pudo comprobar $1; sigue por --force" >&2
+    return 0
+  fi
+  echo "devkit: no se pudo comprobar $1; 'devkit reset-workspace' no sigue. Si /workspace está tan roto que no hay cómo comprobarlo, repite con --force" >&2
+  return 1
+}
+# Guiones que corren dentro del contenedor. Van en variables, fuera de todo
+# $( ), por el bash 3.2 de macOS (ver DEVKIT-265).
+VER_AGENTES='. /run/devkit/env 2>/dev/null; /opt/devkit/scripts/devkit-run.sh --agentes-vivos'
+# $1 es el código del proyecto. jq corre aquí: el Mac puede no tenerlo. Una
+# Épica queda En progreso mientras duren sus hijas, sin que nadie trabaje en
+# ella: no cuenta como card en curso.
+VER_CARDS_EN_CURSO='
+. /run/devkit/env 2>/dev/null
+salida=$(/opt/devkit/scripts/notion.sh activas "$1") || exit 1
+printf "%s" "$salida" | jq -r ".[] | select(.estado == \"En progreso\" and .nivel != \"Épica\") | .clave"
+'
+# Sale con 1 si hay un agente vivo o una card En progreso. --force no salta
+# ninguno de los dos cuando se comprobó que existen: borrar el workspace bajo
+# los pies de una skill es peor que el problema que resuelve.
+guarda_reset() {
+  if ! contenedor_corriendo; then
+    sin_comprobar "si hay una card en curso (devkit-$proj no está corriendo; levántalo con 'devkit up $proj')"
+    return
+  fi
+  if agentes="$(docker exec "devkit-$proj" sh -c "$VER_AGENTES" 2>/dev/null)"; then
+    if [ "$agentes" != "sin agentes vivos" ]; then
+      echo "devkit: $proj tiene agentes en curso; 'devkit reset-workspace' no sigue:" >&2
+      printf '%s\n' "$agentes" | sed 's/^/  /' >&2
+      echo "devkit: pausa el bucle (docker exec devkit-$proj devkit-run --pausa) y espera a que terminen" >&2
+      return 1
+    fi
+  else
+    sin_comprobar "si hay agentes vivos" || return 1
+  fi
+  codigo="$(docker exec "devkit-$proj" cat /workspace/.devkit/devkit.toml 2>/dev/null | toml_field project)"
+  if [ -n "$codigo" ] && en_curso="$(docker exec "devkit-$proj" sh -c "$VER_CARDS_EN_CURSO" sh "$codigo" 2>/dev/null)"; then
+    [ -n "$en_curso" ] || return 0
+    echo "devkit: hay cards En progreso en $proj; 'devkit reset-workspace' no sigue:" >&2
+    printf '%s\n' "$en_curso" | sed 's/^/  /' >&2
+    echo "devkit: termínalas o muévelas a Bloqueada en Notion y repite" >&2
+    return 1
+  fi
+  sin_comprobar "si hay una card en curso (no respondió Notion o falta 'project' en .devkit/devkit.toml)"
+}
+# Lo que corre dentro del contenedor para decir qué se pierde; $1 es el
+# workspace y $2 el log del sync. `.restored` solo dice que hubo respaldo
+# alguna vez y sobrevive en el volumen: para prometerlo hacen falta además el
+# sync vivo y sin fallos. El patrón [s]ync evita que pgrep halle este guion.
+LISTAR_PERDIDAS='
+cd "$1" 2>/dev/null || exit 1
+lista() {
+  if [ -z "$2" ]; then echo "  $1: nada"; return; fi
+  n=$(printf "%s\n" "$2" | wc -l | tr -d " ")
+  echo "  $1 ($n):"
+  printf "%s\n" "$2" | head -20 | sed "s/^/    /"
+  [ "$n" -le 20 ] || echo "    ... y $((n - 20)) más"
+}
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  ilegible="(git falló: asume que se pierde)"
+  s=$(git status --porcelain --untracked-files=all 2>/dev/null) || s=$ilegible
+  lista "Cambios sin commit" "$s"
+  s=$(git log --oneline HEAD --branches --not --remotes 2>/dev/null) || s=$ilegible
+  lista "Commits sin push" "$s"
+  s=$(git stash list 2>/dev/null) || s=$ilegible
+  lista "Stashes" "$s"
+  s=$(git status --porcelain --ignored 2>/dev/null | sed -n "s/^!! //p" | grep -v "^sandbox\.local/")
+  lista "Ignorados por git (incluye *.local sin respaldo)" "$s"
+else
+  echo "  git no puede leer /workspace: asume que se pierde todo lo que hay dentro"
+fi
+duda=""
+if [ ! -f sandbox.local/.restored ]; then
+  duda="SIN respaldo, se pierde entero"
+elif ! pgrep -f "[s]ync-sandbox[.]sh" >/dev/null 2>&1; then
+  duda="puede NO estar respaldado: el sync no está corriendo"
+elif [ ! -r "$2" ] || grep -q "sync fall" "$2"; then
+  duda="puede NO estar respaldado: el sync registra fallos (ver $2)"
+fi
+if [ -z "$duda" ]; then
+  echo "  sandbox.local: se restaura desde Dropbox; lo escrito en el último minuto puede no haber subido"
+else
+  echo "  sandbox.local: $duda"
+  s=$(find sandbox.local -type f ! -name .restored ! -name .last-sync 2>/dev/null)
+  lista "Archivos en sandbox.local" "$s"
+fi
+'
+mostrar_perdidas() {
+  echo "devkit: reset-workspace borra todo el volumen workspace-$proj. Se pierde:"
+  contenedor_corriendo \
+    && docker exec "devkit-$proj" sh -c "$LISTAR_PERDIDAS" sh /workspace /run/devkit/sync.log 2>/dev/null \
+    && return 0
+  echo "  (no se puede listar) cambios sin commit, commits sin push, stashes, archivos ignorados y *.local"
+  echo "  sandbox.local: se restaura desde Dropbox solo si tenía respaldo; lo no subido se pierde"
+}
+reset_workspace() {
+  compose_declara_workspace || {
+    echo "devkit: $dir/compose.yaml no declara el volumen de /workspace; no hay nada que vaciar ('devkit recreate $proj' ya lo clona de nuevo). Para usar el volumen, reinstala con new-project.sh" >&2
+    return 1
+  }
+  guarda_reset || return 1
+  mostrar_perdidas
+  printf 'Se vacía /workspace de %s y se vuelve a clonar desde origin/%s. Lo de arriba no se recupera. Escribe "si": ' "$proj" "$(repo_ref)"
+  read -r ok || ok=""
+  [ "$ok" = si ] || { echo "devkit: cancelado; no se tocó nada" >&2; return 1; }
+  # La confirmación puede quedar minutos esperando y el bucle sigue activo.
+  guarda_reset || return 1
+  # Un volumen no se borra mientras un contenedor lo referencie.
+  compose rm -s -f dev || return 1
+  if docker volume inspect "workspace-$proj" >/dev/null 2>&1; then
+    docker volume rm "workspace-$proj" >/dev/null || {
+      echo "devkit: no se pudo borrar el volumen workspace-$proj; se levanta el contenedor sin vaciarlo" >&2
+      compose up -d
+      return 1
+    }
+  fi
+  compose up -d || return 1
+  wait_ready || return 1
+  docker exec "devkit-$proj" test -d /workspace/.git || {
+    echo "devkit: el volumen quedó vacío pero el arranque no clonó el repo; mira 'devkit logs $proj'" >&2
+    return 1
+  }
+  echo "devkit: /workspace vaciado y clonado de nuevo desde origin/$(repo_ref)"
 }
 # devkit proxy <proyecto> [--ref <rama>]: aplica al proxy los domains de una
 # rama sin esperar el merge (DEVKIT-182). El círculo vicioso que resuelve: una
@@ -734,7 +905,11 @@ proxy_cmd() {  # proxy_cmd <rama-en-origin | "">
   echo "devkit: dominios aplicados al proxy: ${union:-(ninguno)}"
 }
 case "$cmd" in
-  up)       mostrar_fuente_toml --efectivo; sync_tz_env; sync_dev_template; warn_host_stale; resolve_extensions && compose up -d --build ;;
+  up)
+    # `up` recrea el contenedor si compose.yaml cambió: el paso al volumen
+    # (DEVKIT-478) no puede borrar /workspace sin que nadie lo confirme.
+    if primer_volumen; then confirm || { echo "devkit: cancelado" >&2; exit 1; }; fi
+    mostrar_fuente_toml --efectivo; sync_tz_env; sync_dev_template; warn_host_stale; resolve_extensions && compose up -d --build ;;
   shell)    shell ;;
   code)     code ;;
   awake)    awake ;;
@@ -795,8 +970,8 @@ case "$cmd" in
     # DEVKIT-183): antes, un proyecto ya en la versión destino o en modo dev
     # pedía aceptar una pérdida y después salía sin recrear nada.
     mostrar_fuente_toml || exit 1
-    if [ "$FUENTE_DIFIERE" = 1 ]; then
-      confirm "devkit: update también recrea el contenedor; escribe \"si\" solo si aceptas perder lo que dice el aviso de arriba." \
+    if [ "$FUENTE_DIFIERE" = 1 ] || primer_volumen; then
+      confirm "devkit: update también recrea el contenedor; escribe \"si\" solo si aceptas perder lo que dicen los avisos." \
         || { echo "devkit: cancelado" >&2; exit 1; }
     fi
     echo "devkit: actualizando template $current -> $target"
@@ -821,6 +996,7 @@ case "$cmd" in
     refresh_host_devkit "$target" "$dir/template/host/devkit.sh"
     sync_toml_env && resolve_extensions && sync_tz_env && compose up -d --build --force-recreate
     ;;
+  reset-workspace) reset_workspace ;;
   logs)     compose logs -f --tail 100 ;;
   net-open) DEVKIT_NET_OPEN=1 compose up -d --force-recreate proxy && echo "red abierta hasta el próximo 'devkit up'" ;;
   proxy)
