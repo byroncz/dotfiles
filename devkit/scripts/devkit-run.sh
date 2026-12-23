@@ -279,7 +279,8 @@ EN_CURSO="${DEVKIT_EN_CURSO_FILE:-$RUN_DIR/en-curso}"
 # Sesión OAuth de Claude caducada (DEVKIT-388). La marca existe mientras la
 # credencial no sirva: la deja `atender_sesion_caducada`, la quitan la sonda
 # (`sonda_sesion`) o cualquier skill que termine bien, y watch.sh y
-# task-close.sh no lanzan nada mientras exista. Guarda "<epoch>\t<error>".
+# task-close.sh no lanzan nada mientras exista. Guarda "<epoch>\t<error>", más un
+# tercer campo `otra` si la última sonda falló por algo que no es autenticación.
 SESION_FILE="${DEVKIT_SESION_FILE:-$RUN_DIR/sesion-caducada}"
 SESION_AVISO="sesión de Claude caducada: ejecuta claude y /login"
 # Mismas alarmas de DEVKIT-46 que `run_skill` en watch.sh, para que un
@@ -2086,6 +2087,18 @@ atender_sesion_caducada() {  # atender_sesion_caducada <prompt> <log> [estado pr
   return 0
 }
 
+# Lo que --estado muestra mientras la marca exista: pide /login solo si el fallo
+# es de autenticación; con otra causa (cuota, un 529) un /login no arregla nada.
+aviso_sesion() {
+  local _desde motivo="" causa=""
+  IFS=$'\t' read -r _desde motivo causa 2>/dev/null <"$SESION_FILE"
+  if [ "$causa" = otra ]; then
+    printf 'Claude no responde: %s; el bucle reintenta solo' "$motivo"
+  else
+    printf '%s' "$SESION_AVISO"
+  fi
+}
+
 sesion_recuperada() {
   [ -f "$SESION_FILE" ] || return 0
   rm -f "$SESION_FILE"
@@ -2097,11 +2110,12 @@ sesion_recuperada() {
 # marca, un `claude -p` mínimo -aislado como la sonda de modelo, con el último
 # de `frontera`-; mientras falle por autenticación no cuesta nada. Si falla por
 # otra causa (cuota, un 529, el timeout) la marca también sigue -solo una sonda
-# que pasa la quita- y watch.log dice el motivo real, una vez por motivo: sin
-# eso --estado seguiría pidiendo /login sin rastro de por qué.
+# que pasa la quita-, y tanto watch.log -una vez por motivo- como --estado
+# (`aviso_sesion`) dicen el motivo real. Si luego vuelve a fallar por
+# autenticación, la marca lo recoge para que --estado pida /login otra vez.
 sonda_sesion() {  # 0 = se puede lanzar; 1 = la marca sigue puesta
   [ -f "$SESION_FILE" ] || return 0
-  local vacio modelo rc=0 motivo desde="" anterior=""
+  local vacio modelo rc=0 motivo causa="" desde="" anterior="" causa_anterior=""
   modelo=$(frontera_list | tail -1)
   vacio=$(mktemp -d)
   (cd "$vacio" && timeout "$MODEL_CHECK_TIMEOUT" "$CLAUDE_BIN" -p "ok" \
@@ -2114,17 +2128,16 @@ sonda_sesion() {  # 0 = se puede lanzar; 1 = la marca sigue puesta
     sesion_recuperada
     return 0
   fi
-  if fallo_de_sesion "$vacio/salida.json"; then
-    rm -rf "$vacio"
-    return 1
-  fi
+  fallo_de_sesion "$vacio/salida.json" || causa=otra
   motivo=$(tail -1 "$vacio/salida.json" 2>/dev/null | jq -r '.result // "" | gsub("[\t\n]"; " ")' 2>/dev/null)
   motivo=${motivo:0:160}
   motivo=${motivo:-sin respuesta (rc=$rc)}
   rm -rf "$vacio"
-  IFS=$'\t' read -r desde anterior 2>/dev/null <"$SESION_FILE"
-  if [ "$motivo" != "$anterior" ]; then
-    printf '%s\t%s\n' "$desde" "$motivo" >"$SESION_FILE"
+  IFS=$'\t' read -r desde anterior causa_anterior 2>/dev/null <"$SESION_FILE"
+  if [ -z "$causa" ]; then
+    [ -z "$causa_anterior" ] || printf '%s\t%s\n' "$desde" "$motivo" >"$SESION_FILE"
+  elif [ "$motivo" != "$anterior" ] || [ -z "$causa_anterior" ]; then
+    printf '%s\t%s\t%s\n' "$desde" "$motivo" "$causa" >"$SESION_FILE"
     printf '%s devkit-run sonda de sesión: falló por otra causa (%s); la marca sigue hasta que una sonda pase\n' \
       "$(date +%FT%T%:z)" "$motivo" >>"$WATCH_LOG"
   fi
@@ -3989,7 +4002,7 @@ fila_en_espera() {  # fila_en_espera <watch.log> <ahora epoch> [bucle_texto]
   edad=$((ahora - t0))
   # DEVKIT-388: la causa manda sobre "bucle parado" y sobre el modo.
   if [ -f "$SESION_FILE" ]; then
-    detalle=$SESION_AVISO
+    detalle=$(aviso_sesion)
   elif grep -qE 'MUERTO|SIN SEÑAL' <<<"$bucle_texto"; then
     detalle="bucle parado"
   elif motivo=$(motivo_espera_cola "$wlog") && [ -n "$motivo" ]; then
@@ -4143,7 +4156,7 @@ mostrar_estado() {  # mostrar_estado [permitir_refresco_cuota=1] [idx=0] [fijo=1
   if [ -f "$SESION_FILE" ]; then
     local sesion_desde
     sesion_desde=$(cut -f1 "$SESION_FILE" 2>/dev/null)
-    colorear rojo-negrita "ALERTA: $SESION_AVISO (hace $(hace "$((ahora_estado - ${sesion_desde:-$ahora_estado}))"))" "$color_habilitado"
+    colorear rojo-negrita "ALERTA: $(aviso_sesion) (hace $(hace "$((ahora_estado - ${sesion_desde:-$ahora_estado}))"))" "$color_habilitado"
     printf '\n'
   fi
   if [ -z "$filas" ]; then
