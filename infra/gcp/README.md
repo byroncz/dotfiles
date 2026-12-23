@@ -131,7 +131,10 @@ y `claude/<nombre>/.claude.json`.
 
 Si en un volumen nuevo el arranque no pudo bajar el respaldo, Claude crea un
 `.claude.json` vacío y los siguientes arranques ya no lo reponen: usa
-`dk --restaurar-claude`.
+`dk --restaurar-claude` **antes del siguiente cierre de card**. Si ya se cerró
+alguna, ese cierre subió el archivo nuevo encima del respaldo bueno: primero
+[recupera una versión anterior](#recuperar-una-versión-anterior) de cada archivo
+afectado.
 
 El primer respaldo lo crea el primer cierre de card en la VM. Un equipo que no es
 esta VM (el portátil, por ejemplo) no tiene cuenta de servicio: ni sube ni baja,
