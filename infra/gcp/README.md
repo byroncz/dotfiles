@@ -129,6 +129,10 @@ y `claude/<nombre>/.claude.json`.
 | Arranca el contenedor | El arranque baja solo los archivos que falten (volumen nuevo). Si existen, no los toca. |
 | Quieres volver al respaldo | `dk --restaurar-claude` dentro del contenedor: pide confirmación y sobrescribe. |
 
+Si en un volumen nuevo el arranque no pudo bajar el respaldo, Claude crea un
+`.claude.json` vacío y los siguientes arranques ya no lo reponen: usa
+`dk --restaurar-claude`.
+
 El primer respaldo lo crea el primer cierre de card en la VM. Un equipo que no es
 esta VM (el portátil, por ejemplo) no tiene cuenta de servicio: ni sube ni baja,
 avisa y sigue.
