@@ -220,8 +220,15 @@ case "${1:-}" in
         guion="$(printf '%s\n' "$3" | sed -e '/run\/devkit\/env/d' -e "s#/opt/devkit/scripts/notion.sh#$falso#")"
         sh -c "$guion" sh "$5"; exit $? ;;
       # DEVKIT-478: el listado de pérdidas corre de verdad sobre el workspace.
-      # $3 es el guion (`sh -c <guion> sh /workspace`).
-      *"git stash list"*) sh -c "$3" sh "$DEVKIT_TEST_WS"; exit $? ;;
+      # $3 es el guion (`sh -c <guion> sh /workspace <log del sync>`). El sync
+      # del sandbox lo decide un pgrep falso: vivo con DEVKIT_TEST_SYNC_VIVO=1.
+      *"git stash list"*)
+        dobles="$(dirname "$DEVKIT_TEST_LOG")/dobles-sync"
+        mkdir -p "$dobles"
+        printf '%s\n' '#!/bin/sh' '[ "${DEVKIT_TEST_SYNC_VIVO:-0}" = 1 ]' > "$dobles/pgrep"
+        chmod +x "$dobles/pgrep"
+        PATH="$dobles:$PATH" sh -c "$3" sh "$DEVKIT_TEST_WS" "$(dirname "$DEVKIT_TEST_LOG")/sync.log"
+        exit $? ;;
       "test -d /workspace/.git") [ -d "$DEVKIT_TEST_WS/.git" ]; exit $? ;;
       # DEVKIT-182: `devkit proxy` lee .devkit/devkit.toml de una rama en
       # origin sin clonarla de nuevo. El doble de "origin" es un directorio de
@@ -1534,6 +1541,24 @@ check        "reset: vacía lo sin commitear" no "$(existe sucio.txt)"
 check        "reset: vacía el commit local" no "$(existe local.txt)"
 check        "reset: vuelve a clonar desde origin" de-origin "$(cat "$TMP/ws/README.md" 2>/dev/null)"
 check_salida "reset: lo confirma" "vaciado y clonado de nuevo desde origin/main"
+
+# .restored sobrevive en el volumen: solo hay respaldo con el sync vivo y sin
+# fallos.
+escenario_sandbox() {  # escenario_sandbox <línea del log del sync>
+  escenario_volumen
+  mkdir -p "$TMP/ws/sandbox.local"
+  date > "$TMP/ws/sandbox.local/.restored"
+  echo x > "$TMP/ws/sandbox.local/datos.csv"
+  printf '%s\n' "$1" > "$(dirname "$DEVKIT_TEST_LOG")/sync.log"
+}
+escenario_sandbox ""; DEVKIT_TEST_RESPUESTA=no corre reset-workspace
+check_salida "sandbox: sin sync vivo no promete respaldo" "puede NO estar respaldado: el sync no está corriendo"
+check_salida "sandbox: sin sync vivo lista lo que hay" "sandbox\.local/datos\.csv"
+escenario_sandbox "2026-12-23T01:00:00+00:00 sync falló"
+DEVKIT_TEST_SYNC_VIVO=1 DEVKIT_TEST_RESPUESTA=no corre reset-workspace
+check_salida "sandbox: con fallos en el log no promete respaldo" "puede NO estar respaldado: el sync registra fallos"
+escenario_sandbox ""; DEVKIT_TEST_SYNC_VIVO=1 DEVKIT_TEST_RESPUESTA=no corre reset-workspace
+check_salida "sandbox: con sync vivo y sin fallos, se restaura" "sandbox\.local: se restaura desde Dropbox"
 
 escenario_volumen; DEVKIT_TEST_VOLUME_RM_FAIL=1 corre reset-workspace
 check        "reset: si el volumen no se puede borrar, falla" 1 "$ESTADO"

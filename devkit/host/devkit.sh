@@ -778,7 +778,10 @@ guarda_reset() {
   fi
   sin_comprobar "si hay una card en curso (no respondió Notion o falta 'project' en .devkit/devkit.toml)"
 }
-# Lo que corre dentro del contenedor para decir qué se pierde; $1 es el workspace.
+# Lo que corre dentro del contenedor para decir qué se pierde; $1 es el
+# workspace y $2 el log del sync. `.restored` solo dice que hubo respaldo
+# alguna vez y sobrevive en el volumen: para prometerlo hacen falta además el
+# sync vivo y sin fallos. El patrón [s]ync evita que pgrep halle este guion.
 LISTAR_PERDIDAS='
 cd "$1" 2>/dev/null || exit 1
 lista() {
@@ -801,16 +804,26 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
 else
   echo "  git no puede leer /workspace: asume que se pierde todo lo que hay dentro"
 fi
-if [ -f sandbox.local/.restored ]; then
+duda=""
+if [ ! -f sandbox.local/.restored ]; then
+  duda="SIN respaldo, se pierde entero"
+elif ! pgrep -f "[s]ync-sandbox[.]sh" >/dev/null 2>&1; then
+  duda="puede NO estar respaldado: el sync no está corriendo"
+elif [ ! -r "$2" ] || grep -q "sync fall" "$2"; then
+  duda="puede NO estar respaldado: el sync registra fallos (ver $2)"
+fi
+if [ -z "$duda" ]; then
   echo "  sandbox.local: se restaura desde Dropbox; lo escrito en el último minuto puede no haber subido"
 else
-  echo "  sandbox.local: SIN respaldo, se pierde entero"
+  echo "  sandbox.local: $duda"
+  s=$(find sandbox.local -type f ! -name .restored ! -name .last-sync 2>/dev/null)
+  lista "Archivos en sandbox.local" "$s"
 fi
 '
 mostrar_perdidas() {
   echo "devkit: reset-workspace borra todo el volumen workspace-$proj. Se pierde:"
   contenedor_corriendo \
-    && docker exec "devkit-$proj" sh -c "$LISTAR_PERDIDAS" sh /workspace 2>/dev/null \
+    && docker exec "devkit-$proj" sh -c "$LISTAR_PERDIDAS" sh /workspace /run/devkit/sync.log 2>/dev/null \
     && return 0
   echo "  (no se puede listar) cambios sin commit, commits sin push, stashes, archivos ignorados y *.local"
   echo "  sandbox.local: se restaura desde Dropbox solo si tenía respaldo; lo no subido se pierde"
