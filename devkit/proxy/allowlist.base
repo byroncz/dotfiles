@@ -24,12 +24,6 @@ api.notion.com
 www.notion.so
 notion.so
 
-# Dropbox (API para rclone)
-api.dropboxapi.com
-content.dropboxapi.com
-notify.dropboxapi.com
-*.dropboxapi.com
-
 # Bitwarden Secrets Manager
 api.bitwarden.com
 identity.bitwarden.com

@@ -9,7 +9,7 @@
 #                .devkit/devkit.toml del contenedor y /etc/localtime del Mac:
 #                es una copia derivada, no se edita a mano.
 #   devkit.env  variables que entran al contenedor (las editas tú: repo,
-#                identidad git, remoto de Dropbox)
+#                identidad git)
 #   template/   copia del template en la versión declarada (contexto de build)
 name: devkit-${DEVKIT_PROJECT}
 

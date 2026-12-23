@@ -22,9 +22,9 @@ importa este archivo; Codex lo lee directamente. Es la única fuente.
   Única excepción: autorización expresa del humano en la conversación.
 - Commits con Conventional Commits y la Clave como ámbito:
   `feat(<CÓDIGO>-42): agregar carga incremental`.
-- `sandbox.local/` es un espacio de pruebas respaldado en Dropbox y fuera de
-  git. Cualquier otro directorio `*.local` no se respalda y se pierde con
-  `devkit reset-workspace`: no guardes ahí nada que importe.
+- `sandbox.local/` es un espacio de pruebas fuera de git y sin respaldo. Como
+  cualquier otro `*.local`, se pierde con `devkit reset-workspace`: no guardes
+  ahí nada que importe.
 - Lenguajes y sus herramientas (Python, `uv`, Node...) no vienen en la imagen
   (devkit 2.0.0): el proyecto declara sus paquetes de sistema en `apt` de
   `.devkit/devkit.toml` e instala el resto en `.devkit/setup.sh`, que corre en

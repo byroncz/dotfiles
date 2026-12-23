@@ -150,15 +150,9 @@ case "${1:-}" in
         guion="$(printf '%s\n' "$3" | sed -e '/run\/devkit\/env/d' -e "s#/opt/devkit/scripts/notion.sh#$falso#")"
         sh -c "$guion" sh "$5"; exit $? ;;
       # DEVKIT-478: el listado de pérdidas corre de verdad sobre el workspace.
-      # $3 es el guion (`sh -c <guion> sh /workspace <log del sync>`). El sync
-      # del sandbox lo decide un pgrep falso: vivo con DEVKIT_TEST_SYNC_VIVO=1.
+      # $3 es el guion (`sh -c <guion> sh /workspace`).
       *"git stash list"*)
-        dobles="$(dirname "$DEVKIT_TEST_LOG")/dobles-sync"
-        mkdir -p "$dobles"
-        printf '%s\n' '#!/bin/sh' '[ "${DEVKIT_TEST_SYNC_VIVO:-0}" = 1 ]' > "$dobles/pgrep"
-        chmod +x "$dobles/pgrep"
-        PATH="$dobles:$PATH" sh -c "$3" sh "$DEVKIT_TEST_WS" "$(dirname "$DEVKIT_TEST_LOG")/sync.log"
-        exit $? ;;
+        sh -c "$3" sh "$DEVKIT_TEST_WS"; exit $? ;;
       "test -d /workspace/.git") [ -d "$DEVKIT_TEST_WS/.git" ]; exit $? ;;
       # DEVKIT-182: `devkit proxy` lee .devkit/devkit.toml de una rama en
       # origin sin clonarla de nuevo. El doble de "origin" es un directorio de
@@ -1076,7 +1070,7 @@ cp "$TMP/root/p/compose.yaml" "$TMP/root/p/template/compose.yaml"
 DEVKIT_TEST_MOUNT="" corre recreate
 check        "control sin volumen: recreate sí pierde lo sin commitear" no "$(existe sucio.txt)"
 check        "control sin volumen: y vuelve a clonar" de-origin "$(cat "$TMP/ws/README.md" 2>/dev/null)"
-check_salida "control sin volumen: la confirmación lo advierte" "Lo no committeado fuera de sandbox.local se pierde"
+check_salida "control sin volumen: la confirmación lo advierte" "Lo no committeado de /workspace, sandbox\.local incluido, se pierde"
 
 # El primer arranque con el volumen: el contenedor vivo todavía no lo monta.
 escenario_volumen
@@ -1139,63 +1133,12 @@ check        "reset: vacía el commit local" no "$(existe local.txt)"
 check        "reset: vuelve a clonar desde origin" de-origin "$(cat "$TMP/ws/README.md" 2>/dev/null)"
 check_salida "reset: lo confirma" "vaciado y clonado de nuevo desde origin/main"
 
-# .restored sobrevive en el volumen: solo hay respaldo con el sync vivo y sin
-# fallos.
-escenario_sandbox() {  # escenario_sandbox <línea del log del sync>
-  escenario_volumen
-  mkdir -p "$TMP/ws/sandbox.local"
-  date > "$TMP/ws/sandbox.local/.restored"
-  echo x > "$TMP/ws/sandbox.local/datos.csv"
-  printf '%s\n' "$1" > "$(dirname "$DEVKIT_TEST_LOG")/sync.log"
-}
-escenario_sandbox ""; DEVKIT_TEST_RESPUESTA=no corre reset-workspace
-check_salida "sandbox: sin sync vivo no promete respaldo" "puede NO estar respaldado: el sync no está corriendo"
-check_salida "sandbox: sin sync vivo lista lo que hay" "sandbox\.local/datos\.csv"
-escenario_sandbox "2026-12-23T01:00:00+00:00 sync falló"
-DEVKIT_TEST_SYNC_VIVO=1 DEVKIT_TEST_RESPUESTA=no corre reset-workspace
-check_salida "sandbox: con fallos en el log no promete respaldo" "puede NO estar respaldado: el sync registra fallos"
-escenario_sandbox ""; DEVKIT_TEST_SYNC_VIVO=1 DEVKIT_TEST_RESPUESTA=no corre reset-workspace
-check_salida "sandbox: con sync vivo y sin fallos, se restaura" "sandbox\.local: se restaura desde Dropbox"
-
-# El sync real, con un rclone falso que falla las primeras DEVKIT_TEST_FALLOS
-# veces y un sleep falso que lo mata al cabo de <vueltas>.
-SYNC="$TMP/sync"; mkdir -p "$SYNC/bin" "$SYNC/local"
-cat >"$SYNC/bin/rclone" <<'FIN'
-#!/bin/sh
-echo sync >> "$DEVKIT_TEST_SYNC/llamadas"
-if [ -n "${DEVKIT_TEST_ESCRIBE:-}" ] && [ ! -f "$2/$DEVKIT_TEST_ESCRIBE" ]; then
-  echo x > "$2/$DEVKIT_TEST_ESCRIBE"
-fi
-[ "$(wc -l < "$DEVKIT_TEST_SYNC/llamadas")" -gt "${DEVKIT_TEST_FALLOS:-0}" ]
-FIN
-cat >"$SYNC/bin/sleep" <<'FIN'
-#!/bin/sh
-echo . >> "$DEVKIT_TEST_SYNC/vueltas"
-[ "$(wc -l < "$DEVKIT_TEST_SYNC/vueltas")" -lt "$DEVKIT_TEST_VUELTAS" ] || kill "$PPID"
-FIN
-chmod +x "$SYNC/bin/rclone" "$SYNC/bin/sleep"
-corre_sync() {  # corre_sync <vueltas>; deja en $SUBIDAS las llamadas a rclone
-  : > "$SYNC/llamadas"; : > "$SYNC/vueltas"
-  PATH="$SYNC/bin:$PATH" TMPDIR="$SYNC" DEVKIT_TEST_SYNC="$SYNC" DEVKIT_TEST_VUELTAS="$1" \
-    bash "$HERE/../scripts/sync-sandbox.sh" "$SYNC/local" remoto:dir/sandbox.local >/dev/null 2>&1
-  SUBIDAS=$(grep -c sync "$SYNC/llamadas")
-}
-nuevo_sandbox() {  # sandbox con un archivo que nunca se subió; con fecha
-  # vieja, fuera del segundo de margen con el que el sync vuelve a subir
-  rm -rf "$SYNC/local"; mkdir -p "$SYNC/local"
-  touch -t 197001020000 "$SYNC/local/.last-sync"
-  echo x > "$SYNC/local/datos.csv"
-  touch -t 197001030000 "$SYNC/local/datos.csv" "$SYNC/local"
-}
-nuevo_sandbox; DEVKIT_TEST_FALLOS=1 corre_sync 3
-check "sync: el fallo se reintenta en la vuelta siguiente, y solo hasta subir" 2 "$SUBIDAS"
-nuevo_sandbox; DEVKIT_TEST_FALLOS=9 corre_sync 1
-corre_sync 1
-check "sync: lo que falló se reintenta tras reiniciar" 1 "$SUBIDAS"
-corre_sync 1
-check "sync: lo ya subido no se repite tras reiniciar" 0 "$SUBIDAS"
-nuevo_sandbox; DEVKIT_TEST_ESCRIBE=tarde.csv corre_sync 2
-check "sync: lo escrito durante la subida sube en la vuelta siguiente" 2 "$SUBIDAS"
+escenario_volumen
+mkdir -p "$TMP/ws/sandbox.local"
+echo x > "$TMP/ws/sandbox.local/datos.csv"
+DEVKIT_TEST_RESPUESTA=no corre reset-workspace
+check_salida "sandbox: reset lo da por perdido entero" "sandbox\.local: SIN respaldo, se pierde entero"
+check_salida "sandbox: reset lista lo que hay" "sandbox\.local/datos\.csv"
 
 escenario_volumen; DEVKIT_TEST_VOLUME_RM_FAIL=1 corre reset-workspace
 check        "reset: si el volumen no se puede borrar, falla" 1 "$ESTADO"
@@ -1257,12 +1200,12 @@ check        "code: no llama a docker" no \
 # aparece.
 escenario dev
 export DEVKIT_TEST_WAIT_SLEEP=0 DEVKIT_TEST_READY_AFTER=3 COLUMNS=200 \
-  DEVKIT_TEST_LOGS_CONTENT='[devkit] restaurando sandbox.local desde Dropbox'
+  DEVKIT_TEST_LOGS_CONTENT='[devkit] corriendo .devkit/setup.sh del proyecto'
 corre shell
 unset DEVKIT_TEST_WAIT_SLEEP DEVKIT_TEST_READY_AFTER COLUMNS DEVKIT_TEST_LOGS_CONTENT
 check        "wait_ready: espera y sigue en cuanto aparece el marcador" 0 "$ESTADO"
 check_salida "wait_ready: muestra la última línea [devkit] del log mientras espera" \
-             "restaurando sandbox\.local desde Dropbox"
+             "corriendo \.devkit/setup\.sh del proyecto"
 check_docker "wait_ready: tras esperar, shell igual entra" si 'exec -it devkit-p zsh'
 check_docker "wait_ready: consulta docker logs del arranque actual mientras espera" si \
              '^docker logs --since [^[:space:]]+ devkit-p$'
@@ -1285,11 +1228,11 @@ check "wait_ready: recorta la línea de avance al ancho de la terminal" 79 "${ma
 # blanco durante toda la espera (H4, DEVKIT-159).
 escenario dev
 export DEVKIT_TEST_WAIT_SLEEP=0 DEVKIT_TEST_READY_AFTER=3 COLUMNS=200 \
-  DEVKIT_TEST_LOGS_CONTENT="$(printf '\033[1;34m[devkit]\033[0m restaurando sandbox\r')"
+  DEVKIT_TEST_LOGS_CONTENT="$(printf '\033[1;34m[devkit]\033[0m clonando repo\r')"
 corre shell
 unset DEVKIT_TEST_WAIT_SLEEP DEVKIT_TEST_READY_AFTER COLUMNS DEVKIT_TEST_LOGS_CONTENT
 check_salida "wait_ready: quita el \\r final bajo tty antes de imprimir el avance" \
-             $'restaurando sandbox\033\\[K'
+             $'clonando repo\033\\[K'
 
 # El contenedor no está corriendo: corta de inmediato con el estado real, sin
 # esperar el límite.

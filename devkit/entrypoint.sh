@@ -12,11 +12,9 @@
 #       Arranque       -> `.devkit/setup.sh` del proyecto, si existe (DEVKIT-451).
 #                         Bajo timeout; un fallo avisa y el arranque sigue.
 #    5. Template       -> avisa si el repo pide otra versión que la de la imagen.
-#    6. Sandbox        -> restaurar desde Dropbox ANTES de sincronizar hacia
-#                         Dropbox. Un sync desde un directorio vacío borraría
-#                         el respaldo. El marcador .restored lo impide.
+#    6. Sandbox        -> crear sandbox.local/, pruebas fuera de git.
 #    7. Claude         -> settings y plugins por proyecto.
-#    8. Bucles         -> sync del sandbox y vigilancia de PRs mergeados.
+#    8. Bucles         -> vigilancia de PRs mergeados.
 #
 #  Variables (vienen de devkit.env vía compose):
 #    DEVKIT_PROJECT        nombre corto del proyecto (ej. devkit)
@@ -28,7 +26,6 @@
 #                          .devkit/devkit.toml (clave `template`); si difieren, se
 #                          avisa para correr `devkit update`.
 #    GIT_USER_NAME / GIT_USER_EMAIL
-#    DEVKIT_SANDBOX_REMOTE ruta en Dropbox (ej. dropbox:devkit/sandbox.local)
 #
 #  .devkit/devkit.toml (en el repo del proyecto, no en devkit.env): declara
 #  `template`, `project` (código de Notion), y opcionalmente `apt`,
@@ -78,12 +75,6 @@ if [ -s /run/secrets/bws_token ]; then
       log "token de Notion disponible para los scripts de cierre y bloqueo"
     else
       warn "falta el secreto notion_token en Bitwarden: task-close.sh y task-block.sh no podrán escribir en Notion"
-    fi
-    # rclone.conf viaja en base64 en una sola línea (ver scripts/dropbox-setup.sh).
-    if [ -r "$RUN_DIR/rclone_conf_b64" ]; then
-      mkdir -p "$HOME/.config/rclone"
-      tr -d '[:space:]' < "$RUN_DIR/rclone_conf_b64" | base64 -d > "$HOME/.config/rclone/rclone.conf"
-      chmod 600 "$HOME/.config/rclone/rclone.conf"
     fi
   else
     warn "bws falló: $(cat "$RUN_DIR/bws.err")"
@@ -271,24 +262,7 @@ if [ -f "$TOML" ]; then
 fi
 
 # --- 6. Sandbox ----------------------------------------------------------------
-SANDBOX="$WS/sandbox.local"
-mkdir -p "$SANDBOX"
-if [ -n "${DEVKIT_SANDBOX_REMOTE:-}" ] && [ -r "$HOME/.config/rclone/rclone.conf" ]; then
-  if [ ! -f "$SANDBOX/.restored" ]; then
-    log "restaurando sandbox desde $DEVKIT_SANDBOX_REMOTE"
-    if rclone mkdir "$DEVKIT_SANDBOX_REMOTE" && rclone copy --quiet "$DEVKIT_SANDBOX_REMOTE" "$SANDBOX"; then
-      date +%FT%T%:z > "$SANDBOX/.restored"
-    else
-      warn "restauración falló; NO se iniciará el sync para proteger el respaldo"
-    fi
-  fi
-  if [ -f "$SANDBOX/.restored" ]; then
-    nohup bash "$SCRIPTS_DIR/sync-sandbox.sh" "$SANDBOX" "$DEVKIT_SANDBOX_REMOTE" >"$RUN_DIR/sync.log" 2>&1 &
-    log "sync del sandbox activo (cada 60 s)"
-  fi
-else
-  warn "sandbox sin respaldo: falta DEVKIT_SANDBOX_REMOTE o el secreto rclone_conf_b64"
-fi
+mkdir -p "$WS/sandbox.local"
 
 # --- 7. Claude -----------------------------------------------------------------
 # settings.json lo gobierna el template: se sobrescribe en cada arranque para
