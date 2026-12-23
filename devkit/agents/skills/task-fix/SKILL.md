@@ -174,8 +174,8 @@ trabajo de `pr-review`.
    toma el último marcador `devkit-review` del PR, no el que tu respuesta
    declara en `review=`: si ese último informe es CAMBIOS y tu respuesta trae
    algún id `H<n>`, o no trae ni `manual=1` ni responde a un comentario
-   humano posterior al último `devkit-fix`/`devkit-block` (o, sin ellos, al
-   último `devkit-review`), compara cada id contra los `H<n>` de ese informe
+   humano posterior al último `devkit-fix`/`devkit-block`/`devkit-resume` (o,
+   sin ellos, al primer `devkit-review`), compara cada id contra los `H<n>` de ese informe
    y aborta antes de comentar en el PR si alguno no está -la guarda mecánica
    de DEVKIT-102, para que una lectura equivocada de un paso anterior no
    cierre un informe con hallazgos reales sin atender-. Si el último informe

@@ -145,7 +145,8 @@ def markers($re; $ts):
 # $real_fixes en decide de watch.sh.
 | ([$fixes[] | select(.merge == null)]) as $real_fixes
 | (.comments | markers("<!-- devkit-block sha=(?<sha>[0-9a-f]+) -->"; "createdAt") | sort_by(.at)) as $blocks
-| (([$real_fixes[].at, $blocks[].at] | max)
+| (.comments | markers("<!-- devkit-resume sha=(?<sha>[0-9a-f]+) -->"; "createdAt")) as $resumes
+| (([$real_fixes[].at, $blocks[].at, $resumes[].at] | max)
    // ($reviews | map(.at) | min)
    // "") as $human_cutoff
 | ([ (.reviews[] | select(.state != "APPROVED" and .state != "DISMISSED")

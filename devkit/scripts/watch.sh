@@ -282,10 +282,10 @@ NOTION_BIN="${DEVKIT_NOTION_BIN:-$SCRIPTS_DIR/notion.sh}"
 # Los marcadores se reconocen por su texto, no por su autor: así valen aunque
 # el informe lo haya publicado el humano desde otra sesión. Lo humano es todo
 # lo que no lleva marcador, no lo firma la cuenta máquina y llega después del
-# último devkit-fix o devkit-block que lo haya atendido (DEVKIT-101): un
-# devkit-review posterior no cuenta para este corte, porque revisar no es
-# atender un comentario -solo corregir lo hace-, y si no ha habido ningún
-# devkit-fix ni devkit-block todavía se usa el último devkit-review como
+# último devkit-fix, devkit-block o devkit-resume que lo haya atendido
+# (DEVKIT-101, DEVKIT-288): un devkit-review posterior no cuenta para este
+# corte, porque revisar no es atender un comentario -solo corregir o volver a
+# entregar lo hacen-, y sin ninguno todavía se usa el primer devkit-review como
 # corte, para no reabrir un comentario que ya quedó atrás cuando se cerró el
 # primer ciclo (caso "comentario humano anterior al marcador" de
 # watch-test.sh). Los approve no cuentan (los cierra el auto-merge).
@@ -391,15 +391,18 @@ def markers($re; $ts):
 | ([$reviews[] | select(.verdict == "CAMBIOS" and .at > $reset_at) | . as $r
     | select(any($real_fixes[]; .review == $r.sha and .at > $r.at))] | length) as $ciclos
 # Corte para "qué comentario humano ya está atendido": solo un devkit-fix (que
-# no sea la mezcla H0, DEVKIT-262 H1) o un devkit-block lo atienden; un
-# devkit-review no (DEVKIT-101). Sin ninguno todavía, se usa el primer
+# no sea la mezcla H0, DEVKIT-262 H1), un devkit-block o un devkit-resume lo
+# atienden; un devkit-review no (DEVKIT-101). El devkit-resume entra porque la
+# entrega nueva responde a lo dicho antes de ella (DEVKIT-288): sin él, un
+# comentario hecho durante el bloqueo seguía pendiente tras reanudar y el PR
+# quedaba en `fix-humano` para siempre. Sin ninguno todavía, se usa el primer
 # devkit-review como corte -no el último-: así un comentario anterior al
 # primer informe, ya cerrado con OK y documentado, no reabre el ciclo (caso
 # "comentario humano anterior al marcador" de watch-test.sh), pero uno
 # posterior al primer informe sigue pendiente aunque una mezcla de main, sin
 # ningún fix real de por medio, traiga después otro informe sobre un head
 # nuevo.
-| (([$real_fixes[].at, $blocks[].at] | max)
+| (([$real_fixes[].at, $blocks[].at, $resumes[].at] | max)
    // ($reviews | map(.at) | min)
    // "") as $human_cutoff
 | ([ (.reviews[] | select(.state != "APPROVED" and .state != "DISMISSED")

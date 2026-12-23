@@ -276,6 +276,15 @@ check "DEVKIT-288: entrega nueva (devkit-resume) con CAMBIOS previo: revisa" rev
   "$(rev T01 a1 CAMBIOS)" -- "$(block T02 a1)" "$(resume T03 b2)"
 check "DEVKIT-288: bloqueo posterior al devkit-resume vuelve a mandar" bloqueado b2 -- \
   "$(block T01 a1)" "$(resume T02 b2)" "$(block T03 b2)"
+# El comentario hecho durante el bloqueo queda atendido por la entrega nueva:
+# si siguiera pendiente, `fix-humano` (con la clave ya gastada) taparía el
+# informe del head nuevo para siempre.
+check "DEVKIT-288: comentario previo al devkit-resume, CAMBIOS nuevo: corrige" fix b2 \
+  "$(rev T04 b2 CAMBIOS)" -- "$(block T01 a1)" "$(comment humano T02 'listo')" "$(resume T03 b2)"
+check "DEVKIT-288: comentario previo al devkit-resume, OK nuevo: documenta" documentar b2 \
+  "$(rev T04 b2 OK)" -- "$(block T01 a1)" "$(comment humano T02 'listo')" "$(resume T03 b2)"
+check "DEVKIT-288: comentario posterior al devkit-resume: atiende" fix-humano b2 \
+  "$(rev T04 b2 OK)" -- "$(block T01 a1)" "$(resume T02 b2)" "$(comment humano T03 'falta algo')"
 # El informe (campo 5) forma la clave de `launched`: tras reanudar, con el
 # mismo head y sin informe, `revisar` debe ser un lanzamiento nuevo.
 check_tsv "DEVKIT-288: el bloqueo entra en el informe (clave de launched nueva)" 5 "-+T01" a1 -- \
