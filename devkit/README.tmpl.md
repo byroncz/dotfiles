@@ -204,8 +204,9 @@ agente sigue. La lista completa está en `perfil_de` (`devkit-run.sh`) más
   `No verificado (humano)` en el informe.
 - Una skill entera se mata a los `DEVKIT_WATCH_SKILL_KILL` segundos (3600). Se
   reintenta una vez; si vuelve a morir, la card pasa a Bloqueada con el motivo.
-- Si el corte dejó cambios sin commit en la rama de la card, el siguiente
-  `task-start` de esa card los guarda en un commit `wip(<Clave>): ...`.
+- Si el corte dejó cambios sin commit en la rama de la card, quedan en un
+  commit `wip(<Clave>): ...`. Lo crea el siguiente `task-start` de esa card o,
+  si el cortado fue un `task-fix`, se crea antes de reintentarlo.
 
 ## Integraciones
 

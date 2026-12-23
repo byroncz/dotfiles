@@ -1914,6 +1914,50 @@ avisar_presupuesto_excedido() {  # avisar_presupuesto_excedido <prompt> <logf> <
     >/dev/null 2>&1
 }
 
+# Un `task-fix` cortado a mitad de una edición deja cambios sin commit en la
+# rama de la card, en el workspace o en su copia `devkit-fix-<N>`. Así el
+# reintento no puede avanzar: el paso 4 de la skill le manda detenerse, o `git
+# worktree add` falla porque la copia ya existe. Guarda el avance en un commit
+# wip y retira la copia (DEVKIT-380). En el primer corte no sube nada: el head
+# remoto debe seguir siendo el que leyó el revisor, o el reintento saldría con
+# "informe desactualizado"; el commit sube con el push del propio reintento. En
+# el segundo ya no hay reintento, así que sí lo sube, como `task-block.sh`.
+# Una mezcla de main a medias se aborta: el reintento la rehace entera.
+guardar_wip_task_fix() {  # guardar_wip_task_fix <clave> <subir: si|no>
+  local clave=$1 subir=$2 principal
+  principal=$(git -C "$WS" rev-parse --show-toplevel 2>/dev/null) || return 0
+  (
+    exec 9>"$LOCK"
+    flock -w 60 9 || exit 1
+    fallo=0
+    while IFS=$'\t' read -r ruta rama; do
+      [[ $rama =~ ^(feat|fix|chore)/"$clave"(-|$) ]] || continue
+      [ "$ruta" = "$principal" ] || [[ $ruta == */devkit-fix-* ]] || continue
+      if git -C "$ruta" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+        git -C "$ruta" merge --abort || { fallo=1; continue; }
+      fi
+      if [ -n "$(git -C "$ruta" status --porcelain 2>/dev/null)" ]; then
+        { git -C "$ruta" add -A \
+          && git -C "$ruta" commit -q -m "wip($clave): guardar avance de un task-fix cortado"; } \
+          || { fallo=1; continue; }
+      fi
+      [ "$ruta" = "$principal" ] || git -C "$principal" worktree remove --force "$ruta" || fallo=1
+    done < <(git -C "$principal" worktree list --porcelain 2>/dev/null \
+      | awk '/^worktree /{w=substr($0,10)} /^branch refs\/heads\//{print w "\t" substr($0,19)}')
+    # Por rama y no por copia: el wip del primer corte puede haber quedado en
+    # una rama que ya no está activa en ningún directorio.
+    if [ "$subir" = si ]; then
+      while read -r rama; do
+        [[ $rama =~ ^(feat|fix|chore)/"$clave"(-|$) ]] || continue
+        git -C "$principal" push -q origin "$rama" || fallo=1
+      done < <(git -C "$principal" for-each-ref --format='%(refname:short)' refs/heads)
+    fi
+    exit "$fallo"
+  ) >/dev/null 2>&1 \
+    || printf '%s devkit-run "/task-fix %s" ALARMA: no pude guardar el avance del task-fix cortado; revisa su rama a mano\n' \
+      "$(date +%FT%T%:z)" "$clave" >>"$WATCH_LOG"
+}
+
 # DEVKIT-185: la ALARMA de la matada (`ALARMA: ... matada a los N min`) ya
 # quedó en watch.log, escrita por `watch_long_running` en el momento del
 # corte, en cualquiera de los dos scripts. Esta función decide qué pasa con la
@@ -1930,6 +1974,13 @@ avisar_skill_matada() {  # avisar_skill_matada <prompt> <logf> <minutos> [clave]
     clave=$(clave_de_pr "$(printf '%s' "$prompt" | grep -oE '[0-9]+' | head -1)")
   fi
   [ -n "$clave" ] || return 0
+  if [ "$skill" = task-fix ]; then
+    if [ "$intento" -ge 2 ]; then
+      guardar_wip_task_fix "$clave" si
+    else
+      guardar_wip_task_fix "$clave" no
+    fi
+  fi
   comando="dk $(prompt_en_linea "${prompt#/}")"
   if [ "$intento" -ge 2 ]; then
     forzar_task_block "$prompt" "$logf" \
@@ -7159,6 +7210,36 @@ FIN
   check "DEVKIT-380: card en Lista con cambios en su rama: los adopta y sigue en esa rama" \
     "0 feat/DEVKIT-9094-otra" "$? $(git -C "$tb_dir/ws" rev-parse --abbrev-ref HEAD)"
   mv "$tb_dir/ronda/set-llamadas.previo" "$tb_dir/ronda/set-llamadas"
+
+  # DEVKIT-380, H1 del informe sobre el PR #190: un `task-fix` cortado con
+  # cambios sin commit. `--skill-matada` los guarda antes del reintento, en el
+  # workspace y en la copia `devkit-fix-<N>`; solo los sube al segundo corte.
+  local rama_corte="fix/DEVKIT-9096-corte" sha_remoto
+  git -C "$tb_dir/ws" switch -q -c "$rama_corte" main
+  git -C "$tb_dir/ws" push -q origin "$rama_corte"
+  sha_remoto=$(git -C "$tb_dir/origin.git" rev-parse "$rama_corte")
+  printf '{"id":"pagina-9096","estado":"Revisión automática"}' >"$tb_dir/ronda/card-DEVKIT-9096.json"
+  : >"$tb_dir/ws/a-medias-fix"
+  env "${tb_env[@]}" bash "$HERE/devkit-run.sh" --skill-matada '/task-fix DEVKIT-9096' /dev/null 60 DEVKIT-9096 1
+  check "DEVKIT-380: task-fix cortado: el reintento encuentra el árbol limpio y el avance en un wip" \
+    "|wip(DEVKIT-9096): guardar avance de un task-fix cortado" \
+    "$(git -C "$tb_dir/ws" status --porcelain)|$(git -C "$tb_dir/ws" log -1 --format=%s)"
+  check "DEVKIT-380: el primer corte no sube el wip (el head revisado no cambia)" "$sha_remoto" \
+    "$(git -C "$tb_dir/origin.git" rev-parse "$rama_corte")"
+  git -C "$tb_dir/ws" switch -q main
+  git -C "$tb_dir/ws" worktree add -q "$tb_dir/devkit-fix-9" "$rama_corte"
+  : >"$tb_dir/devkit-fix-9/a-medias-copia"
+  env "${tb_env[@]}" bash "$HERE/devkit-run.sh" --skill-matada '/task-fix DEVKIT-9096' /dev/null 60 DEVKIT-9096 1
+  check "DEVKIT-380: task-fix cortado en su copia: la guarda y la retira" "0 a-medias-copia" \
+    "$([ -e "$tb_dir/devkit-fix-9" ] && echo 1 || echo 0) $(git -C "$tb_dir/ws" show --name-only --format= "$rama_corte")"
+  env "${tb_env[@]}" bash "$HERE/devkit-run.sh" --skill-matada '/task-fix DEVKIT-9096' /dev/null 60 DEVKIT-9096 2
+  check "DEVKIT-380: el segundo corte sube los wip" "$(git -C "$tb_dir/ws" rev-parse "$rama_corte")" \
+    "$(git -C "$tb_dir/origin.git" rev-parse "$rama_corte")"
+  : >"$tb_dir/ws/ajeno"
+  env "${tb_env[@]}" bash "$HERE/devkit-run.sh" --skill-matada '/task-fix DEVKIT-9096' /dev/null 60 DEVKIT-9096 1
+  check "DEVKIT-380: el corte no toca cambios de otra rama" "?? ajeno" \
+    "$(git -C "$tb_dir/ws" status --porcelain)"
+  rm -f "$tb_dir/ws/ajeno"
 
   # H1 del informe sobre el PR #64 (esta card): un `claude -p` ajeno de
   # verdad -no un doble de otra skill que ya haya terminado, sino uno vivo
