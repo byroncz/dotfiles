@@ -1368,6 +1368,32 @@ check_igual "respaldo: si falla, la siguiente card se lanza igual" 1 \
   "$(grep -c '^task-start DEVKIT-4' "$N/lanzamientos")"
 rm -f "$N/respaldo-falla"; : >"$N/cola-siguiente"
 
+# --- Árbol sucio al cerrar (DEVKIT-380, H6 del informe sobre el PR #190) ----
+# Misma excepción que watch.sh: los cambios sin commit en la rama de la card
+# elegida no detienen el lanzamiento; en la rama de otra card, sí.
+TCSUCIO="$CICLO/ws-sucio"
+mkdir -p "$TCSUCIO/.devkit"
+cp "$CICLO/ws/.devkit/devkit.toml" "$TCSUCIO/.devkit/"
+git init -q "$TCSUCIO"
+touch "$TCSUCIO/sin-commit.txt"
+cierre_sucio() {  # cierre_sucio <rama>
+  git -C "$TCSUCIO" symbolic-ref HEAD "refs/heads/$1"
+  tarea card-3 3 "Lista para merge" 1 "" >"$N/card-DEVKIT-3.json"
+  : >"$N/llamadas"; : >"$N/lanzamientos"; : >"$CICLO/run/watch.log"
+  env "${ciclo_env[@]}" DEVKIT_WS="$TCSUCIO" \
+    bash "$HERE/task-close.sh" DEVKIT-3 40 >/dev/null 2>&1
+}
+printf 'DEVKIT-4\n' >"$N/cola-siguiente"
+cierre_sucio feat/DEVKIT-4-a-medias
+check_igual "task-close: sucio en la rama de la card elegida, la lanza" "task-start DEVKIT-4" \
+  "$(grep '^task-start' "$N/lanzamientos")"
+cierre_sucio feat/DEVKIT-40-otra
+check_igual "task-close: sucio en la rama de otra card, no lanza" 0 \
+  "$(grep -c '^task-start' "$N/lanzamientos")"
+OUT="$CICLO/run/watch.log"
+check_log "task-close: sucio en otra rama, avisa el motivo" 'cola-40 espera: workspace sucio'
+: >"$N/cola-siguiente"
+
 # --- La siguiente card de la cola (DEVKIT-120) ------------------------------
 # lanzar_cola generaliza chain_next/task-next.sh (DEVKIT-56): en vez de mirar
 # solo las hermanas de la Épica de una card, pregunta a cola.sh por la
