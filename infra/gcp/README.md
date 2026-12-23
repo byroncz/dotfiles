@@ -171,14 +171,17 @@ Luego, dentro del contenedor, `dk --restaurar-claude`.
 ## Desmontar
 
 El orden importa. Antes, copia fuera de la VM lo que quieras conservar: el
-disco se borra con ella.
+disco se borra con ella. `destroy` borra también el bucket de respaldo con todas
+sus versiones: si quieres conservar las credenciales, cópialas antes fuera del
+proyecto de GCP y fuera de cualquier clon de git.
 
 ```sh
 PROJECT=devkit-dcz
 # En un Cloud Shell o un clon nuevo, `destroy` necesita antes el backend.
 terraform init -backend-config="bucket=$PROJECT-tfstate"
 
-# 1. Borra la VM, la regla, la subred y la red.
+# 1. Borra la VM, la regla, la subred, la red, la cuenta de servicio y el
+#    bucket de respaldo con las credenciales guardadas.
 terraform destroy -var="project_id=$PROJECT"
 
 # 2. Desvincula la facturación: desde aquí el proyecto no puede generar cargos.
