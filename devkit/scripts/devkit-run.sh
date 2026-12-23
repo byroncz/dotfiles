@@ -12002,7 +12002,8 @@ case "${1:-}" in
     # desde task-close/epic-plan no corre por el bucle, así que las repite
     # aquí en vez de perderlas. El tope duro de tiempo (DEVKIT-185) también:
     # a los SKILL_KILL segundos, `watch_long_running` mata el árbol igual que
-    # en el bucle, y este `--worker` avisa a la card sin relanzar solo.
+    # en el bucle, y este `--worker` comenta en la card y reintenta una vez;
+    # al segundo corte la bloquea (DEVKIT-380).
     cd "$WS" 2>/dev/null || exit 1
     mkdir -p "$RUN_DIR"
     prompt=${2:-} logf=${3:-} modelo=${4:-} esfuerzo=${5:-} presupuesto=${6:-} manual=${7:-} ronda=${8:--}

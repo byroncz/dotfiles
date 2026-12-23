@@ -751,8 +751,9 @@ transient_retry() {  # transient_retry <nombre> <prompt> <clave de launched o ->
 # árbol completo con `detener_arbol` -mismo mecanismo que el vigilante de
 # modo alto, DEVKIT-137- y deja una marca en `$RUN_DIR/$name.matada` con los
 # segundos corridos, antes de matar: `run_skill` la lee al volver de `wait`
-# para saber que el corte fue el tope de tiempo, no un error cualquiera, y
-# avisar a la card en vez de reintentar solo.
+# para saber que el corte fue el tope de tiempo, no un error cualquiera:
+# comenta en la card y reintenta una vez; al segundo corte la bloquea
+# (DEVKIT-380).
 watch_long_running() {  # watch_long_running <nombre> <pid>
   local name=$1 pid=$2 waited=0 alarmed=0
   while kill -0 "$pid" 2>/dev/null; do
