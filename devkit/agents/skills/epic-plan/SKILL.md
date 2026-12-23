@@ -98,10 +98,11 @@ Argumento: Clave de la Épica (`CÓDIGO-n`).
 8. Mueve la Épica a `En progreso`.
 9. Pregunta a la cola qué arranca:
    `"${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/cola.sh"`. Aplica el mismo
-   corte que el bucle: no imprime nada si hay una card en `En progreso`,
-   `Revisión automática` o `Lista para merge`, o un `task-start` vivo
-   (DEVKIT-469). Sin salida, no lances nada y termina: el bucle toma la
-   hija cuando la card que la frena quede `Hecha`. Con una Clave
+   corte que el bucle: no imprime nada si hay una card en `En progreso` o
+   `Revisión automática`, o un `task-start` vivo, ni si las hijas dependen
+   de una card sin `Hecha` (una en `Lista para merge` frena solo a las que
+   la declaran en `Depende de`). Sin salida, no lances nada y termina: el
+   bucle toma la hija cuando se libere. Con una Clave
    -normalmente, la primera hija nueva-, lánzala como proceso aparte y
    termina aquí:
    `"${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/devkit-run.sh" task-start

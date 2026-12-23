@@ -413,23 +413,14 @@ EPICAS_LOCK="${DEVKIT_EPICAS_LOCK:-$RUN_DIR/epicas.lock}"
 # variable de shell no sobrevive a un subshell descartado -el mismo motivo
 # por el que las demás cachés de este archivo son archivos, no variables.
 REPO_NAME_WITH_OWNER_CACHE="${DEVKIT_REPO_NAME_WITH_OWNER_CACHE:-$RUN_DIR/repo-name-with-owner.cache}"
-# DETALLE de la fila "(en espera)" (DEVKIT-133): mismo patrón de caché que
-# Bloqueos/Épicas, sobre `notion.sh activas` -ya la usa `--tablero`- para no
-# sumar una consulta nueva a Notion.sh. Aparte de BLOQUEOS_CACHE porque esa
-# solo trae una card "Lista para merge" si además bloquea a alguna en Lista
-# (columna "bloquea a"): una card "Lista para merge" que solo espera que el
-# humano apruebe el PR, sin frenar a nadie, no aparecería ahí.
-MERGE_TTL="${DEVKIT_MERGE_TTL:-30}"
-MERGE_CACHE="${DEVKIT_MERGE_CACHE:-$RUN_DIR/merge.cache}"
-MERGE_LOCK="${DEVKIT_MERGE_LOCK:-$RUN_DIR/merge.lock}"
 # Cuántas cards en Lista esperan o quedan fuera de la cola (DEVKIT-467), para
-# la misma fila "(en espera)": sale de `cola.sh --espera`, que cuesta una
-# llamada a Notion por dependencia, de ahí un TTL más largo que el de Merge.
+# la fila "(en espera)" (DEVKIT-133): sale de `cola.sh --espera`, que cuesta una
+# llamada a Notion por dependencia, de ahí un TTL más largo que el de Bloqueos.
 ESPERA_TTL="${DEVKIT_ESPERA_TTL:-60}"
 ESPERA_CACHE="${DEVKIT_ESPERA_CACHE:-$RUN_DIR/espera.cache}"
 ESPERA_LOCK="${DEVKIT_ESPERA_LOCK:-$RUN_DIR/espera.lock}"
-# PR en draft (DEVKIT-250): mismo patrón de caché TTL que Bloqueos/Épicas/
-# Merge, pero sobre `gh pr list`, no sobre Notion -es la única fuente de
+# PR en draft (DEVKIT-250): mismo patrón de caché TTL que Bloqueos y Épicas,
+# pero sobre `gh pr list`, no sobre Notion -es la única fuente de
 # `isDraft`, watch.sh la usa para sacar al PR del ciclo automático y Notion no
 # la guarda-. Un PR draft no debe verse como "en curso" ni como una alarma en
 # `--estado`/`--tablero`: es la señal de "todavía no", no un paso pendiente.
@@ -1555,64 +1546,13 @@ epica_de() {  # epica_de <Clave>
   printf '%s' "$linea"
 }
 
-# Trae `notion.sh activas` y escribe MERGE_CACHE; mismo patrón que
-# `_bloqueos_fetch_y_guardar`/`_epicas_fetch_y_guardar`, aparte de las dos
-# porque ninguna trae todas las cards "Lista para merge" del proyecto.
-_merge_fetch_y_guardar() {
-  local codigo activas
-  codigo=$(project_code)
-  [ -n "$codigo" ] || return 1
-  activas=$("$NOTION_BIN" activas "$codigo" 2>/dev/null) || return 1
-  printf '%s\t%s\n' "$(date +%s)" "$activas" >"$MERGE_CACHE.tmp" && mv -f "$MERGE_CACHE.tmp" "$MERGE_CACHE"
-}
-
-# Refresca MERGE_CACHE en segundo plano, mismo patrón que
-# `refrescar_bloqueos_bg`/`refrescar_epicas_bg`.
-refrescar_merge_bg() {
-  (
-    mkdir -p "$(dirname "$MERGE_CACHE")" 2>/dev/null
-    exec 8>"$MERGE_LOCK"
-    flock -n 8 || exit 0
-    _merge_fetch_y_guardar
-  ) </dev/null >/dev/null 2>&1 &
-}
-
-# Refresco síncrono de MERGE_CACHE, igual que `asegurar_bloqueos_cache`: la usa
-# `--estado` una vez antes de la primera pintura (DEVKIT-469). Con la caché
-# fría o vencida, la fila "(en espera)" diría "cola vacía" mientras la cola
-# está detenida esperando una aprobación.
-asegurar_merge_cache() {
-  if [ -s "$MERGE_CACHE" ]; then
-    local ts edad
-    IFS=$'\t' read -r ts _ <"$MERGE_CACHE"
-    edad=$(( $(date +%s) - ts ))
-    [ "$edad" -lt "$MERGE_TTL" ] && return 0
-  fi
-  mkdir -p "$(dirname "$MERGE_CACHE")" 2>/dev/null
-  { flock 8; _merge_fetch_y_guardar; } 8>"$MERGE_LOCK"
-}
-
-# Clave de la card "Lista para merge" más antigua del proyecto -la que el
-# humano tiene pendiente aprobar hace más tiempo-, o vacío si no hay caché
-# todavía o ninguna card está en ese Estado (DEVKIT-133, DETALLE de la fila
-# "(en espera)"). Mismo criterio de refresco en segundo plano que
-# `bloquea_a`/`epica_de`: nunca espera en línea a Notion.
-esperando_aprobacion() {
-  local ts activas edad
-  [ -s "$MERGE_CACHE" ] || { refrescar_merge_bg; return 0; }
-  IFS=$'\t' read -r ts activas <"$MERGE_CACHE"
-  edad=$(( $(date +%s) - ts ))
-  [ "$edad" -lt "$MERGE_TTL" ] || refrescar_merge_bg
-  jq -r '[.[] | select(.nivel == "Tarea" and .estado == "Lista para merge")] | .[0].clave // empty' \
-    <<<"$activas" 2>/dev/null
-}
-
-# Trae `cola.sh --espera` (ejecutables, retenidas y excluidas) y escribe
-# ESPERA_CACHE; mismo patrón que `_merge_fetch_y_guardar`.
+# Trae `cola.sh --espera` (ejecutables, retenidas, excluidas y la card sin
+# mergear que detiene la cola, o `-`) y escribe ESPERA_CACHE; mismo patrón que
+# `_epicas_fetch_y_guardar`.
 _espera_fetch_y_guardar() {
   local cuentas
   cuentas=$(DEVKIT_WS="$WS" DEVKIT_NOTION_BIN="$NOTION_BIN" "$COLA_BIN" --espera 2>/dev/null) || return 1
-  [[ "$cuentas" =~ ^[0-9]+$'\t'[0-9]+$'\t'[0-9]+$ ]] || return 1
+  [[ "$cuentas" =~ ^[0-9]+$'\t'[0-9]+$'\t'[0-9]+$'\t'[^$'\t']+$ ]] || return 1
   printf '%s\t%s\n' "$(date +%s)" "$cuentas" >"$ESPERA_CACHE.tmp" && mv -f "$ESPERA_CACHE.tmp" "$ESPERA_CACHE"
 }
 
@@ -1626,7 +1566,7 @@ refrescar_espera_bg() {
 }
 
 # Refresco síncrono, para que la primera pintura de `--estado` no diga "cola
-# vacía" con la caché fría (mismo motivo que `asegurar_merge_cache`).
+# vacía" con la caché fría o vencida mientras la cola está detenida.
 asegurar_espera_cache() {
   if [ -s "$ESPERA_CACHE" ]; then
     local ts edad
@@ -1638,21 +1578,27 @@ asegurar_espera_cache() {
   { flock 8; _espera_fetch_y_guardar; } 8>"$ESPERA_LOCK"
 }
 
-# DETALLE de la fila "(en espera)" sin nada que aprobar (DEVKIT-467): una cola
-# vacía por falta de trabajo ("cola vacía") no es lo mismo que una vacía
-# porque todo en Lista espera una dependencia o no pasa un filtro. Con alguna
-# card ejecutable, o sin caché todavía, queda "cola vacía" a secas. Mismo
-# criterio de refresco en segundo plano que `esperando_aprobacion`.
-detalle_cola_vacia() {
-  local ts ejecutables retenidas excluidas edad partes=""
+# DETALLE de la fila "(en espera)" según la cola. "cola detenida: esperando
+# aprobación de <Clave>" solo cuando no hay nada que tomar y lo que falta es el
+# merge de esa card (DEVKIT-474). Si no, una cola vacía por falta de trabajo
+# ("cola vacía") no es lo mismo que una vacía porque todo en Lista espera una
+# dependencia o no pasa un filtro (DEVKIT-467). Con alguna card ejecutable, o
+# sin caché todavía, queda "cola vacía" a secas. Mismo criterio de refresco en
+# segundo plano que `bloquea_a`/`epica_de`: nunca espera en línea a Notion.
+detalle_cola() {
+  local ts ejecutables retenidas excluidas frena edad partes=""
   if [ ! -s "$ESPERA_CACHE" ]; then
     refrescar_espera_bg
     echo "cola vacía"
     return 0
   fi
-  IFS=$'\t' read -r ts ejecutables retenidas excluidas <"$ESPERA_CACHE"
+  IFS=$'\t' read -r ts ejecutables retenidas excluidas frena <"$ESPERA_CACHE"
   edad=$(( $(date +%s) - ts ))
   [ "$edad" -lt "$ESPERA_TTL" ] || refrescar_espera_bg
+  if [ -n "$frena" ] && [ "$frena" != - ]; then
+    echo "cola detenida: esperando aprobación de $frena"
+    return 0
+  fi
   if [ "$ejecutables" -eq 0 ]; then
     case "$retenidas" in
       0) ;;
@@ -1683,7 +1629,7 @@ _draft_fetch_y_guardar() {
 }
 
 # Refresca DRAFT_CACHE en segundo plano, mismo patrón que
-# `refrescar_bloqueos_bg`/`refrescar_epicas_bg`/`refrescar_merge_bg`.
+# `refrescar_bloqueos_bg`/`refrescar_epicas_bg`.
 refrescar_draft_bg() {
   (
     mkdir -p "$(dirname "$DRAFT_CACHE")" 2>/dev/null
@@ -3730,11 +3676,9 @@ arranque_bucle_ts() {  # arranque_bucle_ts <watch.log>
 # parado" en vez de "cola vacía"/"cola detenida: ...", que daría a entender que
 # el sistema sigue esperando trabajo.
 #
-# Con una card en `Lista para merge`, `cola.sh` no entrega ninguna otra
-# (DEVKIT-469): DETALLE lo dice con su Clave, "cola detenida: esperando
-# aprobación de <Clave>", para que no se confunda con "cola vacía". Sin eso,
-# `detalle_cola_vacia` distingue la cola sin trabajo de la cola donde todo
-# espera (DEVKIT-467).
+# Sin nada de lo de arriba, `detalle_cola` distingue la cola sin trabajo de la
+# cola donde todo espera una dependencia (DEVKIT-467) o el merge de una card
+# (DEVKIT-474).
 #
 # <motivo> (DEVKIT-269): con el bucle vivo y la cola con cards, `watch.sh`
 # puede no tomarlas por un motivo que solo deja en watch.log, una vez
@@ -3780,7 +3724,7 @@ motivo_espera_cola() {  # motivo_espera_cola <watch.log>
 }
 
 fila_en_espera() {  # fila_en_espera <watch.log> <ahora epoch> [bucle_texto]
-  local wlog=$1 ahora=$2 bucle_texto=${3:-} t0 edad detalle clave_merge motivo
+  local wlog=$1 ahora=$2 bucle_texto=${3:-} t0 edad detalle motivo
   t0=$(ultima_actividad_ts "$wlog") || t0=$(arranque_bucle_ts "$wlog") || return 1
   [ -n "$t0" ] || return 1
   edad=$((ahora - t0))
@@ -3789,12 +3733,7 @@ fila_en_espera() {  # fila_en_espera <watch.log> <ahora epoch> [bucle_texto]
   elif motivo=$(motivo_espera_cola "$wlog") && [ -n "$motivo" ]; then
     detalle=$motivo
   else
-    clave_merge=$(esperando_aprobacion)
-    if [ -n "$clave_merge" ]; then
-      detalle="cola detenida: esperando aprobación de $clave_merge"
-    else
-      detalle=$(detalle_cola_vacia)
-    fi
+    detalle=$(detalle_cola)
   fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "(en espera)" - bucle "$(hace "$edad")" "en espera" "$detalle" - "$(hace "$edad")" - -
@@ -9498,44 +9437,33 @@ FIN
   check "ultima_actividad_ts: sin ningún cierre todavía, vacío (rc=1)" 1 \
     "$(ultima_actividad_ts "$espera_solo_arranque/watch.log" >/dev/null 2>&1; echo $?)"
 
-  local merge_vacio merge_con merge_digitos
-  merge_vacio="$tmp/merge-vacio"
-  mkdir -p "$merge_vacio"
-  printf '%s\t%s\n' "$(date +%s)" '[]' >"$merge_vacio/merge.cache"
-  check "esperando_aprobacion: sin cards Lista para merge, vacío" "" \
-    "$(MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" esperando_aprobacion)"
-  merge_con="$tmp/merge-con"
-  mkdir -p "$merge_con"
-  printf '%s\t%s\n' "$(date +%s)" \
-    '[{"clave":"DEVKIT-40","estado":"En progreso","tipo":"feature","nivel":"Tarea","pr":""},{"clave":"DEVKIT-30","estado":"Lista para merge","tipo":"bug","nivel":"Tarea","pr":"https://github.com/o/r/pull/3"}]' \
-    >"$merge_con/merge.cache"
-  check "esperando_aprobacion: la Clave en Lista para merge" "DEVKIT-30" \
-    "$(MERGE_CACHE="$merge_con/merge.cache" MERGE_LOCK="$merge_con/merge.lock" esperando_aprobacion)"
-
-  merge_digitos="$tmp/merge-digitos"
-  mkdir -p "$merge_digitos"
-  printf '%s\t%s\n' "$(date +%s)" \
-    '[{"clave":"DEVKIT-97","estado":"Lista para merge","tipo":"bug","nivel":"Tarea","pr":""},{"clave":"DEVKIT-133","estado":"Lista para merge","tipo":"feature","nivel":"Tarea","pr":""}]' \
-    >"$merge_digitos/merge.cache"
-  check "esperando_aprobacion: la más antigua, no la que ordena antes como texto" "DEVKIT-97" \
-    "$(MERGE_CACHE="$merge_digitos/merge.cache" MERGE_LOCK="$merge_digitos/merge.lock" esperando_aprobacion)"
+  # ESPERA_CACHE de `cola.sh --espera`: sin nada que la detenga, y detenida
+  # por DEVKIT-30, en Lista para merge (DEVKIT-474).
+  local espera_vacia espera_frena
+  espera_vacia="$tmp/espera-vacia.cache"
+  printf '%s\t0\t0\t0\t-\n' "$(date +%s)" >"$espera_vacia"
+  espera_frena="$tmp/espera-frena.cache"
+  printf '%s\t0\t1\t0\tDEVKIT-30\n' "$(date +%s)" >"$espera_frena"
 
   check "fila_en_espera: HACE y DURÓ iguales, desde el último terminado (15m)" "15m|15m|en espera|cola vacía" \
-    "$(MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+    "$(ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
         fila_en_espera "$espera_est/watch.log" "$espera_ahora" | awk -F'\t' '{print $4"|"$8"|"$5"|"$6}')"
   check "fila_en_espera: DETALLE con la cola detenida y la Clave que espera" \
     "cola detenida: esperando aprobación de DEVKIT-30" \
-    "$(MERGE_CACHE="$merge_con/merge.cache" MERGE_LOCK="$merge_con/merge.lock" \
+    "$(ESPERA_CACHE="$espera_frena" ESPERA_LOCK="$espera_frena.lock" \
         fila_en_espera "$espera_est/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
   # DEVKIT-467: con la cola sin nada ejecutable, DETALLE dice cuántas esperan.
   local ret_est="$tmp/en-espera-retenidas"
   mkdir -p "$ret_est"
-  detalle_con_cuentas() {  # detalle_con_cuentas <ejecutables> <retenidas> <excluidas>
-    printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$@" >"$ret_est/espera.cache"
+  detalle_con_cuentas() {  # detalle_con_cuentas <ejecutables> <retenidas> <excluidas> [Clave que frena]
+    printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$1" "$2" "$3" "${4:--}" >"$ret_est/espera.cache"
     ESPERA_CACHE="$ret_est/espera.cache" ESPERA_LOCK="$ret_est/espera.lock" \
-      MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
       fila_en_espera "$espera_est/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}'
   }
+  check "fila_en_espera: retenida por una card sin mergear, la nombra" \
+    "cola detenida: esperando aprobación de DEVKIT-30" "$(detalle_con_cuentas 0 1 0 DEVKIT-30)"
+  check "fila_en_espera: con trabajo que tomar no dice cola detenida" "cola vacía" \
+    "$(detalle_con_cuentas 1 1 0)"
   check "fila_en_espera: dos retenidas, las cuenta en vez de cola vacía a secas" \
     "cola vacía: 2 retenidas por dependencia (ver dk --cola)" "$(detalle_con_cuentas 0 2 0)"
   check "fila_en_espera: una retenida y una excluida" \
@@ -9544,23 +9472,23 @@ FIN
   check "fila_en_espera: sin nada en Lista, cola vacía" "cola vacía" "$(detalle_con_cuentas 0 0 0)"
   check "fila_en_espera: con una ejecutable no anuncia retenidas" "cola vacía" "$(detalle_con_cuentas 1 2 0)"
   local cola_cuentas="$tmp/cola-cuentas"
-  printf '#!/usr/bin/env bash\n[ "$1" = --espera ] && printf "0\\t3\\t0\\n"\n' >"$cola_cuentas"
+  printf '#!/usr/bin/env bash\n[ "$1" = --espera ] && printf "0\\t3\\t0\\tDEVKIT-30\\n"\n' >"$cola_cuentas"
   chmod +x "$cola_cuentas"
-  check "asegurar_espera_cache: caché fría, la llena con cola.sh --espera" "0 3 0" \
+  check "asegurar_espera_cache: caché fría, la llena con cola.sh --espera" "0 3 0 DEVKIT-30" \
     "$(COLA_BIN="$cola_cuentas" ESPERA_CACHE="$ret_est/fria.cache" ESPERA_LOCK="$ret_est/fria.lock" \
         asegurar_espera_cache; cut -f2- "$ret_est/fria.cache" | tr '\t' ' ')"
 
   check "fila_en_espera: columna PR (10.º campo) en -, no vacía" "-" \
-    "$(MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+    "$(ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
         fila_en_espera "$espera_est/watch.log" "$espera_ahora" | awk -F'\t' '{print $10}')"
   check "fila_en_espera: sin watch.log, vacío (rc=1)" 1 \
     "$(fila_en_espera "$tmp/en-espera-inexistente/watch.log" "$espera_ahora" >/dev/null 2>&1; echo $?)"
   check "fila_en_espera: DETALLE bucle parado con el bucle MUERTO, no cola vacía" "bucle parado" \
-    "$(MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+    "$(ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
         fila_en_espera "$espera_est/watch.log" "$espera_ahora" 'bucle: MUERTO, no encuentro watch.sh en ps' \
         | awk -F'\t' '{print $6}')"
   check "fila_en_espera: DETALLE bucle parado con SIN SEÑAL, ni con card esperando aprobación" "bucle parado" \
-    "$(MERGE_CACHE="$merge_con/merge.cache" MERGE_LOCK="$merge_con/merge.lock" \
+    "$(ESPERA_CACHE="$espera_frena" ESPERA_LOCK="$espera_frena.lock" \
         fila_en_espera "$espera_est/watch.log" "$espera_ahora" 'bucle: SIN SEÑAL hace 10m' \
         | awk -F'\t' '{print $6}')"
 
@@ -9627,63 +9555,63 @@ FIN2
     >>"$motivo_est/reinicio/watch.log"
   check "fila_en_espera: DETALLE muestra el motivo de workspace sucio, no cola vacía" \
     "workspace sucio: M .devkit/devkit.toml" \
-    "$(MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+    "$(ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
         fila_en_espera "$motivo_est/sucio/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
   check "fila_en_espera: el motivo gana a cola detenida" \
     "workspace sucio: M .devkit/devkit.toml" \
-    "$(MERGE_CACHE="$merge_con/merge.cache" MERGE_LOCK="$merge_con/merge.lock" \
+    "$(ESPERA_CACHE="$espera_frena" ESPERA_LOCK="$espera_frena.lock" \
         fila_en_espera "$motivo_est/sucio/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
   check "fila_en_espera: el motivo no cambia HACE (sigue desde el último cierre, 15m)" 15m \
-    "$(MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+    "$(ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
         fila_en_espera "$motivo_est/sucio/watch.log" "$espera_ahora" | awk -F'\t' '{print $4}')"
   check "fila_en_espera: DETALLE muestra el motivo de modo pausa" \
     "modo pausa: no se toma la siguiente card de la cola hasta reanudar" \
-    "$(MODO_FILE="$motivo_modo" MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+    "$(MODO_FILE="$motivo_modo" ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
         fila_en_espera "$motivo_est/pausa/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
   check "fila_en_espera: modo pausa ya reanudado, vuelve a cola vacía" "cola vacía" \
-    "$(MODO_FILE="$motivo_est/no-existe" MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+    "$(MODO_FILE="$motivo_est/no-existe" ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
         fila_en_espera "$motivo_est/pausa/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
   check "fila_en_espera: modo pausa sin ninguna línea de aviso en el log, igual lo muestra" \
     "modo pausa: no se toma la siguiente card de la cola hasta reanudar" \
-    "$(MODO_FILE="$motivo_modo" MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+    "$(MODO_FILE="$motivo_modo" ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
         fila_en_espera "$espera_est/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
   check "fila_en_espera: modo alto también muestra su motivo, no cola vacía" \
     "modo alto: no se toma la siguiente card de la cola hasta reanudar" \
-    "$(MODO_FILE="$motivo_alto" MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+    "$(MODO_FILE="$motivo_alto" ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
         fila_en_espera "$espera_est/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
   check "fila_en_espera: motivo seguido de task-close y otros cierres (merge), sigue vigente" \
     "workspace sucio: M .devkit/devkit.toml" \
-    "$(MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+    "$(ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
         fila_en_espera "$motivo_est/merge/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
   check "fila_en_espera: motivo anterior a cola-<n> terminado (lanzar_cola), se ignora" "cola vacía" \
-    "$(MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+    "$(ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
         fila_en_espera "$motivo_est/cola-terminado/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
   check "fila_en_espera: motivo anterior a cola-<n> falló (lanzar_cola), se ignora" "cola vacía" \
-    "$(MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+    "$(ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
         fila_en_espera "$motivo_est/cola-fallo/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
   check "fila_en_espera: motivo anterior a un lanzamiento posterior, se ignora (cola vacía)" "cola vacía" \
-    "$(MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+    "$(ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
         fila_en_espera "$motivo_est/lanzado/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
   check "fila_en_espera: motivo anterior a un reinicio del bucle, se ignora (cola vacía)" "cola vacía" \
-    "$(MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+    "$(ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
         fila_en_espera "$motivo_est/reinicio/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
   check "fila_en_espera: motivo anterior a cola-<n> sin cards, se ignora (cola vacía)" "cola vacía" \
-    "$(MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+    "$(ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
         fila_en_espera "$motivo_est/sin-cards/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
   check "fila_en_espera: motivo anterior a cola-<n> sin cards, vuelve a cola detenida" \
     "cola detenida: esperando aprobación de DEVKIT-30" \
-    "$(MERGE_CACHE="$merge_con/merge.cache" MERGE_LOCK="$merge_con/merge.lock" \
+    "$(ESPERA_CACHE="$espera_frena" ESPERA_LOCK="$espera_frena.lock" \
         fila_en_espera "$motivo_est/sin-cards/watch.log" "$espera_ahora" | awk -F'\t' '{print $6}')"
   check "fila_en_espera: bucle MUERTO con un motivo en el log, sigue bucle parado" "bucle parado" \
-    "$(MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+    "$(ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
         fila_en_espera "$motivo_est/sucio/watch.log" "$espera_ahora" 'bucle: MUERTO, no encuentro watch.sh en ps' \
         | awk -F'\t' '{print $6}')"
   check "fila_en_espera: bucle SIN SEÑAL con un motivo en el log, sigue bucle parado" "bucle parado" \
-    "$(MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+    "$(ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
         fila_en_espera "$motivo_est/pausa/watch.log" "$espera_ahora" 'bucle: SIN SEÑAL hace 10m' \
         | awk -F'\t' '{print $6}')"
   check "fila_en_espera: ESTADO sigue siendo \"en espera\" (ámbar) con motivo" "en espera|ambar" \
-    "$(MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+    "$(ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
         fila_en_espera "$motivo_est/sucio/watch.log" "$espera_ahora" \
         | awk -F'\t' '{print $5}' | { read -r e; printf '%s|%s' "$e" "$(color_de_estado_fila "$e")"; })"
 
@@ -9692,7 +9620,7 @@ FIN2
   chmod +x "$pslist_espera"
   salida_espera=$(PS_BIN="$pslist_espera" LOCK="$espera_est/skill.lock" CLAUDE_BIN="$doble" \
       CUOTA_CACHE="$tmp/cuota-espera/cuota.cache" CUOTA_LOCK="$tmp/cuota-espera/cuota.lock" \
-      MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+      ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
       DEVKIT_AHORA="$espera_ahora" WATCH_LOG="$espera_est/watch.log" mostrar_estado)
   # Última línea de la tabla, antes del bloque Consumo que `mostrar_estado`
   # agrega siempre después de una línea en blanco (DEVKIT-62).
@@ -9705,13 +9633,13 @@ FIN2
   check "--estado con un motivo de espera: DETALLE lo muestra en la fila (en espera)" si \
     "$(PS_BIN="$pslist_espera" LOCK="$espera_est/skill.lock" CLAUDE_BIN="$doble" \
         CUOTA_CACHE="$tmp/cuota-motivo/cuota.cache" CUOTA_LOCK="$tmp/cuota-motivo/cuota.lock" \
-        MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+        ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
         DEVKIT_AHORA="$espera_ahora" WATCH_LOG="$motivo_est/sucio/watch.log" mostrar_estado \
         | grep '(en espera)' | grep -qF 'workspace sucio: M .devkit/devkit.toml' && echo si || echo no)"
   check "--estado con una skill en curso: sin fila (en espera)" no \
     "$(PS_BIN="$pslist" LOCK="$est/skill.lock" CLAUDE_BIN="$doble" \
         CUOTA_CACHE="$tmp/cuota-con-curso/cuota.cache" CUOTA_LOCK="$tmp/cuota-con-curso/cuota.lock" \
-        MERGE_CACHE="$merge_vacio/merge.cache" MERGE_LOCK="$merge_vacio/merge.lock" \
+        ESPERA_CACHE="$espera_vacia" ESPERA_LOCK="$espera_vacia.lock" \
         DEVKIT_AHORA="$ahora" WATCH_LOG="$est/watch.log" mostrar_estado \
         | grep -qF '(en espera)' && echo si || echo no)"
 
@@ -12055,7 +11983,6 @@ $card_md"
     # --todo (DEVKIT-97) desactiva el recorte de la tabla al alto de la
     # terminal, en cualquier posición junto a --seguir/--foto.
     case " ${2:-} ${3:-} " in *" --todo "*) export DEVKIT_ESTADO_TODO=1 ;; esac
-    asegurar_merge_cache
     asegurar_espera_cache
     # DEVKIT-256: en una tty, `--estado` a secas (o con --seguir, que sigue
     # aceptado como sinónimo sin aviso) entra en seguimiento por defecto;

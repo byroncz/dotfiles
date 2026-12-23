@@ -2524,7 +2524,7 @@ check_igual "H6: atender_fix corta en alto sin consultar el PR ni reintentar" 1 
 check_igual "H6: atender_fix también desmarca la clave que ya había puesto caso_fix" "" \
   "$(grep -xF 'fix:9:abc1234' "$FIX_ALTO/run/launched" 2>/dev/null)"
 
-# --- Cola detenida esperando aprobación: aviso y alarma (DEVKIT-470) --------
+# --- Card esperando aprobación: aviso y alarma (DEVKIT-470) -----------------
 # `pr.json` es el PR simulado; `pr comment` le agrega el comentario, así cada
 # proceso nuevo ve lo que el anterior publicó, como en GitHub.
 ESPERA=$(mktemp -d -p "$TMP")
@@ -2578,20 +2578,20 @@ espera_pasada() {
     bash "$WATCH" "${@:---espera-aprobacion}" >>"$ESPERA/watch.log" 2>&1
 }
 avisos() { cat "$ESPERA/comentarios" 2>/dev/null | grep -c 'devkit-espera'; }
-alarmas() { grep -cE 'ALARMA: cola detenida [0-9]+ min esperando aprobación de DEVKIT-90$' "$ESPERA/watch.log" 2>/dev/null || true; }
+alarmas() { grep -cE 'ALARMA: DEVKIT-90 lleva [0-9]+ min esperando aprobación$' "$ESPERA/watch.log" 2>/dev/null || true; }
 hace_horas() { date -u -d "$1 hours ago" +%FT%TZ; }
 
 espera_limpiar; espera_activas "Lista para merge"; espera_pr "$(hace_horas 2)"
 espera_pasada
-check_igual "espera: la cola detenida avisa en el PR" 1 "$(avisos)"
+check_igual "espera: la card sin aprobar avisa en el PR" 1 "$(avisos)"
 check_igual "espera: el aviso menciona al revisor y nombra la card" \
-  "@humano La cola del devkit está detenida: **DEVKIT-90** espera tu aprobación." \
+  "@humano El devkit espera tu aprobación de **DEVKIT-90**." \
   "$(head -1 "$ESPERA/comentarios")"
 check_igual "espera: el aviso trae el enlace del PR" 1 \
   "$(grep -cF "Aprueba el PR: $ESPERA_URL" "$ESPERA/comentarios")"
 check_igual "espera: pasado el umbral, queda la alarma" 1 "$(alarmas)"
 check_igual "espera: la alarma cuenta los minutos desde el informe" 1 \
-  "$(grep -cE 'cola detenida 12[0-9] min' "$ESPERA/watch.log")"
+  "$(grep -cE 'DEVKIT-90 lleva 12[0-9] min' "$ESPERA/watch.log")"
 espera_pasada
 check_igual "espera: la pasada siguiente no repite el aviso" 1 "$(avisos)"
 check_igual "espera: la pasada siguiente no repite la alarma" 1 "$(alarmas)"
@@ -2623,7 +2623,7 @@ espera_limpiar; espera_activas "Revisión automática"; espera_pr "$(hace_horas 
 check_igual "espera: sin cards en Lista para merge, nada" "0 0" "$(avisos) $(alarmas)"
 
 espera_limpiar; espera_activas "Lista para merge"; printf pausa >"$ESPERA/run/modo"; espera_pasada
-check_igual "espera: en pausa la cola no espera una aprobación: nada" "0 0" "$(avisos) $(alarmas)"
+check_igual "espera: en pausa no se pide ninguna aprobación" "0 0" "$(avisos) $(alarmas)"
 
 espera_limpiar; espera_pr "$(hace_horas 0)"; espera_pasada
 check_igual "espera: recién aprobado por el revisor, avisa sin alarma" "1 0" "$(avisos) $(alarmas)"

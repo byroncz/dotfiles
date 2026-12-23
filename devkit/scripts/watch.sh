@@ -39,9 +39,9 @@
 # toca la card. Al dejar de ser draft (`gh pr ready`), la siguiente pasada lo
 # toma como un head cualquiera sin informe. Ver `atender_draft`, más abajo.
 #
-# cola.sh no entrega ninguna card mientras otra esté en `Lista para merge`
-# (DEVKIT-469): la siguiente arranca cuando esa queda `Hecha`, para que su
-# rama nazca de un `main` que ya la contiene. Se llama al merge
+# Una card en `Lista para merge` retiene solo a las que dependen de ella
+# (DEVKIT-474): cola.sh las entrega cuando queda `Hecha`, y el resto sigue
+# corriendo mientras tanto. Se llama al merge
 # (`task-close.sh`), tras el OK del revisor y, desde DEVKIT-120, en cada
 # pasada del sondeo sin nada en curso, así que cualquier card libre en Lista
 # arranca sola, no solo las hijas de una Épica en curso: `lanzar_cola`, más
@@ -134,12 +134,12 @@
 # (origen=bucle): ..." que `devkit-run --estado` usa para mostrarlo en curso
 # aunque su `claude -p` todavía no exista.
 #
-# Sexta alarma y aviso al humano (DEVKIT-470): con una card en `Lista para
-# merge` la cola no entrega ninguna otra (DEVKIT-469), así que sin una persona
-# no avanza. En cada pasada en modo trabajo, `avisar_espera_aprobacion` comenta
+# Sexta alarma y aviso al humano (DEVKIT-470): una card en `Lista para merge`
+# y las que dependen de ella (DEVKIT-474) no avanzan sin una persona. En cada
+# pasada en modo trabajo, `avisar_espera_aprobacion` comenta
 # en el PR mencionando al revisor -GitHub lo notifica fuera de la VM- una sola
 # vez por episodio, y pasados `DEVKIT_WATCH_APPROVAL_AGE` segundos (1800 por
-# defecto) deja "ALARMA: cola detenida N min esperando aprobación de <Clave>".
+# defecto) deja "ALARMA: <Clave> lleva N min esperando aprobación".
 # Un episodio es un informe `devkit-review` sin aprobar: el marcador
 # `devkit-espera` posterior a él dice que ya se avisó.
 #
@@ -1116,7 +1116,7 @@ check_orphan_branch() {
   fi
 }
 
-# --- Aviso de cola detenida esperando aprobación (DEVKIT-470) ----------------
+# --- Aviso de card esperando aprobación (DEVKIT-470) -------------------------
 
 # A quién mencionar: `reviewer` de .devkit/devkit.toml o el dueño del repo si
 # es una persona, la misma regla con la que review-publish.sh pide el review.
@@ -1162,10 +1162,10 @@ atender_espera() {  # atender_espera <Clave> <url del PR>
 
   if [ "$aviso" = - ]; then
     revisor=$(revisor_humano)
-    cuerpo="${revisor:+@$revisor }La cola del devkit está detenida: **$clave** espera tu aprobación.
+    cuerpo="${revisor:+@$revisor }El devkit espera tu aprobación de **$clave**.
 
 Aprueba el PR: $url
-Ninguna otra card arranca hasta que se mergee.
+Las cards que dependen de ella no arrancan hasta que se mergee.
 
 <!-- devkit-espera -->"
     if gh pr comment "$url" --body "$cuerpo" >/dev/null 2>&1; then
@@ -1186,13 +1186,12 @@ Ninguna otra card arranca hasta que se mergee.
   lkey="espera-alarma:$url:$informe"
   launched "$lkey" && return 0
   mark "$lkey"
-  log "ALARMA: cola detenida $((edad / 60)) min esperando aprobación de $clave"
+  log "ALARMA: $clave lleva $((edad / 60)) min esperando aprobación"
 }
 
-# Cada card en Lista para merge del proyecto, el mismo corte que aplica
-# cola.sh (DEVKIT-469). Solo en modo trabajo: en pausa o en alto la cola está
-# detenida por decisión del humano. Sin Notion no avisa; cola.sh ya deja su
-# alarma por lo mismo en esta pasada.
+# Cada card en Lista para merge del proyecto. Solo en modo trabajo: en pausa o
+# en alto la cola está detenida por decisión del humano. Sin Notion no avisa;
+# cola.sh ya deja su alarma por lo mismo en esta pasada.
 avisar_espera_aprobacion() {
   local codigo activas clave url
   [ "$(modo_actual)" = trabajo ] && [ -n "$BOT" ] || return 0
@@ -1501,7 +1500,7 @@ arrastrar_hijas() {  # arrastrar_hijas <n>
 # medio.
 #
 # Idempotente: `cola.sh` (sin argumento) no devuelve nada si ya hay una card
-# `En progreso`, `Revisión automática` o `Lista para merge` en el proyecto, o
+# `En progreso` o `Revisión automática` en el proyecto, o
 # un `task-start` vivo para una card en `Lista` -la guarda vive en cola.sh, no
 # aquí-, así que dos llamadas seguidas no lanzan dos veces.
 #
@@ -1913,7 +1912,7 @@ pasada() {
 #   --pasada-n <n>          <n> pasadas seguidas en el mismo proceso, para
 #                           probar que el aviso de modo pausa sale una sola
 #                           vez y no en cada una (DEVKIT-137)
-#   --espera-aprobacion     el aviso y la alarma de cola detenida esperando una
+#   --espera-aprobacion     el aviso y la alarma de una card esperando una
 #                           aprobación (DEVKIT-470), sin el resto de la pasada
 # Los tres primeros se apoyan en DEVKIT_CLAUDE_BIN y DEVKIT_RUN_DIR; los
 # siguientes, en un `gh` de mentira en PATH y DEVKIT_TASK_CLOSE_BIN,
