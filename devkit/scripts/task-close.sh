@@ -29,6 +29,7 @@ NOTION="${DEVKIT_NOTION_BIN:-$HERE/notion.sh}"
 DEVKIT_RUN="${DEVKIT_RUN_BIN:-$HERE/devkit-run.sh}"
 COLA="${DEVKIT_COLA_BIN:-$HERE/cola.sh}"
 TASK_DOCUMENT="${DEVKIT_TASK_DOCUMENT_BIN:-$HERE/task-document.sh}"
+RESPALDO="${DEVKIT_RESPALDO_BIN:-$HERE/claude-respaldo.sh}"
 GH="${DEVKIT_GH_BIN:-gh}"
 LOCK="${DEVKIT_LOCK:-$RUN_DIR/skill.lock}"
 WATCH_LOG="${DEVKIT_WATCH_LOG:-$RUN_DIR/watch.log}"
@@ -107,6 +108,20 @@ lanzar_cola() {  # lanzar_cola <n>
     "$(date +%FT%T%:z)" "$n" "$rc" "$RUN_DIR" "$n" >>"$WATCH_LOG"
 }
 
+# Respaldo de las credenciales de Claude en GCS (DEVKIT-479): lo último del
+# cierre. Va antes de `lanzar_cola`, que arranca otro Claude, pero puede haber
+# uno activo (`cerrar_epica` deja task-document en segundo plano y el bucle de
+# merges corre en paralelo con las skills): lo que protege el respaldo es que
+# `claude-respaldo.sh` valida la copia como JSON antes de subirla. Un fallo se
+# registra en watch.log y no cambia la salida del script: un respaldo no rompe
+# el ciclo.
+respaldar() {
+  local out
+  out=$("$RESPALDO" subir 2>&1) || out="falló el respaldo de Claude :: $out"
+  printf '%s task-close.sh %s %s\n' "$(date +%FT%T%:z)" "$clave" \
+    "$(printf '%s' "$out" | tr '\n' ' ')" >>"$WATCH_LOG"
+}
+
 clave="${1:-}"
 pr_arg="${2:-}"
 if [ -z "$clave" ]; then
@@ -156,6 +171,7 @@ cerrar_epica() {  # cerrar_epica <page_id> <Clave>
 if [ "$nivel" = "Épica" ]; then
   cerrar_epica "$id" "$clave"
   rc=$?
+  [ "$rc" -ne 0 ] || respaldar
   [ "$rc" -eq 2 ] && rc=0
   exit "$rc"
 fi
@@ -305,6 +321,8 @@ if [ -n "$padre" ]; then
     [ "$epica_rc" -eq 2 ] && epica_rc=0
   fi
 fi
+
+respaldar
 
 # --- La siguiente card de la cola (DEVKIT-119/DEVKIT-120) -------------------
 # cola.sh mira el proyecto entero, no solo las hermanas de la Épica de esta

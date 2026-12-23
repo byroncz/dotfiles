@@ -27,6 +27,9 @@ export DEVKIT_RUN_DIR="$TMP/run" DEVKIT_WS="$TMP"
 printf '#!/usr/bin/env bash\nexit 1\n' >"$TMP/notion-caido"
 chmod +x "$TMP/notion-caido"
 export DEVKIT_NOTION_BIN="$TMP/notion-caido"
+# Ningún task-close.sh de estas pruebas respalda las credenciales reales del
+# contenedor en GCS (DEVKIT-479). El bloque "ciclo" lo cambia por un doble.
+export DEVKIT_RESPALDO_BIN=true
 # devkit-run.sh prueba con `claude mcp list` que Notion está conectada antes
 # de lanzar, y arranca el `claude -p` con el entorno reducido a una lista
 # blanca (DEVKIT-65). Los dobles de `claude` de este archivo no entienden
@@ -1255,6 +1258,38 @@ printf 'Pendientes de definir\n' >"$N/criterios-epica-1.txt"
 env "${ciclo_env[@]}" bash "$HERE/task-close.sh" DEVKIT-3 40 >/dev/null 2>&1
 check_igual "task-close: Épica sin criterios no se cierra" "0 1" \
   "$(grep -c '^set epica-1' "$N/llamadas") $(grep -c '^comentar epica-1 Sus hijas terminaron' "$N/llamadas")"
+
+# --- Respaldo de las credenciales de Claude al cerrar (DEVKIT-479) ----------
+# El doble anota con qué se llamó y cuántos comentarios llevaba ya el PR: el
+# respaldo es lo último del cierre, después del marcador devkit-closed.
+# `$FAKE_NOTION/respaldo-falla` simula que GCS no responde.
+cat >"$CICLO/respaldo.sh" <<'FIN'
+#!/usr/bin/env bash
+printf '%s %s\n' "$*" "$(grep -c devkit-closed "$FAKE_GH/comentarios")" >>"$FAKE_NOTION/respaldo-llamadas"
+[ ! -f "$FAKE_NOTION/respaldo-falla" ] || { echo "respaldo-claude: no se pudo subir" >&2; exit 1; }
+echo "respaldo-claude: subido"
+FIN
+chmod +x "$CICLO/respaldo.sh"
+respaldo_cierre() {  # cierra DEVKIT-3 de nuevo; deja la salida en $CICLO/respaldo.log
+  tarea card-3 3 "Lista para merge" 1 "" >"$N/card-DEVKIT-3.json"
+  : >"$N/llamadas"; : >"$N/lanzamientos"; : >"$N/respaldo-llamadas"
+  : >"$CICLO/gh/comentarios"; : >"$CICLO/run/watch.log"
+  env "${ciclo_env[@]}" DEVKIT_RESPALDO_BIN="$CICLO/respaldo.sh" \
+    bash "$HERE/task-close.sh" DEVKIT-3 40 >"$CICLO/respaldo.log" 2>&1
+}
+OUT="$CICLO/run/watch.log"
+printf 'DEVKIT-4\n' >"$N/cola-siguiente"
+respaldo_cierre
+check_igual "respaldo: task-close sube tras cerrar, una sola vez" "subir 1" \
+  "$(cat "$N/respaldo-llamadas")"
+check_log "respaldo: queda en watch.log" 'task-close.sh DEVKIT-3 respaldo-claude: subido'
+: >"$N/respaldo-falla"
+respaldo_cierre
+check_igual "respaldo: si falla, el cierre sale con 0" 0 $?
+check_log "respaldo: el fallo queda registrado" 'falló el respaldo de Claude :: respaldo-claude: no se pudo subir'
+check_igual "respaldo: si falla, la siguiente card se lanza igual" 1 \
+  "$(grep -c '^task-start DEVKIT-4' "$N/lanzamientos")"
+rm -f "$N/respaldo-falla"; : >"$N/cola-siguiente"
 
 # --- La siguiente card de la cola (DEVKIT-120) ------------------------------
 # lanzar_cola generaliza chain_next/task-next.sh (DEVKIT-56): en vez de mirar
