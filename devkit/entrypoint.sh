@@ -7,13 +7,16 @@
 #    2. Identidad git  -> antes de clonar.
 #    3. Template       -> las skills y AGENTS.md salen de aquí.
 #    4. Workspace      -> clonar el proyecto si no existe.
+#       Credenciales   -> restaurar desde GCS las de Claude que falten
+#                         (DEVKIT-479), antes de que Claude arranque.
 #       Arranque       -> `.devkit/setup.sh` del proyecto, si existe (DEVKIT-451).
 #                         Bajo timeout; un fallo avisa y el arranque sigue.
 #    5. Template       -> avisa si el repo pide otra versión que la de la imagen.
 #    6. Sandbox        -> restaurar desde Dropbox ANTES de sincronizar hacia
 #                         Dropbox. Un sync desde un directorio vacío borraría
 #                         el respaldo. El marcador .restored lo impide.
-#    7. Claude         -> settings y plugins por proyecto, editor VS Code.
+#    7. Claude         -> settings y plugins por proyecto. El editor VS Code
+#                         está apagado (DEVKIT-461).
 #    8. Bucles         -> sync del sandbox y vigilancia de PRs mergeados.
 #
 #  Variables (vienen de devkit.env vía compose):
@@ -176,6 +179,15 @@ printf 'export DEVKIT_SCRIPTS_DIR=%q\n' "$SCRIPTS_DIR" >> "$ENV_FILE"
 # la copia de la imagen, vieja en modo dev (DEVKIT-55).
 export DEVKIT_SCRIPTS_DIR="$SCRIPTS_DIR"
 
+# Credenciales de Claude (DEVKIT-479). Aquí y no en una skill: un `claude` ya
+# abierto no puede reemplazar el directorio que está usando. Antes de setup.sh,
+# de `claude plugin list` (crea un .claude.json vacío) y de los bucles. Solo
+# escribe lo que falta: con los archivos en el volumen no toca ni la red.
+if [ -f "$SCRIPTS_DIR/claude-respaldo.sh" ]; then
+  bash "$SCRIPTS_DIR/claude-respaldo.sh" restaurar \
+    || warn "credenciales de Claude sin restaurar; el contenedor arranca igual"
+fi
+
 # /opt/devkit/image es la copia del template con la que se construyó la imagen.
 # Lo que está ahí (Dockerfile, zsh, proxy, vscode) no se refresca al
 # arrancar, a diferencia de entrypoint.sh y scripts/: si difiere del workspace,
@@ -313,8 +325,16 @@ fi
 # como variable de entorno (ver la entrada de Documentación "Arquitectura del
 # devkit" (Notion), sección 8.1). Sin él no se inventa un token: el editor
 # simplemente no arranca.
+#
+# DEVKIT-461: el editor se retiró del template y ya no se lanza. Su código sigue
+# aquí hasta que lo borren las cards siguientes. Con EDITOR_ACTIVO=1 vuelve a
+# arrancar; para alcanzarlo desde el Mac hay que descomentar además su puerto en
+# compose.yaml.
+EDITOR_ACTIVO=0
 VSCODE_TOKEN="$RUN_DIR/vscode-token"
-if [ -s "$VSCODE_TOKEN" ]; then
+if [ "$EDITOR_ACTIVO" != 1 ]; then
+  :
+elif [ -s "$VSCODE_TOKEN" ]; then
   # Sin volumen editor (DEVKIT-259 lo retiró): este directorio nace en cada
   # contenedor con los permisos que ya fija el Dockerfile, así que el chmod
   # es defensivo, no correctivo. Por la misma razón, los logs de

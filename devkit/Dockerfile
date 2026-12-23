@@ -105,8 +105,11 @@ ENV HOME="/home/${USERNAME}" \
 WORKDIR /workspace
 
 # --- Claude Code CLI (binario nativo, sin Node) ---------------------------
+# El instalador deja un .claude.json de fábrica y un volumen nuevo lo copiaría.
+# Se borra (DEVKIT-479): el arranque restaura el respaldo solo de lo que falta.
 RUN curl -fsSL https://claude.ai/install.sh | bash \
- && claude --version
+ && claude --version \
+ && rm -f "$CLAUDE_CONFIG_DIR/.claude.json"
 
 # --- Extensiones del editor, desde Open VSX ---------------------------------
 # Versionadas en el template (devkit/vscode/extensions.toml) y, si el proyecto

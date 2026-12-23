@@ -164,8 +164,10 @@ err() { printf 'notion.sh: %s\n' "$*" >&2; }
 # api <método> <ruta> [cuerpo JSON]. Imprime el cuerpo de la respuesta; sale 1
 # con el código y el mensaje de Notion si no es 2xx. Reintenta un 429 o un 5xx
 # con espera creciente: el límite de la API es por minuto y se recupera solo.
+# Un 2xx no basta: si curl falló o el cuerpo no es JSON (respuesta cortada),
+# también sale 1, o quien llama lo leería como una lista vacía (DEVKIT-459).
 api() {
-  local method=$1 path=$2 body=${3:-} token out code intento=1
+  local method=$1 path=$2 body=${3:-} token out code rc intento=1
   if [ ! -s "$TOKEN_FILE" ]; then
     err "falta el secreto notion_token ($TOKEN_FILE); ver README, sección Integraciones"
     return 3
@@ -177,15 +179,23 @@ api() {
         -H @<(printf 'Authorization: Bearer %s\n' "$token") \
         -H "Notion-Version: $NOTION_VERSION" -H "Content-Type: application/json" \
         --data-binary "$body" -w '\n%{http_code}' 2>&1)
+      rc=$?
     else
       out=$("$CURL" -sS -X "$method" "$API$path" \
         -H @<(printf 'Authorization: Bearer %s\n' "$token") \
         -H "Notion-Version: $NOTION_VERSION" -w '\n%{http_code}' 2>&1)
+      rc=$?
     fi
     code=${out##*$'\n'}
     out=${out%$'\n'*}
     case "$code" in
-      2??) printf '%s' "$out"; return 0 ;;
+      2??)
+        if [ "$rc" -eq 0 ] && jq -es 'length == 1' >/dev/null 2>&1 <<<"$out"; then
+          printf '%s' "$out"; return 0
+        fi
+        err "$method $path: HTTP $code: respuesta cortada o ilegible (curl rc=$rc)"
+        return 1
+        ;;
       429|5??)
         if [ "$intento" -lt "$RETRIES" ]; then
           sleep "$intento"
@@ -212,7 +222,7 @@ query_all() {
     body=$(jq -nc --argjson f "$filter" --arg c "$cursor" \
       '{filter: $f, page_size: 100} + (if $c == "" then {} else {start_cursor: $c} end)')
     page=$(api POST "/databases/$db/query" "$body") || return
-    acc=$(jq -c --argjson p "$page" '. + $p.results' <<<"$acc")
+    acc=$(jq -c --argjson p "$page" '. + $p.results' <<<"$acc") || return 1
     [ "$(jq -r '.has_more' <<<"$page")" = "true" ] || break
     cursor=$(jq -r '.next_cursor' <<<"$page")
   done
@@ -742,7 +752,7 @@ cmd_criterios() {  # cmd_criterios <page_id>
   local cursor="" page acc='[]'
   while :; do
     page=$(api GET "/blocks/$1/children?page_size=100${cursor:+&start_cursor=$cursor}") || return
-    acc=$(jq -c --argjson p "$page" '. + $p.results' <<<"$acc")
+    acc=$(jq -c --argjson p "$page" '. + $p.results' <<<"$acc") || return 1
     [ "$(jq -r '.has_more' <<<"$page")" = "true" ] || break
     cursor=$(jq -r '.next_cursor' <<<"$page")
   done
@@ -840,6 +850,7 @@ printf '%s\n' "$auth" >>"$FAKE_DIR/auth"
 clave=$(printf '%s %s' "$metodo" "${ruta%%\?*}" | tr '/ ' '__')
 if [ -f "$FAKE_DIR/resp/$clave" ]; then
   cat "$FAKE_DIR/resp/$clave"; printf '\n%s' "$(cat "$FAKE_DIR/resp/$clave.code" 2>/dev/null || echo 200)"
+  [ ! -f "$FAKE_DIR/resp/$clave.rc" ] || exit "$(cat "$FAKE_DIR/resp/$clave.rc")"
 else
   printf '{"object":"error","message":"sin respuesta de prueba para %s"}\n404' "$clave"
 fi
@@ -1157,6 +1168,24 @@ Segundo, con dos tramos" \
   check "429: reintenta hasta el tope y falla" 2 "$(grep -c 'pages/lento' "$tmp/llamadas")"
   env "${entorno[@]}" DEVKIT_NOTION_TOKEN_FILE="$tmp/no-existe" bash "$HERE/notion.sh" pagina x >/dev/null 2>&1
   check "sin token: sale con 3 sin llamar a la API" 3 "$?"
+
+  # H1 (pr-review de DEVKIT-459): un 200 con el cuerpo cortado o vacío, o un
+  # curl que falla tras el 200, no es una lista vacía.
+  local rc
+  resp POST__databases_dbtareas_query '{"results":[{"id":"ca'
+  got=$(env "${entorno[@]}" bash "$HERE/notion.sh" activas DEVKIT 2>/dev/null); rc=$?
+  check "200 con cuerpo cortado: falla sin imprimir nada" "1 " "$rc $got"
+  resp POST__databases_dbtareas_query ''
+  env "${entorno[@]}" bash "$HERE/notion.sh" sueltas DEVKIT >/dev/null 2>&1
+  check "200 con cuerpo vacío: falla" 1 "$?"
+  resp GET__blocks_cortada_children '{"results":['
+  env "${entorno[@]}" bash "$HERE/notion.sh" criterios cortada >/dev/null 2>&1
+  check "criterios: cuerpo cortado falla, no es una sección vacía" 1 "$?"
+  resp GET__pages_a-medias '{"id":"a-medias"}'
+  printf '18' >"$tmp/resp/GET__pages_a-medias.rc"
+  got=$(env "${entorno[@]}" bash "$HERE/notion.sh" pagina a-medias 2>&1 >/dev/null)
+  check "curl falla tras un 200: falla aunque el cuerpo sea JSON" \
+    "notion.sh: GET /pages/a-medias: HTTP 200: respuesta cortada o ilegible (curl rc=18)" "$got"
 
   # bloqueos: DEVKIT-62 (Lista para merge) frena a DEVKIT-63 (Lista, depende
   # de ella). DEVKIT-70 depende de DEVKIT-61, que no está Lista para merge en

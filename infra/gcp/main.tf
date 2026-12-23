@@ -1,4 +1,5 @@
-# VM de devkit en GCP (DEVKIT-456): red, subred, regla de IAP e instancia.
+# VM de devkit en GCP (DEVKIT-456): red, subred, regla de IAP e instancia, y el
+# bucket de respaldo con su cuenta de servicio (DEVKIT-479).
 # Uso, acceso y desmontaje en README.md.
 
 terraform {
@@ -53,13 +54,62 @@ resource "google_compute_firewall" "ssh_desde_iap" {
   }
 }
 
-# Sin bloque `service_account`: la VM nace sin cuenta de servicio.
+# Respaldo de las credenciales de Claude (DEVKIT-479): la VM escribe y lee un
+# solo bucket. La cuenta no tiene ningún rol sobre el proyecto: su único permiso
+# es el de abajo, sobre ese bucket.
+resource "google_service_account" "devkit" {
+  account_id   = var.service_account_id
+  display_name = "VM de devkit: solo el bucket de respaldo"
+}
+
+resource "google_storage_bucket" "respaldo" {
+  # El nombre lo derivan igual claude-respaldo.sh y proxy/entrypoint.sh a partir
+  # del proyecto: no lo cambies sin cambiarlos.
+  name                        = "${var.project_id}-devkit-respaldo"
+  location                    = var.region
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+  # `terraform destroy` lo borra con su contenido, como el resto.
+  force_destroy = true
+
+  versioning {
+    enabled = true
+  }
+
+  # Cada card sobrescribe los objetos: sin esto, las versiones crecen sin fin.
+  lifecycle_rule {
+    condition {
+      days_since_noncurrent_time = var.respaldo_dias_versiones
+    }
+    action {
+      type = "Delete"
+    }
+  }
+}
+
+# `objectUser` y no `objectCreator`: sobrescribir un objeto exige poder borrarlo.
+resource "google_storage_bucket_iam_member" "respaldo" {
+  bucket = google_storage_bucket.respaldo.name
+  role   = "roles/storage.objectUser"
+  member = google_service_account.devkit.member
+}
+
 resource "google_compute_instance" "devkit" {
   name         = var.instance_name
   description  = "Instancia de devkit para desarrollar el propio template"
   machine_type = var.machine_type
   zone         = var.zone
   tags         = [var.network_tag]
+
+  # Poner la cuenta de servicio en una VM que ya existe exige apagarla: el
+  # apply la detiene, la actualiza (sin recrear el disco) y la vuelve a encender.
+  allow_stopping_for_update = true
+
+  service_account {
+    email = google_service_account.devkit.email
+    # Segundo límite, además del rol: el token de la VM solo sirve para Storage.
+    scopes = ["https://www.googleapis.com/auth/devstorage.read_write"]
+  }
 
   # Levanta devkit en cada arranque (startup.sh). Se usa la clave de metadatos
   # y no `metadata_startup_script`: con ese atributo, el proveedor recrea la VM
