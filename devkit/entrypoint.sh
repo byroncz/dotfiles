@@ -7,6 +7,8 @@
 #    2. Identidad git  -> antes de clonar.
 #    3. Template       -> las skills y AGENTS.md salen de aquí.
 #    4. Workspace      -> clonar el proyecto si no existe.
+#       Credenciales   -> restaurar desde GCS las de Claude que falten
+#                         (DEVKIT-479), antes de que Claude arranque.
 #       Arranque       -> `.devkit/setup.sh` del proyecto, si existe (DEVKIT-451).
 #                         Bajo timeout; un fallo avisa y el arranque sigue.
 #    5. Template       -> avisa si el repo pide otra versión que la de la imagen.
@@ -175,6 +177,15 @@ printf 'export DEVKIT_SCRIPTS_DIR=%q\n' "$SCRIPTS_DIR" >> "$ENV_FILE"
 # invocaba `${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/devkit-run.sh` caía a
 # la copia de la imagen, vieja en modo dev (DEVKIT-55).
 export DEVKIT_SCRIPTS_DIR="$SCRIPTS_DIR"
+
+# Credenciales de Claude (DEVKIT-479). Aquí y no en una skill: un `claude` ya
+# abierto no puede reemplazar el directorio que está usando. Antes de setup.sh,
+# de `claude plugin list` (crea un .claude.json vacío) y de los bucles. Solo
+# escribe lo que falta: con los archivos en el volumen no toca ni la red.
+if [ -f "$SCRIPTS_DIR/claude-respaldo.sh" ]; then
+  bash "$SCRIPTS_DIR/claude-respaldo.sh" restaurar \
+    || warn "credenciales de Claude sin restaurar; el contenedor arranca igual"
+fi
 
 # /opt/devkit/image es la copia del template con la que se construyó la imagen.
 # Lo que está ahí (Dockerfile, zsh, proxy, vscode) no se refresca al

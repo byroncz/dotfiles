@@ -2,8 +2,9 @@
 
 Terraform de la máquina donde corre devkit: una red propia, una subred, una
 regla de firewall para IAP y una VM ARM64 (`c4a-standard-2`, Debian 13, disco
-`hyperdisk-balanced` de 50 GB, sin cuenta de servicio). Los valores están en
-`variables.tf`; por defecto describen el proyecto `devkit-dcz`.
+`hyperdisk-balanced` de 50 GB), más un bucket para respaldar las credenciales de
+Claude y la cuenta de servicio de la VM, que solo alcanza ese bucket. Los valores
+están en `variables.tf`; por defecto describen el proyecto `devkit-dcz`.
 
 Los comandos se corren en Cloud Shell (trae `terraform` y `gcloud`), desde
 `infra/gcp/`. Antes de cualquier `plan`, `apply` o `destroy`, define el usuario
@@ -27,7 +28,8 @@ Requisito: el proyecto existe y tiene facturación vinculada.
 ```sh
 PROJECT=devkit-dcz
 gcloud config set project "$PROJECT"
-gcloud services enable compute.googleapis.com storage.googleapis.com iap.googleapis.com
+gcloud services enable compute.googleapis.com storage.googleapis.com iap.googleapis.com \
+  iam.googleapis.com
 ```
 
 Un proyecto nuevo trae la red `default`, con SSH y RDP abiertos a
@@ -115,6 +117,50 @@ Para repetir el arranque sin reiniciar: `sudo google_metadata_script_runner star
 En una VM recién creada el script falla con un aviso en ese log hasta que
 existan Docker y el proyecto devkit.
 
+## Respaldo de las credenciales de Claude
+
+El bucket `<proyecto>-devkit-respaldo` guarda, por proyecto devkit, los dos
+archivos del volumen que no se regeneran solos: `claude/<nombre>/.credentials.json`
+y `claude/<nombre>/.claude.json`.
+
+| Cuándo | Qué pasa |
+|---|---|
+| Se cierra una card | `task-close.sh` sube los dos archivos. Si falla, lo anota en `/run/devkit/watch.log` y el cierre sigue. |
+| Arranca el contenedor | El arranque baja solo los archivos que falten (volumen nuevo). Si existen, no los toca. |
+| Quieres volver al respaldo | `dk --restaurar-claude` dentro del contenedor: pide confirmación y sobrescribe. |
+
+El primer respaldo lo crea el primer cierre de card en la VM. Un equipo que no es
+esta VM (el portátil, por ejemplo) no tiene cuenta de servicio: ni sube ni baja,
+avisa y sigue.
+
+**Qué puede hacer la VM.** Leer, escribir y borrar objetos de ese bucket
+(`roles/storage.objectUser` sobre el bucket) y nada más: la cuenta no tiene roles
+sobre el proyecto. Todo proceso de cualquier contenedor devkit de esta VM puede
+pedir ese token, así que un proyecto puede leer las credenciales respaldadas de
+otro. No crees en esta VM un proyecto en el que no confíes, ni des más roles a
+esta cuenta.
+
+### Aplicarlo a una VM que ya existe
+
+`terraform apply` **apaga la VM** para ponerle la cuenta de servicio y la vuelve a
+encender (el disco no se toca): hazlo sin agentes en curso. Habilita antes la API
+(`gcloud services enable iam.googleapis.com`). Después, dentro de la VM,
+reconstruye los contenedores para que el proxy y la imagen traigan el cambio:
+`devkit recreate devkit`.
+
+### Recuperar una versión anterior
+
+Si el último respaldo quedó mal, las versiones de los últimos 30 días siguen en el
+bucket. En Cloud Shell:
+
+```sh
+OBJ="gs://devkit-dcz-devkit-respaldo/claude/devkit/.credentials.json"
+gcloud storage ls -a "$OBJ"              # lista las versiones, con #<generación>
+gcloud storage cp "$OBJ#<generación>" "$OBJ"   # la vuelve la vigente
+```
+
+Luego, dentro del contenedor, `dk --restaurar-claude`.
+
 ## Desmontar
 
 El orden importa. Antes, copia fuera de la VM lo que quieras conservar: el
@@ -142,7 +188,7 @@ versionado.**
 
 - El estado local vive en la carpeta personal de Cloud Shell, que Google borra
   tras 120 días sin uso. Sin estado no hay `terraform destroy`: habría que
-  importar los cuatro recursos uno por uno.
+  importar los recursos uno por uno.
 - En el bucket sobrevive a Cloud Shell, se puede usar desde cualquier máquina,
   tiene bloqueo (dos `apply` a la vez no lo corrompen) y el versionado permite
   volver a una copia anterior.
@@ -175,9 +221,10 @@ terraform plan   # ver abajo qué debe decir
 cd ~ && rm -rf "$tmp"
 ```
 
-`plan` debe decir `No changes` o, si la VM aún no tiene el script de arranque,
-`0 to add, 1 to change, 0 to destroy` con `metadata.startup-script` como único
-cambio.
+`plan` debe decir `0 to destroy`. Lo único que puede proponer es lo que la VM
+aún no tenga: el bucket, la cuenta de servicio y su rol (`3 to add`), y sobre la
+instancia, `service_account`, `allow_stopping_for_update` y
+`metadata.startup-script`.
 
 Si `plan` propone crear y destruir los mismos recursos, sus direcciones no
 coinciden: compara `terraform state list` con los `resource` de `main.tf`. Con

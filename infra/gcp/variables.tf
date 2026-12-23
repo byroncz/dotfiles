@@ -96,3 +96,15 @@ variable "devkit_project" {
     error_message = "devkit_project solo admite letras, números, guion y guion bajo."
   }
 }
+
+variable "service_account_id" {
+  description = "Nombre corto de la cuenta de servicio de la VM."
+  type        = string
+  default     = "devkit-vm"
+}
+
+variable "respaldo_dias_versiones" {
+  description = "Días que se conserva una versión vieja de las credenciales respaldadas."
+  type        = number
+  default     = 30
+}

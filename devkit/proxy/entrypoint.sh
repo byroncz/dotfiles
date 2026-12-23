@@ -4,9 +4,25 @@
 #   DEVKIT_NET_OPEN=1     red abierta para depurar (registra, no bloquea)
 set -eu
 conf=/etc/tinyproxy/tinyproxy.conf
+
+# Respaldo de las credenciales de Claude (DEVKIT-479). Solo en una VM de GCP
+# con cuenta de servicio se abren dos dominios: el que da el token y el del
+# único bucket que esa cuenta alcanza (no todo storage.googleapis.com, que
+# dejaría subir datos a cualquier bucket). En el resto de equipos, ninguno.
+respaldo_dominios() {
+  md=http://metadata.google.internal/computeMetadata/v1
+  meta() { wget -q -T 3 -O - --header 'Metadata-Flavor: Google' "$md/$1" 2>/dev/null; }
+  meta instance/service-accounts/default/email >/dev/null || return 0
+  gcp=$(meta project/project-id) || return 0
+  [ -n "$gcp" ] || return 0
+  echo metadata.google.internal
+  echo "$gcp-devkit-respaldo.storage.googleapis.com"
+}
+
 {
   grep -v '^\s*#' /etc/tinyproxy/allowlist.base | grep -v '^\s*$'
   for d in ${DEVKIT_ALLOW_DOMAINS:-}; do echo "$d"; done
+  respaldo_dominios
 } > /etc/tinyproxy/allowlist
 
 if [ "${DEVKIT_NET_OPEN:-0}" = "1" ]; then

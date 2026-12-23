@@ -12053,6 +12053,10 @@ $card_md"
     "$COLA_BIN" --lista
     exit $?
     ;;
+  --restaurar-claude)
+    # DEVKIT-479: recuperación deliberada; el script pide confirmación.
+    exec "$HERE/claude-respaldo.sh" restaurar --forzar
+    ;;
   --declarar)
     # DEVKIT-268: un script aparte, este archivo ya pasa de 11 000 líneas.
     shift
@@ -12133,7 +12137,7 @@ falta_valor() {  # falta_valor <valor>
 uso() {
   echo "uso: dk [--modelo <alias>] [--esfuerzo <low|medium|high|xhigh|max>] [--forzar] [--seguir] <skill> <Clave> [texto extra...]" >&2
   echo "       --seguir aquí lanza y se queda mostrando el avance de ESTE lanzamiento hasta que termine." >&2
-  echo "     dk --estado [--foto] [--todo] | --tablero [--foto] | --cola | --agentes-vivos | --costos [<Clave>] | --test" >&2
+  echo "     dk --estado [--foto] [--todo] | --tablero [--foto] | --cola | --agentes-vivos | --costos [<Clave>] | --restaurar-claude | --test" >&2
   echo "       En una tty ambos siguen por defecto (--estado cada 3 s, --tablero cada 30 s) hasta Ctrl-C; --foto imprime una sola vez. --seguir aquí no lanza nada: es sinónimo del seguimiento por defecto." >&2
   echo "     dk --pausa | --alto | --reanudar" >&2
 }
