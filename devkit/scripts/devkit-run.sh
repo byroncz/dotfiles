@@ -6035,7 +6035,16 @@ $3
   done
   check "permisos: el bloqueo dice qué criterio y qué comando correr" 1 \
     "$(grep -c -- '- Dos, con a|b: `bash x.sh --test` pide aprobación' "$perm_dir/comentarios")"
+  # H4: un comando largo y con acentos se corta por caracteres y se avisa.
+  local largo_471
+  largo_471=$(printf 'á%.0s' {1..500})
+  publicar_471 OK 'No verificado (permisos)' '' "x$largo_471"
+  check "permisos: lo recortado se avisa con el enlace a la review" "1 1" \
+    "$(grep -c -- "- Dos, con a|b: x${largo_471:0:399} (…)" "$perm_dir/comentarios") $(grep -c 'comandos completos de la review, en https://github.com/o/r/pull/9471' "$perm_dir/comentarios")"
+  check "permisos: el recorte no parte un acento" 0 \
+    "$(iconv -f utf-8 -t utf-8 "$perm_dir/comentarios" >/dev/null 2>&1; echo $?)"
   publicar_471 CAMBIOS 'No verificado (permisos)'
+  check "permisos: sin recorte, no avisa" 0 "$(grep -c 'Hay texto recortado' "$perm_dir/comentarios")"
   check "permisos: un CAMBIOS sin otra cosa que corregir también bloquea" 1 \
     "$(grep -c 'Estado=Bloqueada' "$perm_dir/notion-llamadas")"
   publicar_471 OK 'No verificado (permisos)' 'H1 | media | a.sh:1 | falla | arreglar'

@@ -227,19 +227,31 @@ if [ "$bloquear_por_permisos" = 1 ]; then
     exit 1
   fi
   # Criterio y comprobación de cada fila, recortados: un comentario de Notion
-  # admite 2000 caracteres.
-  pendientes=$(awk -F'|' '
+  # admite 2000 caracteres. El recorte va en bash, que cuenta caracteres: el
+  # `substr` de mawk cuenta bytes y partiría un acento. Lo recortado se avisa,
+  # porque puede ser el comando que el humano va a copiar.
+  pendientes=""
+  recortado=0
+  while IFS=$'\002' read -r criterio como; do
+    [ "${#criterio}" -le 150 ] || { criterio="${criterio:0:150} (…)"; recortado=1; }
+    [ "${#como}" -le 400 ] || { como="${como:0:400} (…)"; recortado=1; }
+    pendientes="$pendientes${pendientes:+
+}- $criterio: $como"
+  done < <(awk -F'|' '
     { criterio = $2; como = $4
       gsub(/^[[:space:]]+|[[:space:]]+$/, "", criterio); gsub(/^[[:space:]]+|[[:space:]]+$/, "", como)
-      printf "- %s: %s\n", substr(criterio, 1, 150), substr(como, 1, 250) }
+      printf "%s\002%s\n", criterio, como }
   ' <<<"$filas_permisos" | tr '\001' '|')
+  [ "${#pendientes}" -le 1000 ] || { pendientes="${pendientes:0:1000} (…)"; recortado=1; }
+  [ "$recortado" = 0 ] || pendientes="$pendientes
+Hay texto recortado (…): copia los comandos completos de la review, en $url"
   # El worktree que citan esos comandos ya se borró arriba: el mensaje dice
   # cómo recrearlo, con la misma ruta y el head revisado.
   sha=$(printf '%s' "$marcador" | sed -nE 's/.*sha=([0-9a-f]+).*/\1/p')
   recrear="git -C $WS fetch origin pull/$numero/head && git -C $WS worktree add --detach $WORKTREE_DIR/devkit-review-$numero $sha"
   pedir_review
   "$TASK_BLOCK" --pr "$url" "$clave" "Qué intenté: comprobar los criterios y el perfil de permisos del revisor lo impidió en:
-${pendientes:0:1200}
+$pendientes
 Qué necesito: en una terminal del contenedor, recrea el worktree que citan (\`$recrear\`) y corre esos comandos tú. Si pasan, aprueba el PR $url (el auto-merge lo mergea y la card se cierra sola); si fallan, comenta en el PR qué falló.${sin_revisor:+ $sin_revisor}" \
     || { err "no pude bloquear $clave; repite el mismo comando"; exit 1; }
   touch "$RUN_DIR/poke" 2>/dev/null || true
