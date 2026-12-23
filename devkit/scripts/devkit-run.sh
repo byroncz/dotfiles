@@ -4787,8 +4787,11 @@ run_tests() {
   # Git propio (DEVKIT-488): las pruebas crean repos, y la identidad y la rama
   # por defecto de quien corre `--test` no pueden decidir el resultado. Un
   # runner de CI no trae ninguna de las dos.
-  printf '[user]\n\tname = prueba\n\temail = prueba@example.invalid\n[init]\n\tdefaultBranch = main\n' \
-    >"$tmp/gitconfig"
+  # El ignore global repite las líneas que `entrypoint.sh` instala en el
+  # contenedor y que `task-submit` da por puestas.
+  printf '.devkit/costos.log\n.devkit/pr-body.md\n.devkit/review-*.md\n' >"$tmp/gitignore"
+  printf '[user]\n\tname = prueba\n\temail = prueba@example.invalid\n[init]\n\tdefaultBranch = main\n[core]\n\texcludesfile = %s\n' \
+    "$tmp/gitignore" >"$tmp/gitconfig"
   export GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1
   # Y su propio directorio de estado: un caso que no fije el suyo escribía en
   # el /run/devkit del contenedor, y donde no existe (CI) no llegaba a correr.
