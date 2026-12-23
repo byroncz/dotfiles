@@ -1,0 +1,50 @@
+# Enciende la VM de devkit al mergear un PR a main (DEVKIT-475): con la VM
+# apagada nadie corre task-close.sh. Permisos, puesta en marcha y revocación en
+# infra/gcp/README.md.
+#
+# `pull_request_target` y no `pull_request`: corre la versión del workflow que
+# está en main, que es la única a la que GCP le da token. Es seguro mientras no
+# haya `checkout` ni se ejecute nada del PR: no agregues ninguno de los dos.
+name: encender-vm
+
+on:
+  pull_request_target:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  id-token: write # pedir el token OIDC; nada más sobre el repo
+
+jobs:
+  encender:
+    # Sin la variable (Terraform sin aplicar) el job se salta en vez de fallar.
+    if: github.event.pull_request.merged == true && vars.GCP_WIF_PROVIDER != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Los mismos valores por defecto de infra/gcp/variables.tf.
+      PROYECTO: devkit-dcz
+      ZONA: northamerica-south1-a
+      INSTANCIA: devkit
+    steps:
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
+        with:
+          project_id: ${{ env.PROYECTO }}
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
+
+      # Con la VM encendida, `start` no hace nada. Con la VM a medio apagar
+      # falla: por eso los reintentos.
+      - name: Encender la VM
+        run: |
+          for intento in 1 2 3 4 5; do
+            if gcloud compute instances start "$INSTANCIA" \
+                 --project="$PROYECTO" --zone="$ZONA"; then
+              exit 0
+            fi
+            echo "Intento $intento falló."
+            [ "$intento" -eq 5 ] || sleep 60
+          done
+          echo "::error::No se pudo encender la VM; enciéndela a mano."
+          exit 1
