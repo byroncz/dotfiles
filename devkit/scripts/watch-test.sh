@@ -637,7 +637,7 @@ DEVKIT_WATCH_TRANSIENT_WAITS=2,1,1 \
 DEVKIT_WATCH_SKILL_TIMEOUT=1200 DEVKIT_WATCH_SKILL_POLL=5 \
   bash "$WATCH" --run-skill pr-review-9-abc1234 "/pr-review 9" "revisar:9:abc1234" "" >"$OUT" 2>&1 &
 pid529=$!
-for ((i = 0; i < 50; i++)); do
+for ((i = 0; i < 200; i++)); do
   grep -qE 'reintento 1/3 por error transitorio' "$OUT" 2>/dev/null && break
   sleep 0.05
 done
@@ -1299,6 +1299,28 @@ check_igual "alto: check_merged_prs no cierra nada" "" "$(cat "$N/llamadas" 2>/d
 check_igual "alto: no marca cerrar:<n>, se reintenta al volver a trabajo" 0 \
   "$(grep -cx 'cerrar:41' "$CICLO/run/launched" 2>/dev/null)"
 : >"$CICLO/run/modo"
+
+# Con la sesión de Claude caducada (DEVKIT-388) tampoco: cerrar puede lanzar
+# el task-document de una Épica, que moriría sin que nadie lo reintente.
+: >"$N/llamadas"; : >"$N/lanzamientos"
+printf '1\tOAuth\n' >"$CICLO/run/sesion-caducada"
+env "${ciclo_env[@]}" bash "$WATCH" --merged-once >"$CICLO/merged-sesion.log" 2>&1
+check_igual "sesión: check_merged_prs no cierra ni lanza nada" "" \
+  "$(cat "$N/llamadas" "$N/lanzamientos" 2>/dev/null)"
+check_igual "sesión: no marca cerrar:<n>, se cierra al volver la sesión" 0 \
+  "$(grep -cx 'cerrar:41' "$CICLO/run/launched" 2>/dev/null)"
+rm "$CICLO/run/sesion-caducada"
+# La marca que deja un cierre corta antes del PR siguiente.
+printf '#!/usr/bin/env bash\necho "$1" >>"%s"\ntouch "%s"\n' \
+  "$CICLO/cierres" "$CICLO/run/sesion-caducada" >"$CICLO/close-caduca"
+chmod +x "$CICLO/close-caduca"
+printf '%s\thttps://github.com/o/r/pull/%s\t%s\tDEVKIT-%s algo\n' \
+  42 42 "$MERGED_AT" 3 43 43 "$MERGED_AT" 4 >"$CICLO/gh/mergeados"
+env "${ciclo_env[@]}" DEVKIT_TASK_CLOSE_BIN="$CICLO/close-caduca" \
+  bash "$WATCH" --merged-once >"$CICLO/merged-sesion.log" 2>&1
+check_igual "sesión: la marca puesta a mitad de la pasada corta el resto" "DEVKIT-3" \
+  "$(cat "$CICLO/cierres" 2>/dev/null)"
+rm "$CICLO/run/sesion-caducada"
 : >"$CICLO/gh/mergeados"
 
 # task-close.sh idempotente: card ya Hecha y marcador publicado -> no toca nada.
@@ -2909,5 +2931,174 @@ check_igual "espera: y reintenta en la pasada siguiente" 1 "$(avisos)"
 
 espera_limpiar; espera_pr "$(hace_horas 2)"; espera_pasada --pasada-n 2
 check_igual "espera: el bucle real avisa y alarma una vez en dos pasadas" "1 1" "$(avisos) $(alarmas)"
+
+# --- Sesión de Claude caducada (DEVKIT-388) ----------------------------------
+# De punta a punta con el JSON que dejó task-start-40.log: devkit-run.sh,
+# task-begin.sh y watch.sh reales; dobles de `claude` y de Notion.
+SES="$TMP/sesion"
+mkdir -p "$SES/run/frontera" "$SES/proyectos"
+: >"$SES/run/ready"
+for m in fable opus sonnet; do printf si >"$SES/run/frontera/$m"; done
+git init -q --bare "$SES/origin.git"
+git init -q "$SES/ws"
+git -C "$SES/ws" config user.email test@example.com
+git -C "$SES/ws" config user.name test
+git -C "$SES/ws" commit -q --allow-empty -m init --no-gpg-sign
+git -C "$SES/ws" branch -q -m main
+git -C "$SES/ws" remote add origin "$SES/origin.git"
+git -C "$SES/ws" push -q -u origin main
+cat >"$SES/claude" <<FIN
+#!/usr/bin/env bash
+case "\$*" in */usage*) exit 1 ;; esac
+cat >/dev/null
+echo x >>"$SES/llamadas"
+if [ -e "$SES/sobrecarga" ]; then
+  printf '{"is_error":true,"terminal_reason":"api_error","result":"API Error: 529 overloaded"}\n'
+  exit 1
+fi
+if [ -e "$SES/caducada" ]; then
+  printf '{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","num_turns":1,"duration_ms":96,"total_cost_usd":0,"result":"Failed to authenticate: OAuth session expired and could not be refreshed"}\n'
+  exit 1
+fi
+printf '{"is_error":false,"terminal_reason":"completed","num_turns":3,"total_cost_usd":0.01,"result":"listo"}\n'
+FIN
+cat >"$SES/notion" <<FIN
+#!/usr/bin/env bash
+case "\$1" in
+  card) printf '{"id":"c388","clave":"DEVKIT-9388","estado":"%s","titulo":"prueba","tipo":"bug"}\n' "\$(cat "$SES/estado")" ;;
+  set) shift 2; for p in "\$@"; do case "\$p" in Estado=*) printf '%s' "\${p#Estado=}" >"$SES/estado" ;; esac; done ;;
+  comentar) echo "\$3" >>"$SES/comentarios" ;;
+  contenido) echo '## Objetivo' ;;
+  comentarios) : ;;
+  *) exit 1 ;;
+esac
+FIN
+printf '#!/usr/bin/env bash\necho "$*" >>"%s"\n' "$SES/bloqueos" >"$SES/task-block"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$SES/libre"
+chmod +x "$SES/claude" "$SES/notion" "$SES/task-block" "$SES/libre"
+ses_env=(DEVKIT_WS="$SES/ws" DEVKIT_RUN_DIR="$SES/run" DEVKIT_CLAUDE_BIN="$SES/claude"
+  DEVKIT_NOTION_BIN="$SES/notion" DEVKIT_TASK_BLOCK_BIN="$SES/task-block" DEVKIT_RUN_BIN="$SES/libre"
+  DEVKIT_FRONTERA_CACHE_DIR="$SES/run/frontera" DEVKIT_COSTOS_LOG="$SES/costos.log"
+  DEVKIT_CLAUDE_PROJECTS_DIR="$SES/proyectos" DEVKIT_ARRANQUE_ESPERA=20)
+ses_run() { env "${ses_env[@]}" bash "$HERE/devkit-run.sh" "$@"; }
+llamadas_ses() { wc -l <"$SES/llamadas" 2>/dev/null | tr -d ' '; }
+marca_ses() { [ -f "$SES/run/sesion-caducada" ] && echo si || echo no; }
+
+printf Lista >"$SES/estado"
+: >"$SES/caducada"
+ses_salida=$(ses_run task-start DEVKIT-9388 2>&1); ses_rc=$?
+check_igual "sesión: la card vuelve a Lista, no a Bloqueada" Lista "$(cat "$SES/estado")"
+check_igual "sesión: sin task-block ni comentario en Notion" "" \
+  "$(cat "$SES/bloqueos" "$SES/comentarios" 2>/dev/null)"
+check_igual "sesión: el motivo queda en watch.log" 1 \
+  "$(grep -c 'ALARMA: sesión de Claude caducada.*OAuth session expired' "$SES/run/watch.log")"
+check_igual "sesión: deja la marca" si "$(marca_ses)"
+check_igual "sesión: quien lanza a mano ve la causa, no 'no arrancó'" "71 1 0" \
+  "$ses_rc $(grep -c 'no lanzó: sesión de Claude caducada' <<<"$ses_salida") $(grep -c 'no arrancó' "$SES/run/watch.log")"
+
+ses_estado=$(ses_run --estado --foto 2>&1)
+check_igual "sesión: --estado muestra la fila de alerta" 1 \
+  "$(grep -c '^ALERTA: sesión de Claude caducada: ejecuta claude y /login' <<<"$ses_estado")"
+check_igual "sesión: la fila en espera dice la causa, no 'bucle parado'" "1 0" \
+  "$(grep -c '(en espera).*sesión de Claude' <<<"$ses_estado") $(grep -c '(en espera).*bucle parado' <<<"$ses_estado")"
+
+env "${ses_env[@]}" bash "$WATCH" --intentar-lanzar-cola 1 >/dev/null 2>&1
+check_igual "sesión: el bucle no toma la cola" 77 "$?"
+ses_antes=$(llamadas_ses)
+env "${ses_env[@]}" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" \
+  bash "$WATCH" --run-skill pr-review-9-abc1234 "/pr-review 9" revisar:9:abc1234 >"$SES/bucle.out" 2>&1
+check_igual "sesión: el bucle no lanza skills con la marca puesta" "$ses_antes" "$(llamadas_ses)"
+
+ses_run --sonda-sesion; ses_rc=$?
+check_igual "sesión: la sonda que falla mantiene la marca" "1 si" "$ses_rc $(marca_ses)"
+ses_desde=$(cut -f1 "$SES/run/sesion-caducada")
+: >"$SES/sobrecarga"
+ses_run --sonda-sesion; ses_run --sonda-sesion; ses_rc=$?
+rm "$SES/sobrecarga"
+check_igual "sesión: la sonda que falla por otra causa mantiene la marca y su hora" "1 $ses_desde" \
+  "$ses_rc $(cut -f1 "$SES/run/sesion-caducada")"
+check_igual "sesión: y deja el motivo real en watch.log, una sola vez" 1 \
+  "$(grep -c 'sonda de sesión: falló por otra causa (API Error: 529 overloaded)' "$SES/run/watch.log")"
+# Bucle vivo y bucle caído (H8), con un `ps` doble: el real depende del contenedor.
+printf '#!/usr/bin/env bash\necho "1 bash /opt/devkit/scripts/watch.sh"\n' >"$SES/ps-vivo"
+printf '#!/usr/bin/env bash\necho "1 bash otra-cosa"\n' >"$SES/ps-caido"
+chmod +x "$SES/ps-vivo" "$SES/ps-caido"
+printf '%s consultando GitHub\n' "$(date +%FT%T%:z)" >>"$SES/run/watch.log"
+ses_estado=$(DEVKIT_PS_BIN="$SES/ps-vivo" ses_run --estado --foto 2>&1)
+check_igual "sesión: con otra causa, --estado dice el motivo real y no pide /login" "1 1 0" \
+  "$(grep -c '^ALERTA: Claude no responde: API Error: 529 overloaded; el bucle reintenta solo (hace' <<<"$ses_estado") $(grep -c '(en espera).*Claude no responde' <<<"$ses_estado") $(grep -c '^ALERTA.*/login' <<<"$ses_estado")"
+ses_estado=$(DEVKIT_PS_BIN="$SES/ps-caido" ses_run --estado --foto 2>&1)
+check_igual "sesión: con otra causa y el bucle caído, --estado no promete un reintento" "1 1 0" \
+  "$(grep -c '^ALERTA: Claude no responde: API Error: 529 overloaded; bucle parado, nadie reintenta (hace' <<<"$ses_estado") $(grep -c '(en espera).*Claude no responde' <<<"$ses_estado") $(grep -c 'reintenta solo' <<<"$ses_estado")"
+# SIN SEÑAL con el bucle vivo (H9): en alto y sin GH_TOKEN `pasada` corre la
+# sonda pero no da el tick, así que la alerta no afirma que esté parado ni que
+# reintente. Cada caso aísla su causa (H10): en alto hay token y un `gh` doble,
+# así solo el modo puede suprimir el tick.
+mkdir -p "$SES/bin"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$SES/bin/gh"
+chmod +x "$SES/bin/gh"
+: >"$SES/sobrecarga"
+for ses_caso in alto sin-token; do
+  sed -i '/ consultando GitHub$/d' "$SES/run/watch.log"
+  ses_token=(-u GH_TOKEN)
+  if [ "$ses_caso" = alto ]; then
+    echo alto >"$SES/run/modo"
+    ses_token=(GH_TOKEN=x PATH="$SES/bin:$PATH")
+  fi
+  ses_antes=$(llamadas_ses)
+  env "${ses_token[@]}" "${ses_env[@]}" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" \
+    bash "$WATCH" --pasada >"$SES/pasada.out" 2>&1
+  check_igual "sesión, $ses_caso: la pasada corre la sonda y no da el tick" "1 0" \
+    "$(($(llamadas_ses) - ses_antes)) $(cat "$SES/pasada.out" "$SES/run/watch.log" | grep -c 'consultando GitHub$')"
+  ses_estado=$(DEVKIT_PS_BIN="$SES/ps-vivo" ses_run --estado --foto 2>&1)
+  check_igual "sesión, $ses_caso: --estado no afirma que el bucle esté parado ni que reintente" "1 1 0" \
+    "$(grep -c '^ALERTA: Claude no responde: API Error: 529 overloaded; bucle sin señal reciente (normal en modo alto o sin GH_TOKEN) (hace' <<<"$ses_estado") $(grep -c '(en espera).*Claude no responde' <<<"$ses_estado") $(grep -cE 'bucle parado|reintenta' <<<"$ses_estado")"
+  rm -f "$SES/run/modo"
+done
+rm "$SES/sobrecarga"
+ses_run --sonda-sesion
+ses_estado=$(ses_run --estado --foto 2>&1)
+check_igual "sesión: si vuelve a fallar por autenticación, --estado pide /login otra vez" "$ses_desde 1 0" \
+  "$(cut -f1 "$SES/run/sesion-caducada") $(grep -c '^ALERTA: sesión de Claude caducada: ejecuta claude y /login' <<<"$ses_estado") $(grep -c '^ALERTA.*529' <<<"$ses_estado")"
+rm "$SES/caducada"
+ses_run --sonda-sesion; ses_rc=$?
+check_igual "sesión: la sonda que pasa quita la marca" "0 no" "$ses_rc $(marca_ses)"
+
+# La card devuelta conserva su rama vacía: al relanzar parte del main actual.
+git -C "$SES/ws" switch -q main
+git -C "$SES/ws" commit -q --allow-empty -m "otro merge" --no-gpg-sign
+git -C "$SES/ws" push -q origin main
+ses_run task-start DEVKIT-9388 >/dev/null 2>&1
+check_igual "sesión: la rama devuelta avanza a main sin force push" \
+  "$(git -C "$SES/ws" rev-parse main)" "$(git -C "$SES/ws" rev-parse HEAD)"
+
+# Reanudación: la card ya estaba En progreso, así que no hay a dónde
+# devolverla y watch.log dice cómo relanzarla.
+printf 'En progreso' >"$SES/estado"
+: >"$SES/caducada"
+ses_run task-start DEVKIT-9388 >/dev/null 2>&1
+check_igual "sesión al reanudar: la card sigue En progreso" "En progreso" "$(cat "$SES/estado")"
+check_igual "sesión al reanudar: watch.log dice cómo relanzarla" 1 \
+  "$(grep -c 'DEVKIT-9388 queda En progreso sin agente.*dk task-start DEVKIT-9388' "$SES/run/watch.log")"
+rm "$SES/run/sesion-caducada"
+
+# Camino del bucle (--sync): pr-review pierde la sesión a mitad del ciclo.
+: >"$SES/caducada"
+rm -f "$SES/bloqueos" "$SES/llamadas"
+echo revisar:9:abc1234 >"$SES/run/launched"
+env "${ses_env[@]}" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" DEVKIT_REVIEW_PREP_BIN="$REVIEW_PREP_DOBLE" \
+  bash "$WATCH" --run-skill pr-review-9-abc1234 "/pr-review 9" revisar:9:abc1234 DEVKIT-9388 >"$SES/bucle.out" 2>&1
+check_igual "sesión en el bucle: un solo intento, sin cuota ni reintento" 1 "$(llamadas_ses)"
+check_igual "sesión en el bucle: no bloquea la card" "" "$(cat "$SES/bloqueos" 2>/dev/null)"
+check_igual "sesión en el bucle: desmarca para relanzar al volver" 0 \
+  "$(grep -c 'revisar:9:abc1234' "$SES/run/launched" 2>/dev/null)"
+check_igual "sesión en el bucle: deja la causa en el log" 1 \
+  "$(grep -c 'ALARMA: pr-review-9-abc1234 terminó con error (rc=1): sesión de Claude caducada' "$SES/bucle.out")"
+
+printf '{"is_error":true,"terminal_reason":"api_error","result":"API Error: 500"}\n' >"$SES/otro.log"
+ses_run --fallo-sesion "/pr-review 9" "$SES/otro.log"; ses_rc=$?
+printf '{"is_error":false,"result":"El endpoint respondió 401 por OAuth"}\n' >"$SES/otro.log"
+ses_run --fallo-sesion "/pr-review 9" "$SES/otro.log"
+check_igual "sesión: otro api_error y un resultado que habla de 401 no cuentan" "1 1" "$ses_rc $?"
 
 exit $fail

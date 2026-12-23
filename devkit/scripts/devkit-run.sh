@@ -280,6 +280,13 @@ LOCK="${DEVKIT_LOCK:-$RUN_DIR/skill.lock}"
 # `run_skill` anotaba, y un `--worker` corre siempre fuera de ese camino,
 # nace con `setsid` en su propia sesión y sigue vivo en alto.
 EN_CURSO="${DEVKIT_EN_CURSO_FILE:-$RUN_DIR/en-curso}"
+# Sesión OAuth de Claude caducada (DEVKIT-388). La marca existe mientras la
+# credencial no sirva: la deja `atender_sesion_caducada`, la quitan la sonda
+# (`sonda_sesion`) o cualquier skill que termine bien, y watch.sh y
+# task-close.sh no lanzan nada mientras exista. Guarda "<epoch>\t<error>", más un
+# tercer campo `otra` si la última sonda falló por algo que no es autenticación.
+SESION_FILE="${DEVKIT_SESION_FILE:-$RUN_DIR/sesion-caducada}"
+SESION_AVISO="sesión de Claude caducada: ejecuta claude y /login"
 # Mismas alarmas de DEVKIT-46 que `run_skill` en watch.sh, para que un
 # lanzamiento por `--worker` (manual o desde task-close/epic-plan) avise
 # igual que el bucle: skill lenta, con el mismo umbral y sondeo.
@@ -553,6 +560,17 @@ presupuesto_de_skill() {  # presupuesto_de_skill <skill>
   printf '%s' "$valor"
 }
 
+# ¿El JSON final de <log> es un fallo de autenticación de Claude? (DEVKIT-388).
+# Es un fallo del entorno, no de la card: se exigen los tres datos -`is_error`,
+# `terminal_reason=api_error` y un `result` de autenticación- para que un agente
+# que solo habla de OAuth o de un 401 ajeno no cuente.
+fallo_de_sesion() {  # fallo_de_sesion <log>
+  tail -1 "$1" 2>/dev/null | jq -e '
+    .is_error == true and .terminal_reason == "api_error"
+    and ((.result // "") | test("failed to authenticate|oauth|\\b401\\b"; "i"))' \
+    >/dev/null 2>&1
+}
+
 # Si el modelo <alias> responde, con el resultado cacheado en
 # FRONTERA_CACHE_DIR para no repetir la llamada en cada lanzamiento (DEVKIT-54:
 # "una llamada mínima por modelo", "una vez por arranque"). Devuelve
@@ -591,9 +609,17 @@ modelo_disponible() {  # modelo_disponible <alias>
       --model "$modelo_id" --output-format json \
       --strict-mcp-config --mcp-config '{"mcpServers":{}}' \
       --disallowedTools "Bash" "Read" "Edit" "Write" "Grep" "Glob" "Skill" \
-      </dev/null >/dev/null 2>"$err")
+      </dev/null >salida.json 2>"$err")
   rc=$?
   [ "$rc" -eq 0 ] && resultado=si
+  # Con la sesión caducada fallan todos los modelos: cachear ese `no` dejaría
+  # el mejor fuera durante MODEL_RETRY después del /login (DEVKIT-388).
+  if [ "$rc" -ne 0 ] && fallo_de_sesion "$vacio/salida.json"; then
+    rm -rf "$vacio" "$cache"
+    printf '%s devkit-run sonda de modelo: %s sin respuesta, %s\n' \
+      "$(date +%FT%T%:z)" "$modelo_id" "$SESION_AVISO" >> "$WATCH_LOG" 2>/dev/null
+    return 1
+  fi
   rm -rf "$vacio"
   printf '%s' "$resultado" > "$cache" 2>/dev/null
   # Solo se registra la sonda que de verdad corrió, no las lecturas de caché:
@@ -1927,8 +1953,8 @@ avisar_presupuesto_excedido() {  # avisar_presupuesto_excedido <prompt> <logf> <
 # "informe desactualizado"; el commit sube con el push del propio reintento. En
 # el segundo ya no hay reintento, así que sí lo sube, como `task-block.sh`.
 # Una mezcla de main a medias se aborta: el reintento la rehace entera.
-guardar_wip_task_fix() {  # guardar_wip_task_fix <clave> <subir: si|no>
-  local clave=$1 subir=$2 principal
+guardar_wip_task_fix() {  # guardar_wip_task_fix <clave> <subir: si|no> [skill cortada]
+  local clave=$1 subir=$2 skill=${3:-task-fix} principal
   principal=$(git -C "$WS" rev-parse --show-toplevel 2>/dev/null) || return 0
   (
     exec 9>"$LOCK"
@@ -1942,7 +1968,7 @@ guardar_wip_task_fix() {  # guardar_wip_task_fix <clave> <subir: si|no>
       fi
       if [ -n "$(git -C "$ruta" status --porcelain 2>/dev/null)" ]; then
         { git -C "$ruta" add -A \
-          && git -C "$ruta" commit -q -m "wip($clave): guardar avance de un task-fix cortado"; } \
+          && git -C "$ruta" commit -q -m "wip($clave): guardar avance de un $skill cortado"; } \
           || { fallo=1; continue; }
       fi
       [ "$ruta" = "$principal" ] || git -C "$principal" worktree remove --force "$ruta" || fallo=1
@@ -1958,8 +1984,8 @@ guardar_wip_task_fix() {  # guardar_wip_task_fix <clave> <subir: si|no>
     fi
     exit "$fallo"
   ) >/dev/null 2>&1 \
-    || printf '%s devkit-run "/task-fix %s" ALARMA: no pude guardar el avance del task-fix cortado; revisa su rama a mano\n' \
-      "$(date +%FT%T%:z)" "$clave" >>"$WATCH_LOG"
+    || printf '%s devkit-run "/%s %s" ALARMA: no pude guardar el avance del %s cortado; revisa su rama a mano\n' \
+      "$(date +%FT%T%:z)" "$skill" "$clave" "$skill" >>"$WATCH_LOG"
 }
 
 # DEVKIT-185: la ALARMA de la matada (`ALARMA: ... matada a los N min`) ya
@@ -2018,6 +2044,120 @@ relanzar_worker() {  # relanzar_worker <prompt> <modelo> <esfuerzo> <presupuesto
   DEVKIT_TOPE_INTENTO=2 "$SETSID_BIN" nohup "$HERE/devkit-run.sh" --worker \
     "$prompt" "$logf" "$2" "$3" "$4" "$5" "$6" >/dev/null 2>&1 &
   disown
+}
+
+# Credencial vencida (DEVKIT-388). Devuelve 1 si <log> no es ese fallo. Si lo
+# es: deja la marca y la ALARMA, guarda el avance sin commit -un workspace sucio
+# detendría la cola-, y devuelve la card a <estado previo>, el que tenía antes
+# de que task-begin.sh la pasara a En progreso. Nunca bloquea ni comenta.
+atender_sesion_caducada() {  # atender_sesion_caducada <prompt> <log> [estado previo]
+  local prompt=$1 logf=$2 previo=${3:-} skill clave error card_json id actual
+  fallo_de_sesion "$logf" || return 1
+  error=$(tail -1 "$logf" | jq -r '.result // ""' | tr '\t\n' '  ')
+  mkdir -p "$RUN_DIR"
+  [ -f "$SESION_FILE" ] || printf '%s\t%s\n' "$(date +%s)" "${error:0:160}" >"$SESION_FILE"
+  printf '%s devkit-run "%s" ALARMA: %s (%s); la card no se bloquea\n' \
+    "$(date +%FT%T%:z)" "$(prompt_en_linea "$prompt")" "$SESION_AVISO" "${error:0:160}" >>"$WATCH_LOG"
+  skill=$(printf '%s' "$prompt" | sed -nE 's#^/([a-zA-Z-]+).*#\1#p')
+  clave=$(printf '%s' "$prompt" | grep -oE '[A-Z][A-Z0-9]+-[0-9]+' | head -1)
+  [ -n "$clave" ] || return 0
+  case "$skill" in
+    task-start|task-fix|task-submit) guardar_wip_task_fix "$clave" no "$skill" ;;
+  esac
+  [ -n "$previo" ] || return 0
+  card_json=$("$NOTION_BIN" card "$clave" 2>/dev/null)
+  id=$(jq -r '.id // empty' <<<"$card_json" 2>/dev/null)
+  actual=$(jq -r '.estado // empty' <<<"$card_json" 2>/dev/null)
+  # Reanudación, o reintento tras el tope de tiempo: no hay Estado al que
+  # volver y cola.sh no lanza nada con una card En progreso, así que la cola
+  # sigue detenida aunque la sesión vuelva y la alerta desaparezca.
+  if [ "$previo" = "En progreso" ]; then
+    if [ -z "$actual" ] || [ "$actual" = "En progreso" ]; then
+      printf '%s devkit-run "%s" ALARMA: %s queda En progreso sin agente y detiene la cola; tras el /login relánzala con dk task-start %s\n' \
+        "$(date +%FT%T%:z)" "$(prompt_en_linea "$prompt")" "$clave" "$clave" >>"$WATCH_LOG"
+    fi
+    return 0
+  fi
+  # Solo se deshace lo que hizo task-begin.sh: si la skill ya movió la card a
+  # otro Estado antes de perder la sesión, ese avance manda.
+  if [ -n "$id" ] && [ "$actual" != "En progreso" ]; then return 0; fi
+  if [ -n "$id" ] && "$NOTION_BIN" set "$id" "Estado=$previo" >/dev/null 2>&1; then
+    printf '%s devkit-run "%s" %s devuelta a %s\n' \
+      "$(date +%FT%T%:z)" "$(prompt_en_linea "$prompt")" "$clave" "$previo" >>"$WATCH_LOG"
+  else
+    printf '%s devkit-run "%s" ALARMA: no pude devolver %s a %s; muévela a mano\n' \
+      "$(date +%FT%T%:z)" "$(prompt_en_linea "$prompt")" "$clave" "$previo" >>"$WATCH_LOG"
+  fi
+  return 0
+}
+
+# Lo que --estado muestra mientras la marca exista: pide /login solo si el fallo
+# es de autenticación; con otra causa (cuota, un 529) un /login no arregla nada.
+# <bucle_texto> es el de `senal_bucle`, y decide qué se promete:
+#   MUERTO             no hay watch.sh: nadie reintenta.
+#   SIN SEÑAL          watch.sh está en `ps`, sin tick reciente. En modo alto o
+#                      sin GH_TOKEN `pasada` corre la sonda y no da el tick; si
+#                      no es eso, puede estar colgado. No se afirma ni que
+#                      reintenta ni que está parado.
+#   vivo o esperando   reintenta solo.
+aviso_sesion() {  # aviso_sesion [bucle_texto]
+  local _desde motivo="" causa="" sigue
+  case "${1:-}" in
+    *MUERTO*) sigue="bucle parado, nadie reintenta" ;;
+    *'SIN SEÑAL'*) sigue="bucle sin señal reciente (normal en modo alto o sin GH_TOKEN)" ;;
+    *) sigue="el bucle reintenta solo" ;;
+  esac
+  IFS=$'\t' read -r _desde motivo causa 2>/dev/null <"$SESION_FILE"
+  if [ "$causa" = otra ]; then
+    printf 'Claude no responde: %s; %s' "$motivo" "$sigue"
+  else
+    printf '%s' "$SESION_AVISO"
+  fi
+}
+
+sesion_recuperada() {
+  [ -f "$SESION_FILE" ] || return 0
+  rm -f "$SESION_FILE"
+  printf '%s devkit-run sesión de Claude recuperada; vuelven los lanzamientos\n' \
+    "$(date +%FT%T%:z)" >>"$WATCH_LOG"
+}
+
+# La llamada de prueba del bucle (DEVKIT-388): sin marca no llama a nadie. Con
+# marca, un `claude -p` mínimo -aislado como la sonda de modelo, con el último
+# de `frontera`-; mientras falle por autenticación no cuesta nada. Si falla por
+# otra causa (cuota, un 529, el timeout) la marca también sigue -solo una sonda
+# que pasa la quita-, y tanto watch.log -una vez por motivo- como --estado
+# (`aviso_sesion`) dicen el motivo real. Si luego vuelve a fallar por
+# autenticación, la marca lo recoge para que --estado pida /login otra vez.
+sonda_sesion() {  # 0 = se puede lanzar; 1 = la marca sigue puesta
+  [ -f "$SESION_FILE" ] || return 0
+  local vacio modelo rc=0 motivo causa="" desde="" anterior="" causa_anterior=""
+  modelo=$(frontera_list | tail -1)
+  vacio=$(mktemp -d)
+  (cd "$vacio" && timeout "$MODEL_CHECK_TIMEOUT" "$CLAUDE_BIN" -p "ok" \
+      ${modelo:+--model "$modelo"} --output-format json --no-session-persistence \
+      --strict-mcp-config --mcp-config '{"mcpServers":{}}' \
+      --disallowedTools "Bash" "Read" "Edit" "Write" "Grep" "Glob" "Skill" \
+      </dev/null >salida.json 2>/dev/null) || rc=$?
+  if [ "$rc" -eq 0 ] && tail -1 "$vacio/salida.json" | jq -e '.is_error != true' >/dev/null 2>&1; then
+    rm -rf "$vacio"
+    sesion_recuperada
+    return 0
+  fi
+  fallo_de_sesion "$vacio/salida.json" || causa=otra
+  motivo=$(tail -1 "$vacio/salida.json" 2>/dev/null | jq -r '.result // "" | gsub("[\t\n]"; " ")' 2>/dev/null)
+  motivo=${motivo:0:160}
+  motivo=${motivo:-sin respuesta (rc=$rc)}
+  rm -rf "$vacio"
+  IFS=$'\t' read -r desde anterior causa_anterior 2>/dev/null <"$SESION_FILE"
+  if [ -z "$causa" ]; then
+    [ -z "$causa_anterior" ] || printf '%s\t%s\n' "$desde" "$motivo" >"$SESION_FILE"
+  elif [ "$motivo" != "$anterior" ] || [ -z "$causa_anterior" ]; then
+    printf '%s\t%s\t%s\n' "$desde" "$motivo" "$causa" >"$SESION_FILE"
+    printf '%s devkit-run sonda de sesión: falló por otra causa (%s); la marca sigue hasta que una sonda pase\n' \
+      "$(date +%FT%T%:z)" "$motivo" >>"$WATCH_LOG"
+  fi
+  return 1
 }
 
 # ¿El `claude -p` terminó sin acceso a Notion? (DEVKIT-65). Solo bloquea la
@@ -2426,6 +2566,12 @@ confirmar_arranque() {  # confirmar_arranque <pid del worker> <prompt> <log>
     echo "arrancó y ya terminó; resumen en $WATCH_LOG"
     return 0
   fi
+  # DEVKIT-388: con la credencial vencida `claude -p` muere en milisegundos;
+  # no es un worker que no arrancó, y la causa se dice tal cual.
+  if grep -qF "[$id]: $SESION_AVISO" "$WATCH_LOG" 2>/dev/null; then
+    printf 'dk: "%s" no lanzó: %s\n' "$prompt" "$SESION_AVISO" >&2
+    return 2
+  fi
   {
     printf 'dk: "%s" no arrancó: el worker murió en sus primeros %ss sin terminar.\n' "$prompt" "$ARRANQUE_ESPERA"
     printf 'Últimas líneas de %s:\n' "$logf"
@@ -2578,7 +2724,9 @@ estado_filas() {  # estado_filas <watch.log> <ahora epoch>
           # detalle propio -"tope de tiempo"-, no el rc del SIGTERM/SIGKILL,
           # que no dice nada por sí solo. `linea_fin`/`log` en ambos scripts
           # dejan esa cuña dentro de la misma línea de cierre.
-          if printf '%s' "$fin" | grep -q "tope de tiempo"; then
+          if [[ $fin == *"): $SESION_AVISO"* || $fin == *"]: $SESION_AVISO"* ]]; then
+            detalle="$SESION_AVISO; ver $logf"
+          elif printf '%s' "$fin" | grep -q "tope de tiempo"; then
             detalle="tope de tiempo; ver $logf"
           else
             detalle="$(printf '%s' "$fin" | grep -oE 'rc=[0-9]+' | head -1): $(ultima_linea_log "$logf"); ver $logf"
@@ -3903,7 +4051,10 @@ fila_en_espera() {  # fila_en_espera <watch.log> <ahora epoch> [bucle_texto]
   t0=$(ultima_actividad_ts "$wlog") || t0=$(arranque_bucle_ts "$wlog") || return 1
   [ -n "$t0" ] || return 1
   edad=$((ahora - t0))
-  if grep -qE 'MUERTO|SIN SEÑAL' <<<"$bucle_texto"; then
+  # DEVKIT-388: la causa manda sobre "bucle parado" y sobre el modo.
+  if [ -f "$SESION_FILE" ]; then
+    detalle=$(aviso_sesion "$bucle_texto")
+  elif grep -qE 'MUERTO|SIN SEÑAL' <<<"$bucle_texto"; then
     detalle="bucle parado"
   elif motivo=$(motivo_espera_cola "$wlog") && [ -n "$motivo" ]; then
     detalle=$motivo
@@ -4053,6 +4204,14 @@ mostrar_estado() {  # mostrar_estado [permitir_refresco_cuota=1] [idx=0] [fijo=1
     if fila_espera=$(fila_en_espera "$WATCH_LOG" "$ahora_estado" "$bucle_texto"); then
       if [ -n "$filas" ]; then filas="$filas"$'\n'"$fila_espera"; else filas=$fila_espera; fi
     fi
+  fi
+  # Alerta de sesión caducada (DEVKIT-388), encima de la tabla: así no la
+  # recorta ni el ancho ni el alto de la terminal.
+  if [ -f "$SESION_FILE" ]; then
+    local sesion_desde
+    sesion_desde=$(cut -f1 "$SESION_FILE" 2>/dev/null)
+    colorear rojo-negrita "ALERTA: $(aviso_sesion "$bucle_texto") (hace $(hace "$((ahora_estado - ${sesion_desde:-$ahora_estado}))"))" "$color_habilitado"
+    printf '\n'
   fi
   if [ -z "$filas" ]; then
     echo "sin lanzamientos registrados en $WATCH_LOG"
@@ -4795,6 +4954,37 @@ run_tests() {
       printf 'FAIL %-58s esperado %s, obtenido %s\n' "$name" "$want" "${got:-<vacío>}"
       fail=1
     fi
+  }
+  # Candado de las pruebas (DEVKIT-388, H4): se toma en segundo plano y se
+  # suelta cuando watch.log anota que alguien lo espera, no tras un tiempo
+  # fijo: con el contenedor cargado, el worker puede llegar tarde. Vuelve con
+  # el candado ya tomado y deja el pid en `tenedor`. Los argumentos que sobren
+  # son un proceso que vive mientras dura el candado.
+  avisos_candado() {  # avisos_candado <watch.log>
+    local n
+    n=$(grep -c 'espera: otra skill ocupa el workspace' "$1" 2>/dev/null)
+    echo "${n:-0}"
+  }
+  retener_candado() {  # retener_candado <run_dir> [proceso ajeno...]
+    local dir=$1 previos t=0
+    shift
+    previos=$(avisos_candado "$dir/watch.log")
+    rm -f "$dir/candado-tomado"
+    (
+      exec 9>"$dir/skill.lock"
+      flock 9
+      otro_pid=
+      if [ $# -gt 0 ]; then "$@" & otro_pid=$!; fi
+      : >"$dir/candado-tomado"
+      n=0
+      while [ "$(avisos_candado "$dir/watch.log")" -le "$previos" ] && [ "$n" -lt 600 ]; do
+        sleep 0.1
+        n=$((n + 1))
+      done
+      [ -z "$otro_pid" ] || kill "$otro_pid" 2>/dev/null
+    ) &
+    tenedor=$!
+    while [ ! -e "$dir/candado-tomado" ] && [ "$t" -lt 600 ]; do sleep 0.1; t=$((t + 1)); done
   }
 
   # Los dobles de `claude` de esta autoprueba no entienden `mcp list`
@@ -6704,10 +6894,12 @@ FIN
   rc=$?
   despues=$(date +%s%N)
   check "el lanzamiento en segundo plano no espera al claude de mentira" 0 "$rc"
-  if [ $(( (despues - antes) / 1000000 )) -lt 2000 ]; then
-    printf 'ok   %-58s %s\n' "vuelve enseguida (< 2s)" "sí"
+  # Tope amplio (DEVKIT-388, H4): solo debe distinguir el retorno de una
+  # espera de READY_TIMEOUT (120 s), no medir la velocidad del contenedor.
+  if [ $(( (despues - antes) / 1000000 )) -lt 10000 ]; then
+    printf 'ok   %-58s %s\n' "vuelve enseguida (< 10s)" "sí"
   else
-    printf 'FAIL %-58s tardó %sms\n' "vuelve enseguida (< 2s)" "$(( (despues - antes) / 1000000 ))"
+    printf 'FAIL %-58s tardó %sms\n' "vuelve enseguida (< 10s)" "$(( (despues - antes) / 1000000 ))"
     fail=1
   fi
   # El worker corre en segundo plano (nohup): se espera a que aparezca el
@@ -6722,13 +6914,8 @@ FIN
   # El candado: con skill.lock tomado, --worker espera y avisa en vez de
   # correr en paralelo con lo que sea que lo tiene (DEVKIT-27: dos agentes
   # sobre el mismo workspace se pisarían la rama).
-  (
-    exec 9>"$tmp/run/skill.lock"
-    flock 9
-    sleep 0.6
-  ) &
-  local tenedor=$!
-  sleep 0.1  # deja que el subshell de arriba tome el candado primero
+  local tenedor
+  retener_candado "$tmp/run"
   DEVKIT_CLAUDE_BIN="$doble" DEVKIT_RUN_DIR="$tmp/run" DEVKIT_WS="$tmp" \
     DEVKIT_ROLES_FILE="$tmp/roles.toml" DEVKIT_FRONTERA_CACHE_DIR="$tmp/run/frontera" \
     bash "$HERE/devkit-run.sh" --worker '/task-document DEVKIT-2' "$tmp/run/candado.log" \
@@ -6743,13 +6930,7 @@ FIN
   # `claude -p`. Antes seguía adelante igual, y `vigilar_alto_once` lo mataba
   # y bloqueaba su card segundos después -un lanzamiento que alto debía
   # evitar, no limpiar después.
-  (
-    exec 9>"$tmp/run/skill.lock"
-    flock 9
-    sleep 0.6
-  ) &
-  tenedor=$!
-  sleep 0.1  # deja que el subshell de arriba tome el candado primero
+  retener_candado "$tmp/run"
   printf alto >"$tmp/run/modo"
   DEVKIT_CLAUDE_BIN="$doble" DEVKIT_RUN_DIR="$tmp/run" DEVKIT_WS="$tmp" \
     DEVKIT_ROLES_FILE="$tmp/roles.toml" DEVKIT_FRONTERA_CACHE_DIR="$tmp/run/frontera" \
@@ -6815,11 +6996,8 @@ FIN
   DEVKIT_CLAUDE_BIN="$doble" DEVKIT_RUN_DIR="$tmp/run" DEVKIT_WS="$tmp" \
     DEVKIT_ROLES_FILE="$tmp/roles.toml" DEVKIT_FRONTERA_CACHE_DIR="$tmp/run/frontera" \
     bash "$HERE/devkit-run.sh" --modelo modelo-a-mano --esfuerzo high task-fix DEVKIT-3 >/dev/null 2>&1
-  espera=0
-  while [ ! -e "$tmp/run/task-fix-1.log" ] && [ "$espera" -lt 40 ]; do
-    sleep 0.1
-    espera=$((espera + 1))
-  done
+  # El resumen se escribe después de crear el log (DEVKIT-388, H6).
+  espera_linea "$tmp/run/watch.log" "anulación manual"
   check "anulación manual usa el modelo y esfuerzo pedidos" 'modelo=modelo-a-mano esfuerzo=high' \
     "$(grep -oE 'modelo=modelo-a-mano esfuerzo=high' "$tmp/run/watch.log" | head -1)"
   check "anulación manual queda marcada en el resumen" 'anulación manual' \
@@ -7073,9 +7251,11 @@ FIN
     printf '%s\n' "$card_json" >"$RONDA_DIR/card-$clave.json"
     : >"$tmp/run/watch.log"
     rm -f "$tmp/bloqueo.args"
+    # Confirmación larga (DEVKIT-388, H6): con 1 s, un worker lento aún no
+    # escribió "no lanza" al leer watch.log. Termina en cuanto el worker muere.
     DEVKIT_CLAUDE_BIN=/bin/false DEVKIT_TASK_BEGIN_BIN="$HERE/task-begin.sh" DEVKIT_TASK_BLOCK_BIN="$bloqueo" \
       DEVKIT_RUN_DIR="$tmp/run" DEVKIT_WS="$tmp" DEVKIT_ROLES_FILE="$tmp/roles.toml" \
-      DEVKIT_FRONTERA_CACHE_DIR="$tmp/run/frontera" \
+      DEVKIT_FRONTERA_CACHE_DIR="$tmp/run/frontera" DEVKIT_ARRANQUE_ESPERA=20 \
       bash "$HERE/devkit-run.sh" task-start "$clave" >/dev/null 2>&1
     check "$nombre: no lanza, con el motivo de task-begin.sh" "no lanza: $motivo" \
       "$(grep -oE 'no lanza: .*' "$tmp/run/watch.log" | head -1)"
@@ -7143,6 +7323,7 @@ FIN
     DEVKIT_CLAUDE_BIN=/bin/false DEVKIT_TASK_BEGIN_BIN="$HERE/task-begin.sh" DEVKIT_TASK_BLOCK_BIN="$bloqueo" \
       DEVKIT_RUN_DIR="$h8_run" DEVKIT_WS="$tmp" DEVKIT_ROLES_FILE="$tmp/roles.toml" \
       DEVKIT_FRONTERA_CACHE_DIR="$h8_run/frontera" DEVKIT_COSTOS_LOG="$h8_costos" \
+      DEVKIT_ARRANQUE_ESPERA=20 \
       bash "$HERE/devkit-run.sh" task-start DEVKIT-9099 >/dev/null 2>&1
   done
   check "H8: dos fallos seguidos de task-begin.sh reservan dos ids de log distintos" 2 \
@@ -7297,20 +7478,14 @@ FIN
   printf '{"id":"pagina-9095","estado":"Lista","tipo":"feature","titulo":"Probar candado real"}' \
     >"$tb_dir/ronda/card-DEVKIT-9095.json"
   cp "$doble" "$tb_dir/claude-otro"
-  (
-    exec 9>"$tb_dir/run/skill.lock"
-    flock 9
-    "$tb_dir/claude-otro" -p '/pr-review 99' --model modelo-x &
-    otro_pid=$!
-    sleep 0.6
-    kill "$otro_pid" 2>/dev/null
-  ) &
-  h1_tenedor=$!
-  sleep 0.1  # deja que el subshell tome el candado y arranque su claude -p ajeno
+  retener_candado "$tb_dir/run" "$tb_dir/claude-otro" -p '/pr-review 99' --model modelo-x
   rm -f "$tmp/bloqueo.args"
-  env "${tb_env[@]}" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" \
+  # El lanzador se queda hasta que el worker termine (DEVKIT-388, H4): si
+  # vuelve antes, el worker queda huérfano y, cuando la suite corre dentro de
+  # un `claude -p`, task-begin.sh cuenta a ese ancestro como otro agente.
+  env "${tb_env[@]}" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" DEVKIT_ARRANQUE_ESPERA=20 \
     bash "$HERE/devkit-run.sh" task-start DEVKIT-9095 >/dev/null 2>&1
-  wait "$h1_tenedor" 2>/dev/null
+  wait "$tenedor" 2>/dev/null
   espera=0
   while [ ! -s "$tb_dir/run/task-start-3.log" ] && [ "$espera" -lt 40 ]; do sleep 0.1; espera=$((espera + 1)); done
   check "H1: candado tomado por un claude -p ajeno de verdad: espera en vez de bloquear" 1 \
@@ -7427,7 +7602,10 @@ FIN
   local salida_sucio rc_sucio
   printf '{"id":"pagina-9299","estado":"Lista","tipo":"feature","titulo":"Card sobre workspace sin registrar"}' \
     >"$tb_dir/ronda/card-DEVKIT-9299.json"
-  salida_sucio=$(env "${tb_env[@]}" bash "$HERE/devkit-run.sh" task-start DEVKIT-9299 2>&1)
+  # Confirmación larga solo aquí (DEVKIT-388, H4): con 1 s, un worker lento
+  # que aún no rechazó el workspace cuenta como arranque y devuelve 0. La
+  # espera termina en cuanto el worker muere.
+  salida_sucio=$(env "${tb_env[@]}" DEVKIT_ARRANQUE_ESPERA=20 bash "$HERE/devkit-run.sh" task-start DEVKIT-9299 2>&1)
   rc_sucio=$?
   check "DEVKIT-160: task-begin.sh rechaza el workspace sucio antes del registro" 1 \
     "$([ "$rc_sucio" -ne 0 ] && echo 1 || echo 0)"
@@ -8065,7 +8243,9 @@ FIN
   muere="$tmp/claude-muere"
   printf '#!/usr/bin/env bash\necho "error: token OAuth ausente" >&2\nexit 1\n' >"$muere"
   chmod +x "$muere"
-  salida=$(DEVKIT_CLAUDE_BIN="$muere" DEVKIT_RUN_DIR="$tmp/run" DEVKIT_WS="$tmp" \
+  # Confirmación larga (DEVKIT-388, H4): con 1 s, un worker lento que aún no
+  # murió cuenta como arranque. La espera termina en cuanto muere.
+  salida=$(DEVKIT_ARRANQUE_ESPERA=20 DEVKIT_CLAUDE_BIN="$muere" DEVKIT_RUN_DIR="$tmp/run" DEVKIT_WS="$tmp" \
     DEVKIT_ROLES_FILE="$tmp/roles.toml" DEVKIT_FRONTERA_CACHE_DIR="$tmp/run/frontera" \
     bash "$HERE/devkit-run.sh" --modelo modelo-x task-start DEVKIT-6 2>&1); rc=$?
   check "arranque fallido: sale con 70" 70 "$rc"
@@ -12134,11 +12314,15 @@ case "${1:-}" in
     # `task_start_sin_entregar`, `forzar_task_block`-; solo `prompt_pleno`,
     # con el volcado de la card bajo `## Card`, llega a `run_claude`.
     prompt_pleno="$prompt"
+    estado_previo=""
     if [ "$(printf '%s' "$prompt" | sed -nE 's#^/([a-zA-Z-]+).*#\1#p')" = task-start ]; then
       clave=$(printf '%s' "$prompt" | grep -oE '[A-Z][A-Z0-9]+-[0-9]+' | head -1)
       begin_err=$(mktemp)
-      card_md=$("$TASK_BEGIN_BIN" "$clave" 2>"$begin_err")
+      previo_file=$(mktemp)
+      card_md=$(DEVKIT_ESTADO_PREVIO_FILE="$previo_file" "$TASK_BEGIN_BIN" "$clave" 2>"$begin_err")
       begin_rc=$?
+      estado_previo=$(cat "$previo_file" 2>/dev/null)
+      rm -f "$previo_file"
       begin_motivo=$(tail -1 "$begin_err" 2>/dev/null)
       rm -f "$begin_err"
       if [ "$begin_rc" -ne 0 ]; then
@@ -12207,6 +12391,15 @@ $card_md"
     # epic-plan y `devkit-run <skill> <Clave>` manual (DEVKIT-102, H2): antes
     # solo watch.sh dejaba transcripción.
     [ "$rc" -eq 3 ] || guardar_transcripcion "$logf" "$RUN_DIR/$(basename "$logf" .log)-transcript.jsonl"
+    sesion_caducada=""
+    if [ "$rc" -ne 3 ] && [ -z "$matada_min" ]; then
+      if atender_sesion_caducada "$prompt" "$logf" "$estado_previo"; then
+        sesion_caducada=1
+        [ "$rc" -ne 0 ] || rc=1
+      elif [ "$rc" -eq 0 ]; then
+        sesion_recuperada
+      fi
+    fi
     estado=terminado
     if [ "$rc" -eq 3 ]; then
       # DEVKIT-93: review-prep.sh dijo que no había nada que revisar; el
@@ -12224,6 +12417,7 @@ $card_md"
     else
       [ $rc -eq 0 ] || estado="falló (rc=$rc)"
       resumen_txt="$(resumen "$logf" "$modelo" "$esfuerzo" "$presupuesto" "$ronda")"
+      [ -z "$sesion_caducada" ] || resumen_txt="$SESION_AVISO; $resumen_txt"
     fi
     [ -z "$manual" ] || resumen_txt="$resumen_txt (anulación manual)"
     # `[<id>]` une el resumen con su línea "lanzando" para `--estado`: dos
@@ -12274,6 +12468,8 @@ $card_md"
       fi
     elif [ "$rc" -eq 3 ]; then
       : # DEVKIT-93: nada que revisar; no es un error, sin ALARMA.
+    elif [ -n "$sesion_caducada" ]; then
+      : # DEVKIT-388: `atender_sesion_caducada` ya dejó la ALARMA y la card.
     elif [ -n "$matada_min" ]; then
       # DEVKIT-185: `watch_long_running` ya dejó su propia ALARMA en el
       # momento del corte, y `linea_fin` de arriba ya trae "tope de tiempo"
@@ -12325,11 +12521,23 @@ $card_md"
     # <skill> <Clave>` manual), aparte de `--sync`, que es solo del bucle. Sin
     # esto, un pr-review o task-fix que corre el humano a mano dejaba a
     # watch.sh esperando el resto de INTERVAL antes de notar que ya terminó.
-    touch "$RUN_DIR/poke" 2>/dev/null || true
+    # Sin poke con la sesión caducada: despertar al bucle enseguida lo haría
+    # relanzar la misma skill en ráfaga si su sonda pasara (DEVKIT-388).
+    [ -n "$sesion_caducada" ] || touch "$RUN_DIR/poke" 2>/dev/null || true
     exit $rc
     ;;
   --otros-agentes)
     otros_agentes
+    exit $?
+    ;;
+  --fallo-sesion)
+    # --fallo-sesion <prompt> <logf>: lo usa `run_skill` de watch.sh
+    # (DEVKIT-388). Sale con 0 si el corte fue la credencial vencida.
+    atender_sesion_caducada "${2:-}" "${3:-}"
+    exit $?
+    ;;
+  --sonda-sesion)
+    sonda_sesion
     exit $?
     ;;
   --pregunta-abierta)

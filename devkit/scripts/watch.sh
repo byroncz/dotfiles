@@ -190,6 +190,9 @@ MODO_FILE="${DEVKIT_MODO_FILE:-$RUN_DIR/modo}"
 # card bloquear (DEVKIT-137). Vive en tmpfs, como skill.lock: sobra entre
 # lanzamientos y un `devkit recreate` no necesita arrastrarla.
 EN_CURSO="${DEVKIT_EN_CURSO_FILE:-$RUN_DIR/en-curso}"
+# Marca de sesión de Claude caducada (DEVKIT-388), la misma que escribe
+# devkit-run.sh: mientras exista, este bucle no lanza ninguna skill.
+SESION_FILE="${DEVKIT_SESION_FILE:-$RUN_DIR/sesion-caducada}"
 # Copia de las líneas `lanzando`/`terminado` fuera de tmpfs (DEVKIT-89): sin
 # ella, la única evidencia de costo por card muere en cada `devkit recreate`.
 # devkit-run.sh no se importa de este archivo: repite la misma variable y las
@@ -878,6 +881,13 @@ run_skill() {
     [ "$key" = - ] || unmark "$key"
     return 76
   fi
+  # Sesión de Claude caducada (DEVKIT-388): mismo trato, con 77. La marca la
+  # quita la sonda de `pasada` o una skill lanzada a mano que termine bien.
+  if [ -f "$SESION_FILE" ]; then
+    log "$name no se lanza: sesión de Claude caducada"
+    [ "$key" = - ] || unmark "$key"
+    return 77
+  fi
   logf="$RUN_DIR/$name.log"
   ULTIMO_LOG=$logf
   # `--rol` antes de la línea "lanzando" (DEVKIT-81): la fila de --estado
@@ -911,6 +921,13 @@ run_skill() {
     flock -u 9
     exec 9>&-
     return 76
+  fi
+  if [ -f "$SESION_FILE" ]; then
+    log "$name no se lanza: sesión de Claude caducada (tras esperar el candado)"
+    [ "$key" = - ] || unmark "$key"
+    flock -u 9
+    exec 9>&-
+    return 77
   fi
   # Con el candado tomado: task-block.sh, llamado por la skill o por --sync,
   # lo sabe por DEVKIT_LOCK_HELD y guarda el wip sin pedirlo otra vez.
@@ -961,7 +978,23 @@ run_skill() {
   # devkit-run.sh (DEVKIT-102): así también cubre `--worker` (task-start,
   # task-close, epic-plan y los lanzamientos manuales), no solo el bucle.
   [ "$rc" -eq 3 ] || "$DEVKIT_RUN" --guardar-transcripcion "$logf" "$RUN_DIR/$name-transcript.jsonl"
+  # DEVKIT-388: la credencial vencida no es culpa de la card ni del PR. Sin
+  # reintentos por cuota o error transitorio y sin bloqueo: se desmarca para
+  # que el bucle lo relance cuando la sesión vuelva.
+  # El `grep` evita arrancar devkit-run.sh en los cortes que no son de la API.
+  if [ $rc -ne 3 ] && [ -z "$matada_min" ] && tail -1 "$logf" 2>/dev/null | grep -q api_error \
+     && "$DEVKIT_RUN" --fallo-sesion "$prompt" "$logf"; then
+    [ $rc -ne 0 ] || rc=1
+    log "ALARMA: $name terminó con error (rc=$rc): sesión de Claude caducada: ejecuta claude y /login; $summary"
+    [ "$key" = - ] || unmark "$key"
+    work_state
+    return 77
+  fi
   if [ $rc -eq 0 ]; then
+    if [ -f "$SESION_FILE" ]; then
+      rm -f "$SESION_FILE"
+      log "sesión de Claude recuperada; vuelven los lanzamientos"
+    fi
     log "$name terminado: $summary"
     # Alarma 2 de 4: un `result` que termina en pregunta es la card en curso
     # cortando en seco en vez de resolver en un estado observable (AGENTS.md).
@@ -1380,7 +1413,8 @@ atender_fix() {  # atender_fix <num> <Clave> <url> <head> <ref> [clave de launch
   # en trabajo lo relance; seguir con `decision_fresca`/`fix_vacio` sobre un
   # log vacío gastaría un `gh pr view` en vano y, peor, podría relanzar
   # task-fix con otro modelo como si el primero hubiera respondido vacío.
-  [ "$rc" -eq 76 ] && return 0
+  # 77 (DEVKIT-388), sesión caducada: tampoco hay respuesta que juzgar.
+  case "$rc" in 76|77) return 0 ;; esac
   IFS=$'\t' read -r accion head_ahora < <(decision_fresca "$num")
   fix_vacio "$ULTIMO_LOG" "${accion:-}" "${head_ahora:-}" "$head" || return 0
   siguiente=$("$DEVKIT_RUN" --siguiente-modelo "$ULTIMO_MODELO")
@@ -1669,6 +1703,7 @@ intentar_lanzar_cola() {  # intentar_lanzar_cola <n>
     pausa) return 75 ;;
     alto) return 76 ;;
   esac
+  [ ! -f "$SESION_FILE" ] || return 77
   lanzar_cola "$1"
   return 0
 }
@@ -1762,6 +1797,7 @@ procesar_pr() {  # procesar_pr <num> <url> <title> [draft de gh pr list: true|fa
     # (`run_skill` tarda minutos) corta antes del siguiente `caso_*` en vez
     # de seguir revisando, corrigiendo o documentando otros PRs.
     [ "$(modo_actual)" != alto ] || return 0
+    [ ! -f "$SESION_FILE" ] || return 0
     intentos=$((intentos + 1))
     # `body` viaja en la misma consulta que decide() ya hacía (DEVKIT-92): es
     # lo único que necesita el caso `documentar` para saber si el PR trae la
@@ -1856,9 +1892,15 @@ close_pr() {  # close_pr <num> <Clave> <url> <mergedAt>
 # task-close.sh), y en alto no debe nacer ninguna skill nueva. No marca
 # `cerrar:<n>`, así que el cierre se hace al reanudar, en la siguiente pasada
 # de este mismo bucle.
+#
+# Con la sesión de Claude caducada (DEVKIT-388), mismo trato: el task-document
+# de una Épica moriría por autenticación y, con la Épica ya Hecha y
+# `cerrar:<n>` marcado, nadie lo reintentaría. La marca se vuelve a mirar antes
+# de cada PR porque el cierre anterior puede haberla dejado.
 check_merged_prs() {
   local code
   [ "$(modo_actual)" != alto ] || return 0
+  [ ! -f "$SESION_FILE" ] || return 0
   code=$(project_code)
   # `-u 3`/`3< <(...)` (DEVKIT-102, H4), no `gh pr list | while ...`: con la
   # tubería, el `while` toma la entrada estándar del bucle entero, así que
@@ -1866,6 +1908,7 @@ check_merged_prs() {
   # lance a su vez) la hereda y se come la siguiente fila en vez de leer la
   # suya. Un descriptor propio dejo la entrada estándar real intacta.
   while IFS=$'\t' read -r -u 3 num url merged_at title; do
+      [ ! -f "$SESION_FILE" ] || break
       key=$(key_of "$title" "$code") || continue
       launched "cerrar:$num" && continue
       IFS=$'\t' read -r action ref < <(
@@ -1911,6 +1954,11 @@ pasada() {
   local modo
   modo=$(modo_actual)
   registrar_cambio_modo "$modo"
+  # Con la sesión caducada (DEVKIT-388), una llamada de prueba por pasada, en
+  # cualquier modo, y no nace ninguna skill. El tick "consultando GitHub" de más
+  # abajo sigue saliendo salvo en alto o sin GH_TOKEN: ahí la sonda corre igual,
+  # pero `senal_bucle` dice SIN SEÑAL con el bucle vivo.
+  [ ! -f "$SESION_FILE" ] || "$DEVKIT_RUN" --sonda-sesion || true
 
   CODE=$(project_code)
   # Cada pasada, antes de drenar la cola: una Épica en Lista o En progreso
@@ -1946,6 +1994,7 @@ pasada() {
         # siguiente PR en vez de lanzar pr-review/task-fix sobre los que
         # faltan por leer.
         [ "$(modo_actual)" != alto ] || break
+        [ ! -f "$SESION_FILE" ] || break
         procesar_pr "$num" "$url" "$title" "$draft"
     done 3< <(gh pr list --state open --limit 30 --json number,title,url,isDraft \
       --jq '.[] | "\(.number)\t\(.url)\t\(.title)\t\(.isDraft)"' 2>/dev/null)

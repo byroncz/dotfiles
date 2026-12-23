@@ -78,6 +78,11 @@ elegir_y_lanzar() {  # elegir_y_lanzar <n>; solo desde `lanzar_cola`
     printf '%s cola-%s no se llama: modo %s\n' "$(date +%FT%T%:z)" "$n" "$modo" >>"$WATCH_LOG"
     return 0
   fi
+  # Sesión de Claude caducada (DEVKIT-388): el bucle toma la cola al volver.
+  if [ -f "$RUN_DIR/sesion-caducada" ]; then
+    printf '%s cola-%s no se llama: sesión de Claude caducada\n' "$(date +%FT%T%:z)" "$n" >>"$WATCH_LOG"
+    return 0
+  fi
   siguiente=$("$COLA" 2>&1)
   rc=$?
   if [ "$rc" -ne 0 ]; then
