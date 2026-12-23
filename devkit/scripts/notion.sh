@@ -107,6 +107,16 @@
 #                                             DEVKIT-128; misma forma que
 #                                             `sueltas`, con Estado Backlog
 #                                             en vez de Lista)
+#   notion.sh bloques <page_id>               bloques de primer nivel de la
+#                                             página, como los da la API
+#   notion.sh listar-docs <código> <desde>    entradas de Documentación del
+#                                             proyecto creadas desde esa fecha
+#   notion.sh reparar-doc <page_id> [--seco]  da formato a lo que quedó como
+#                                             Markdown literal y reconstruye
+#                                             las tablas unidas en una línea:
+#                                             {cambios,manuales} (DEVKIT-403,
+#                                             lo recorre doc-repair.sh)
+#   notion.sh yo                              id de la integración del token
 #   notion.sh --test                          autoprueba, sin red
 #
 # Las cuatro primeras operaciones son las del criterio de aceptación (leer una
@@ -178,7 +188,7 @@ api() {
       out=$("$CURL" -sS -X "$method" "$API$path" \
         -H @<(printf 'Authorization: Bearer %s\n' "$token") \
         -H "Notion-Version: $NOTION_VERSION" -H "Content-Type: application/json" \
-        --data-binary "$body" -w '\n%{http_code}' 2>&1)
+        --data-binary @- -w '\n%{http_code}' 2>&1 <<<"$body")
       rc=$?
     else
       out=$("$CURL" -sS -X "$method" "$API$path" \
@@ -222,7 +232,7 @@ query_all() {
     body=$(jq -nc --argjson f "$filter" --arg c "$cursor" \
       '{filter: $f, page_size: 100} + (if $c == "" then {} else {start_cursor: $c} end)')
     page=$(api POST "/databases/$db/query" "$body") || return
-    acc=$(jq -c --argjson p "$page" '. + $p.results' <<<"$acc") || return 1
+    acc=$(printf '%s\n%s\n' "$acc" "$page" | jq -cs '.[0] + .[1].results') || return 1
     [ "$(jq -r '.has_more' <<<"$page")" = "true" ] || break
     cursor=$(jq -r '.next_cursor' <<<"$page")
   done
@@ -374,21 +384,82 @@ cmd_documentacion() {  # cmd_documentacion <page_id> [clave]
   jq -c '{id, url}' <<<"$fila"
 }
 
-# Markdown de línea a bloque de Notion (DEVKIT-92): task-document.sh compone
-# el cuerpo de una entrada de Documentación en Markdown plano -lo mismo que ya
-# arma a mano, sin plugin- y esto lo convierte a los cuatro tipos de bloque
-# que ese cuerpo usa: encabezado (#/##/###), párrafo, lista (- o número.) y
-# código (```lenguaje ... ```). Cualquier otra sintaxis de Markdown (tablas,
-# negrita, enlaces) cae a párrafo con el texto tal cual: task-document.sh no
-# la genera, así que no hace falta cubrirla. Una línea que no abre un bloque
-# nuevo (no es encabezado, viñeta, número ni cerca de código) continúa el
-# párrafo o el ítem de lista anterior, unida con un espacio: los cuerpos de
-# PR llegan con las líneas cortadas a columna fija, y sin esto cada una
-# quedaba como su propio párrafo. Una línea en blanco corta esa continuación
-# (flag `corte`, H7 del informe del PR 66): sin ella, dos párrafos separados
-# por línea en blanco -como "Por qué" o "Modelos"- se pegaban en uno solo,
-# porque la línea en blanco no tocaba el estado y la siguiente línea seguía
-# viendo el párrafo anterior como continuable.
+# Markdown a bloques de Notion (DEVKIT-92, DEVKIT-403). El cuerpo de una
+# entrada de Documentación llega en el Markdown de GitHub -el del PR y el de la
+# card- y la API no lo interpreta: lo que no se convierta acá se ve literal.
+# Cubre encabezados, párrafos, listas (un nivel de anidado), citas, tablas y
+# bloques de código; en línea, código, negrita, cursiva, enlaces y `\` de
+# escape. Una línea que no abre un bloque nuevo continúa el párrafo o el ítem
+# anterior, unida con un espacio: los cuerpos de PR llegan con las líneas
+# cortadas a columna fija. Una línea en blanco corta esa continuación (H7 del
+# informe del PR 66).
+#
+# Formato en línea. Gana la marca que empieza antes; en la misma posición, el
+# orden de la expresión. Las URL sueltas van antes que el énfasis para que un
+# `_` de una ruta no las parta, y `_`/`*` solo marcan en el borde de una
+# palabra: `l3_path_check` y `*_slope, *_accel` quedan como están.
+INLINE_DEF='
+def re_inline:
+  [ "\\\\(?<esc>[^\\p{L}\\p{N}\\s])",
+    "(?<!`)(?<tick>`+)(?<code>.+?)(?<!`)\\k<tick>(?!`)",
+    "\\[(?<ltext>(?:`[^`]*`|\\\\.|\\[[^\\]]*\\]|[^\\]\\[`\\\\])+)\\]\\((?<url>https?://(?:\\([^\\s()]*\\)|[^\\s()])+)\\)",
+    "<(?<auto>https?://[^\\s<>]+)>",
+    "(?<bare>https?://[^\\s<>()\"`]*[^\\s<>()\"`.,;:*_])",
+    "(?<![\\p{L}\\p{N}*])\\*\\*(?=[^\\s*])(?<bold>(?:(?>`[^`]*`)|(?>https?://[^\\s*]*[^\\s*_.,;:)])|(?>\\\\.)|(?!https?://)[^`\\\\])+?)(?<=[^\\s])\\*\\*(?!\\*)",
+    "(?<![\\p{L}\\p{N}*])\\*(?=[^\\s*])(?<ita>(?:(?>`[^`]*`)|(?>https?://[^\\s*]*[^\\s*_.,;:)])|(?>\\\\.)|(?!https?://)[^`\\\\*])+?)(?<=[^\\s])\\*(?![\\p{L}\\p{N}*])",
+    "(?<![\\p{L}\\p{N}_*])_(?=[^\\s_])(?<itu>(?:(?>`[^`]*`)|(?>https?://[^\\s*]*[^\\s*_.,;:)])|(?>\\\\.)|(?!https?://)[^`\\\\])+?)(?<=[^\\s_])_(?![\\p{L}\\p{N}_])"
+  ] | join("|");
+def sin_borde: if test("^ .*[^ ].* $") then .[1:-1] else . end;
+def inline($t; $a; $l):
+  ([$t | match(re_inline)] | .[0]) as $m
+  | if $m == null then [{c: $t, a: $a, l: $l}]
+    else
+      ([$m.captures[] | select(.name != null and .string != null) | {key: .name, value: .string}]
+       | from_entries) as $g
+      | [{c: $t[:$m.offset], a: $a, l: $l}]
+        + (if $g.esc then [{c: $g.esc, a: $a, l: $l}]
+           elif $g.code then [{c: ($g.code | sin_borde), a: ($a + {code: true}), l: $l}]
+           elif $g.url then inline($g.ltext; $a; $g.url)
+           elif $g.auto then [{c: $g.auto, a: $a, l: $g.auto}]
+           elif $g.bare then [{c: $g.bare, a: $a, l: ($l // $g.bare)}]
+           elif $g.bold then inline($g.bold; $a + {bold: true}; $l)
+           else inline($g.ita // $g.itu; $a + {italic: true}; $l)
+           end)
+        + inline($t[($m.offset + $m.length):]; $a; $l)
+    end;
+# Texto a rich_text: une los tramos vecinos con el mismo formato y corta cada
+# uno en 2000 caracteres, el tope de la API.
+def rico($t):
+  reduce (inline($t; {}; null)[] | select(.c != "")) as $s ([];
+    if length > 0 and .[-1].a == $s.a and .[-1].l == $s.l then .[-1].c += $s.c else . + [$s] end)
+  | [ .[] | . as $s
+      | range(0; ($s.c | length); 2000) as $i
+      | {type: "text",
+         text: ({content: $s.c[$i:$i + 2000]} + (if $s.l then {link: {url: $s.l}} else {} end))}
+        + (if $s.a == {} then {} else {annotations: $s.a} end) ];
+# Un bloque admite 100 objetos rich_text: lo que sobra sigue en otro bloque
+# del mismo tipo.
+def texto_a_bloques($tipo; $rt):
+  [ range(0; ([($rt | length), 1] | max); 100) as $i
+    | {object: "block", type: $tipo, ($tipo): {rich_text: $rt[$i:$i + 100]}} ];
+def celdas:
+  [splits("(?<!\\\\)\\|")]
+  | (if length > 1 and (.[0] | test("^\\s*$")) then .[1:] else . end)
+  | (if length > 1 and (.[-1] | test("^\\s*$")) then .[:-1] else . end)
+  | map(gsub("^\\s+|\\s+$"; "") | gsub("\\\\\\|"; "|"));
+# Filas (listas de celdas, la primera es el encabezado) a bloques table, de
+# 100 filas como máximo cada uno, repitiendo el encabezado.
+def tabla($filas):
+  ($filas[0] | length) as $n
+  | def fila: {object: "block", type: "table_row", table_row: {cells:
+      [ range(0; $n) as $i | rico(.[$i] // "")
+        | if length > 100 then .[:99] + [{type: "text", text: {content: (.[99:] | map(.text.content) | join("") | .[:2000])}}] else . end ]}};
+  [ range(1; ([($filas | length), 2] | max); 99) as $i
+    | {object: "block", type: "table",
+       table: {table_width: $n, has_column_header: true, has_row_header: false,
+               children: ([$filas[0]] + $filas[$i:$i + 99] | map(fila))}} ];
+'
+
 # Lenguajes válidos para un bloque de código de Notion (tipo Language del SDK
 # oficial @notionhq/client): la API responde 400 -y tira la tanda entera de
 # agregar_bloques() (DEVKIT-127)- si el bloque trae uno fuera de esta lista.
@@ -417,40 +488,84 @@ def lenguaje_notion:
     end;
 '
 
-MD_BLOQUES="$TRAMOS_DEF$LENGUAJE_DEF"'
-def bloque($tipo; $contenido):
-  {object: "block", type: $tipo, ($tipo): {rich_text: (recortar($contenido) | map(. + {type: "text"}))}};
-def es_continuable: . == "paragraph" or . == "bulleted_list_item" or . == "numbered_list_item";
-($md | split("\n")) as $lineas
-| (reduce $lineas[] as $l
-    ({items: [], en_codigo: false, codigo: "", lenguaje: "", corte: false};
-      if .en_codigo then
-        if ($l | test("^```")) then
-          .items += [{tipo: "code", contenido: (.codigo | rtrimstr("\n")),
-                      lenguaje: (.lenguaje | lenguaje_notion)}]
-          | .en_codigo = false | .codigo = "" | .lenguaje = "" | .corte = false
-        else
-          .codigo += ($l + "\n")
-        end
-      elif ($l | test("^```")) then
-        .en_codigo = true | .lenguaje = ($l | ltrimstr("```"))
-      elif ($l | test("^### ")) then .items += [{tipo: "heading_3", contenido: ($l | ltrimstr("### "))}] | .corte = false
-      elif ($l | test("^## "))  then .items += [{tipo: "heading_2", contenido: ($l | ltrimstr("## "))}] | .corte = false
-      elif ($l | test("^# "))   then .items += [{tipo: "heading_1", contenido: ($l | ltrimstr("# "))}] | .corte = false
-      elif ($l | test("^[-*] ")) then .items += [{tipo: "bulleted_list_item", contenido: $l[2:]}] | .corte = false
-      elif ($l | test("^[0-9]+\\. ")) then .items += [{tipo: "numbered_list_item", contenido: ($l | sub("^[0-9]+\\. ";""))}] | .corte = false
+MD_BLOQUES="$TRAMOS_DEF$LENGUAJE_DEF$INLINE_DEF"'
+def es_lista: . == "bulleted_list_item" or . == "numbered_list_item";
+def es_continuable: es_lista or . == "paragraph" or . == "quote";
+def es_separador:
+  test("\\|") and test("^\\s*\\|?\\s*:?-+:?\\s*(\\|\\s*:?-+:?\\s*)*\\|?\\s*$");
+def nuevo($tipo; $contenido): {tipo: $tipo, contenido: $contenido, hijos: []};
+# Un bloque sangrado bajo un ítem de lista es hijo suyo; el resto, de primer
+# nivel. Notion admite pocos niveles: todo lo sangrado queda en el primero.
+def agregar($item; $sangria):
+  if $sangria >= 2 and (.items | length) > 0 and (.items[-1].tipo | es_lista)
+  then .items[-1].hijos += [$item]
+  else .items += [$item] end
+  | .corte = false;
+def cerrar_codigo:
+  . as $s
+  | agregar({tipo: "code", contenido: ($s.codigo | rtrimstr("\n")),
+             lenguaje: ($s.lenguaje | lenguaje_notion), hijos: []}; $s.sangria)
+  | .cerca = null | .codigo = "" | .lenguaje = "";
+def linea($l; $sig):
+  if .cerca != null then
+    .cerca as $c | if ($l | test("^\\s*" + $c + "+\\s*$")) then cerrar_codigo
+    else .sangria as $n | .codigo += (($l | sub("^ {0,\($n)}"; "")) + "\n") end
+  elif .tabla and ($l | test("\\|")) and ($l | test("^\\s*$") | not) then
+    .items[-1].filas += [$l | celdas]
+  else
+    .tabla = false
+    | ([$l | match("^(\\s*)(`{3,}(?=[^`]*$)|~{3,})\\s*([^\\s`{]*)")] | .[0]) as $cerca
+    | ([$l | match("^(#{1,6}) +(.*)$")] | .[0]) as $enc
+    | ([$l | match("^(\\s*)([-*+]|[0-9]+[.)]) +(.*)$")] | .[0]) as $li
+    | ($l | [match("^\\s*")][0].length) as $sangria
+    | if $cerca != null then
+        .cerca = $cerca.captures[1].string | .sangria = $cerca.captures[0].length
+        | .lenguaje = $cerca.captures[2].string
+      elif $enc != null then
+        .items += [nuevo("heading_\([$enc.captures[0].length, 3] | min)"; $enc.captures[1].string)]
+        | .corte = false
+      elif ($l | test("\\|")) and $sig != null and ($sig | es_separador)
+           and (($l | celdas | length) == ($sig | celdas | length)) then
+        .items += [{tipo: "table", filas: [$l | celdas], hijos: []}]
+        | .tabla = true | .saltar = true | .corte = false
+      elif $li != null then
+        agregar(nuevo((if ($li.captures[1].string | test("^[0-9]")) then "numbered_list_item"
+                       else "bulleted_list_item" end); $li.captures[2].string); $li.captures[0].length)
       elif ($l | test("^\\s*$")) then .corte = true
-      elif (.corte == false and (.items | length) > 0 and (.items[-1].tipo | es_continuable)) then
-        .items[-1].contenido += (" " + ($l | sub("^\\s+";"")))
+      elif ($l | test("^\\s*>")) then
+        ($l | sub("^\\s*> ?"; "")) as $t
+        | if .corte == false and (.items | length) > 0 and .items[-1].tipo == "quote"
+          then .items[-1].contenido += (" " + $t)
+          else .items += [nuevo("quote"; $t)] | .corte = false end
+      elif .corte == false and (.items | length) > 0 and (.items[-1].tipo | es_continuable) then
+        ($l | sub("^\\s+"; "")) as $t
+        | if (.items[-1].hijos | length) > 0 and (.items[-1].hijos[-1].tipo | es_continuable)
+          then .items[-1].hijos[-1].contenido += (" " + $t)
+          else .items[-1].contenido += (" " + $t) end
       else
-        .items += [{tipo: "paragraph", contenido: $l}] | .corte = false
-      end)) as $acc
-| [ $acc.items[] | if .tipo == "code" then
-      {object: "block", type: "code",
-       code: {rich_text: (recortar(.contenido) | map(. + {type: "text"})), language: .lenguaje}}
-    else
-      bloque(.tipo; .contenido)
-    end ]
+        agregar(nuevo("paragraph"; ($l | sub("^\\s+"; ""))); $sangria)
+      end
+  end;
+def a_bloques:
+  if .tipo == "code" then
+    [{object: "block", type: "code",
+      code: {rich_text: (recortar(.contenido) | map(. + {type: "text"})), language: .lenguaje}}]
+  elif .tipo == "table" then tabla(.filas)
+  else
+    . as $i
+    | texto_a_bloques($i.tipo; rico($i.contenido))
+    | if ($i.hijos | length) > 0
+      then .[-1][$i.tipo].children = [$i.hijos[] | a_bloques[]]
+      else . end
+  end;
+($md | gsub("\r"; "") | split("\n")) as $lineas
+| (reduce range($lineas | length) as $n
+    ({items: [], cerca: null, codigo: "", lenguaje: "", sangria: 0, corte: false,
+      tabla: false, saltar: false};
+     if .saltar then .saltar = false
+     else linea($lineas[$n]; $lineas[$n + 1]) end)
+   | if .cerca != null then cerrar_codigo else . end) as $acc
+| [ $acc.items[] | a_bloques[] ]
 '
 
 # Borra los bloques hijos de una página, uno por uno (DELETE los archiva:
@@ -469,18 +584,140 @@ vaciar_bloques() {  # vaciar_bloques <page_id>
   done
 }
 
-# Agrega el Markdown como bloques hijos, en tandas de 100 (el tope de la API
-# por llamada a /children).
+# Agrega bloques (JSON) como hijos de una página, en tandas: la API admite 100
+# de primer nivel y 1000 elementos en total por llamada a /children. Con
+# <despues>, los inserta a continuación de ese bloque.
+enviar_bloques() {  # enviar_bloques <page_id> <bloques JSON> [despues]
+  local id=$1 despues=${3:-} tanda resp
+  while IFS= read -r tanda <&3; do
+    resp=$(api PATCH "/blocks/$id/children" \
+      "$(jq -c --arg d "$despues" '{children: .} + (if $d == "" then {} else {after: $d} end)' <<<"$tanda")") || return
+    [ -z "$despues" ] || despues=$(jq -r --arg d "$despues" '.results[-1].id // $d' <<<"$resp")
+  done 3< <(jq -c '
+    def peso: [.. | objects | select(.type? == "table_row" or .object? == "block")] | length;
+    reduce .[] as $b ([];
+      ($b | peso) as $p
+      | if length > 0 and (.[-1].b | length) < 100 and .[-1].p + $p <= 500
+        then .[-1].b += [$b] | .[-1].p += $p
+        else . + [{b: [$b], p: $p}] end)
+    | .[].b' <<<"$2")
+}
+
 agregar_bloques() {  # agregar_bloques <page_id> <markdown>
-  local id=$1 md=$2 bloques n total chunk
-  bloques=$(jq -nc --arg md "$md" "$MD_BLOQUES") || return
-  n=$(jq 'length' <<<"$bloques")
-  total=0
-  while [ "$total" -lt "$n" ]; do
-    chunk=$(jq -c ".[$total:$((total + 100))]" <<<"$bloques")
-    api PATCH "/blocks/$id/children" "$(jq -nc --argjson c "$chunk" '{children: $c}')" >/dev/null || return
-    total=$((total + 100))
-  done
+  local bloques
+  bloques=$(printf '%s' "$2" | jq -Rsc ". as \$md | $MD_BLOQUES") || return
+  enviar_bloques "$1" "$bloques"
+}
+
+# Reparación de las entradas escritas antes de DEVKIT-403: los bloques ya
+# creados guardan el Markdown como texto literal y las tablas aplanadas en una
+# línea. Sobre los bloques de una página arma el plan de cambios, sin red:
+# [{id, tipo, parche, insertar, borrar}]. Solo toca un bloque de texto sin
+# ningún formato -uno ya convertido, o editado a mano, se deja igual-, así que
+# una segunda pasada no cambia nada. No des-escapa lo guardado: el texto no
+# trae `\` de más (las que se ven al leer la página con el MCP las pone esa
+# vista), y las que hay son contenido, como en un patrón de grep.
+REPARA="$TRAMOS_DEF$INLINE_DEF"'
+def reparable:
+  . as $b
+  | ["paragraph", "bulleted_list_item", "numbered_list_item", "to_do", "quote",
+     "heading_1", "heading_2", "heading_3"]
+  | index($b.type) != null;
+def sin_formato:
+  all(.[]; .type == "text"
+    and ((.annotations // {}) | (.bold or .italic or .code or .strikethrough or .underline) | not)
+    and ((.annotations.color // "default") == "default")
+    and (.text.link == null or (.text.link.url | rtrimstr("/")) == (.plain_text | rtrimstr("/"))
+         or (.plain_text as $p | .text.link.url | startswith($p))));
+def con_formato:
+  any(.[]; .annotations != null or (.text.link != null and .text.link.url != .text.content));
+# Un agente escribía "75 %%" (escape de printf) donde iba "75 %", y una cerca
+# de código dentro de una línea ya unida dejaba el lenguaje pegado al código.
+def limpiar:
+  gsub("(?<n>[0-9] ?)%%"; "\(.n)%")
+  | gsub("```(?:sh|bash|zsh|sql|json|toml|yaml|python) "; "```");
+# Una tabla que se unió en una línea: "|a|b| |---|---| |1|2|". Devuelve la
+# lista de {texto} y {filas}, o null si las filas no cuadran con el
+# encabezado.
+def destabular:
+  [splits("(?<!\\\\)\\|")] as $tk
+  | ($tk | length) as $len
+  | def es_sep: test("^\\s*:?-{3,}:?\\s*$");
+    def vacio: test("^\\s*$");
+    ([range(2; $len) | select(($tk[.] | es_sep) and ($tk[. - 1] | vacio))] | .[0]) as $s
+    | if $s == null then [{texto: ($tk | join("|"))}]
+      else
+        ([range($s; $len + 1) | select(. == $len or ($tk[.] | es_sep | not))] | .[0] - $s) as $n
+        | ($s - 1 - $n) as $ini
+        | if $ini < 1 or $s + $n >= $len then null
+          else
+            def celda: gsub("^\\s+|\\s+$"; "") | gsub("\\\\\\|"; "|");
+            {i: ($s + $n), filas: [$tk[$ini:$s - 1] | map(celda)]}
+            | until((.i + $n + 1 < $len and ($tk[.i] | vacio)) | not;
+                .filas += [$tk[.i + 1:.i + 1 + $n] | map(celda)] | .i += $n + 1)
+            | . as $r
+            | ($tk[$r.i:] | join("|")) as $resto
+            | ($resto | destabular) as $cola
+            | if $cola == null
+                 or (($cola | length) == 1 and ($resto | test("(?<!\\\\)\\|"))) then null
+              else [{texto: ($tk[:$ini] | join("|"))}, {filas: $r.filas}] + $cola end
+          end
+      end;
+def plan_de($b; $sig):
+  $b[$b.type].rich_text as $rt
+  | ($rt | map(.plain_text) | join("")) as $original
+  | ($original | limpiar) as $t
+  | (if $b.type | startswith("heading") then [{texto: $t}] else ($t | destabular) end) as $d
+  | ($d // []) as $segs
+  | if $d == null then {id: $b.id, manual: true}
+    elif ($segs | any(.filas != null)) then
+      ($segs[0].texto | gsub("\\s+$"; "")) as $antes
+      | [ $segs[1:][] | if .filas then tabla(.filas)[]
+          else (.texto | gsub("^\\s+|\\s+$"; "")) as $x
+            | if $x == "" then empty else texto_a_bloques("paragraph"; rico($x))[] end
+          end ] as $nuevos
+      # A medio aplicar (la tabla ya está detrás): no insertarla dos veces.
+      | (if $sig.type? == "table" then [] else $nuevos end) as $insertar
+      | if $antes == "" and ($b.has_children | not)
+        then {id: $b.id, tipo: $b.type, parche: null, insertar: $insertar, borrar: true}
+        else {id: $b.id, tipo: $b.type, parche: rico($antes), insertar: $insertar, borrar: false} end
+    else
+      rico($t) as $r
+      | if ($r | con_formato) or $t != $original then
+          texto_a_bloques($b.type; $r) as $bl
+          | {id: $b.id, tipo: $b.type, parche: $bl[0][$b.type].rich_text, insertar: $bl[1:], borrar: false}
+        else empty end
+    end
+  ;
+. as $todos
+| [ range(length) as $i
+    | $todos[$i]
+    | select(reparable)
+    | select(.[.type].rich_text | length > 0 and sin_formato)
+    | plan_de(.; $todos[$i + 1]) ]
+'
+
+# Repara una página. Imprime {cambios, manuales}: bloques cambiados y bloques
+# con una tabla que no se pudo reconstruir. Con --seco no escribe.
+cmd_reparar_doc() {  # cmd_reparar_doc <page_id> [--seco]
+  local pagina=$1 seco=${2:-} bloques plan cambio id despues
+  bloques=$(cmd_bloques "$pagina") || return
+  plan=$(jq -c "$REPARA" <<<"$bloques") || return
+  if [ "$seco" != --seco ]; then
+    while IFS= read -r cambio <&4; do
+      id=$(jq -r .id <<<"$cambio")
+      # Primero insertar: si falla, el bloque original sigue intacto.
+      if [ "$(jq '.insertar | length' <<<"$cambio")" -gt 0 ]; then
+        enviar_bloques "$pagina" "$(jq -c .insertar <<<"$cambio")" "$id" || return
+      fi
+      if [ "$(jq -r .borrar <<<"$cambio")" = true ]; then
+        api DELETE "/blocks/$id" >/dev/null || return
+      else
+        api PATCH "/blocks/$id" "$(jq -c '{(.tipo): {rich_text: .parche}}' <<<"$cambio")" >/dev/null || return
+      fi
+    done 4< <(jq -c '.[] | select(.manual | not)' <<<"$plan")
+  fi
+  jq -c '{cambios: (map(select(.manual | not)) | length), manuales: (map(select(.manual)) | length)}' <<<"$plan"
 }
 
 cmd_crear_doc() {  # cmd_crear_doc <tarea_id> <proyecto_id> <titulo> <tipo> [rama] [pr]  (cuerpo Markdown por stdin)
@@ -752,7 +989,7 @@ cmd_criterios() {  # cmd_criterios <page_id>
   local cursor="" page acc='[]'
   while :; do
     page=$(api GET "/blocks/$1/children?page_size=100${cursor:+&start_cursor=$cursor}") || return
-    acc=$(jq -c --argjson p "$page" '. + $p.results' <<<"$acc") || return 1
+    acc=$(printf '%s\n%s\n' "$acc" "$page" | jq -cs '.[0] + .[1].results') || return 1
     [ "$(jq -r '.has_more' <<<"$page")" = "true" ] || break
     cursor=$(jq -r '.next_cursor' <<<"$page")
   done
@@ -771,13 +1008,35 @@ cmd_criterios() {  # cmd_criterios <page_id>
 # agente de task-start, sin acceso a Notion) sepa que falta algo en vez de
 # asumir que el bloque no tenía más que su primera línea.
 CONTENIDO='
-def texto: (.[.type].rich_text // []) | map(.plain_text) | join("");
+# El formato vuelve a Markdown: task-document.sh copia el Objetivo de la card a
+# Documentación, y con solo el texto plano llegaba sin código ni negritas
+# (DEVKIT-403).
+def marcado:
+  .plain_text as $t | (.annotations // {}) as $a
+  | if $a.code then "`\($t)`"
+    else
+      ($t | match("^(\\s*)(.*?)(\\s*)$"; "m").captures | map(.string)) as [$ini, $x, $fin]
+      | if $x == "" then $t
+        else
+          $x
+          | (if $a.italic then "*\(.)*" else . end)
+          | (if $a.bold then "**\(.)**" else . end)
+          | $ini + . + $fin
+        end
+    end;
+def enlazado:
+  marcado as $m
+  | if .href != null and (.href | rtrimstr("/")) != (.plain_text | rtrimstr("/"))
+    then "[\($m)](\(.href))" else $m end;
+def plano: (.[.type].rich_text // []) | map(.plain_text) | join("");
+def texto: (.[.type].rich_text // []) | map(enlazado) | join("");
 def linea:
-  if .type == "heading_1" then "# " + texto
-  elif .type == "heading_2" then "## " + texto
-  elif .type == "heading_3" then "### " + texto
+  if .type == "heading_1" then "# " + plano
+  elif .type == "heading_2" then "## " + plano
+  elif .type == "heading_3" then "### " + plano
   elif .type == "bulleted_list_item" or .type == "numbered_list_item" or .type == "to_do" then "- " + texto
   elif .type == "quote" then "> " + texto
+  elif .type == "code" and plano != "" then "```\(.code.language // "")\n\(plano)\n```"
   else texto
   end;
 [ .[] | linea as $l |
@@ -793,11 +1052,38 @@ cmd_contenido() {  # cmd_contenido <page_id>
   local cursor="" page acc='[]'
   while :; do
     page=$(api GET "/blocks/$1/children?page_size=100${cursor:+&start_cursor=$cursor}") || return
-    acc=$(jq -c --argjson p "$page" '. + $p.results' <<<"$acc")
+    acc=$(printf '%s\n%s\n' "$acc" "$page" | jq -cs '.[0] + .[1].results') || return 1
     [ "$(jq -r '.has_more' <<<"$page")" = "true" ] || break
     cursor=$(jq -r '.next_cursor' <<<"$page")
   done
   jq -r "$CONTENIDO" <<<"$acc"
+}
+
+# Bloques de primer nivel de una página, tal como los devuelve la API, en una
+# sola lista (lo usa reparar-doc, DEVKIT-403).
+cmd_bloques() {  # cmd_bloques <page_id>
+  local cursor="" page acc='[]'
+  while :; do
+    page=$(api GET "/blocks/$1/children?page_size=100${cursor:+&start_cursor=$cursor}") || return
+    acc=$(printf '%s\n%s\n' "$acc" "$page" | jq -cs '.[0] + .[1].results') || return 1
+    [ "$(jq -r '.has_more' <<<"$page")" = "true" ] || break
+    cursor=$(jq -r '.next_cursor' <<<"$page")
+  done
+  printf '%s\n' "$acc"
+}
+
+# Entradas de Documentación de un proyecto creadas desde una fecha
+# (AAAA-MM-DD), de la más vieja a la más nueva (DEVKIT-403).
+cmd_listar_docs() {  # cmd_listar_docs <código> <desde>
+  local proy filas
+  proy=$(proyecto_id "$1") || return
+  [ -n "$proy" ] || { err "no hay proyecto con Código $1"; return 1; }
+  filas=$(query_all "$(db_id documentacion)" "$(jq -nc --arg p "$proy" --arg d "$2" \
+    '{and: [{property: "Proyecto", relation: {contains: $p}},
+            {timestamp: "created_time", created_time: {on_or_after: $d}}]}')") || return
+  jq -c 'map({id, url, creado: .created_time, creado_por: .created_by.id,
+              titulo: ((.properties["Título"].title // []) | map(.plain_text) | join(""))})
+         | sort_by(.creado)' <<<"$filas"
 }
 
 # Comentarios de la página, en orden cronológico (el orden que ya devuelve la
@@ -807,7 +1093,7 @@ cmd_comentarios() {  # cmd_comentarios <page_id>
   local cursor="" page acc='[]'
   while :; do
     page=$(api GET "/comments?block_id=$1&page_size=100${cursor:+&start_cursor=$cursor}") || return
-    acc=$(jq -c --argjson p "$page" '. + $p.results' <<<"$acc")
+    acc=$(printf '%s\n%s\n' "$acc" "$page" | jq -cs '.[0] + .[1].results') || return 1
     [ "$(jq -r '.has_more' <<<"$page")" = "true" ] || break
     cursor=$(jq -r '.next_cursor' <<<"$page")
   done
@@ -838,7 +1124,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -X) metodo=$2; shift 2 ;;
     -H) case "$2" in @*) auth=$(cat "${2#@}") ;; esac; shift 2 ;;
-    --data-binary) cuerpo=$2; shift 2 ;;
+    --data-binary) cuerpo=$2; [ "$cuerpo" != @- ] || cuerpo=$(cat); shift 2 ;;
     -w|-o) shift 2 ;;
     -*) shift ;;
     *) url=$1; shift ;;
@@ -1014,6 +1300,92 @@ $largo
   check "MD_BLOQUES: un bloque de código de más de 2000 caracteres se corta en tramos" \
     "[2000,500]" \
     "$(jq -c '.[0].code.rich_text | map(.text.content | length)' <<<"$got")"
+
+  # DEVKIT-403: los casos de la card -código en línea, negrita, guion bajo,
+  # <marcador>, tabla y %- llegan como Markdown renderizado, sin `\` ni %%.
+  # RESUMEN reduce cada bloque a su tipo y sus tramos: texto{formato}<enlace>.
+  local RESUMEN='
+  def r: map(.text.content + (if .annotations then "{" + (.annotations | keys | join(",")) + "}" else "" end)
+             + (if .text.link then "<" + .text.link.url + ">" else "" end));
+  def b: .type as $t
+    | if $t == "table" then {table: [.table.children[].table_row.cells | map(r)]}
+      else {($t): (.[$t].rich_text | r)}
+        + (if .[$t].children then {hijos: [.[$t].children[] | b]} else {} end)
+      end;
+  [.[] | b]'
+  md() { jq -nc --arg md "$1" "$MD_BLOQUES" | jq -c "$RESUMEN"; }
+
+  check "MD: código, guion bajo, negrita, <marcador> y % literal" \
+    '[{"paragraph":["Lee ","fit.parquet{code}"," y ","unit_timing{code}",": ","negrita{bold}"," en <proyecto> al 75 %."]}]' \
+    "$(md 'Lee `fit.parquet` y `unit_timing`: **negrita** en <proyecto> al 75 %.')"
+  check "MD: tabla a bloque table, con pipe escapado y celda vacía" \
+    '[{"table":[[["a"],["b"]],[["x|y{code}"],[]],[["1 %"],["2{bold}"]]]},{"paragraph":["fin"]}]' \
+    "$(md '| a | b |
+|---|:--:|
+| `x\|y` | |
+| 1 % | **2** |
+
+fin')"
+  check "MD: cursiva, enlaces y escapes" \
+    '[{"paragraph":["cursiva{italic}"," y ","otra{italic}",", ","el PR<https://github.com/o/r/pull/9>"," y ","https://x.io/_a_/b<https://x.io/_a_/b>",", *no*"]}]' \
+    "$(md '*cursiva* y _otra_, [el PR](https://github.com/o/r/pull/9) y https://x.io/_a_/b, \*no\*')"
+  check "MD: guiones bajos y asteriscos sueltos quedan como están" \
+    '[{"paragraph":["*_slope, *_accel y *_jump_share; __init__, l3_path_check.py y 2*3*4"]}]' \
+    "$(md '*_slope, *_accel y *_jump_share; __init__, l3_path_check.py y 2*3*4')"
+  check "MD: lista anidada, numerada y código sangrado como hijos del ítem" \
+    '[{"bulleted_list_item":["uno"],"hijos":[{"bulleted_list_item":["sub"]}]},{"numbered_list_item":["dos:"],"hijos":[{"code":["cd x\n  ls"]}]},{"numbered_list_item":["tres"]}]' \
+    "$(md '- uno
+  - sub
+1. dos:
+   ```sh
+   cd x
+     ls
+   ```
+2. tres')"
+  check "MD: una cerca sin cerrar no pierde el código" '[{"code":["echo"]}]' "$(md '```
+echo')"
+  check "MD: más de 100 tramos se reparten en bloques del mismo tipo" '[100,101]' \
+    "$(jq -nc --arg md "$(printf '`a` %.0s' $(seq 1 100))b" "$MD_BLOQUES" | jq -c '[length * 0 + (.[0].paragraph.rich_text | length), ([.[].paragraph.rich_text[]] | length) - 99]')"
+
+  : >"$tmp/llamadas"
+  resp POST__pages '{"id":"doc-t","url":"https://www.notion.so/doct"}'
+  resp PATCH__blocks_doc-t_children '{"results":[]}'
+  printf 'x' | env "${entorno[@]}" bash "$HERE/notion.sh" crear-doc card-55 proy-1 'DEVKIT-55: sonda l3_path_check.py en ops_tools' cambio >/dev/null
+  check "crear-doc: el título se guarda sin escapes" "DEVKIT-55: sonda l3_path_check.py en ops_tools" \
+    "$(grep '^POST /pages ' "$tmp/llamadas" | cut -d' ' -f3- | jq -r '.properties["Título"].title[0].text.content')"
+
+  # reparar-doc: entradas escritas antes de DEVKIT-403. p1 trae el Markdown
+  # literal, t1 una tabla unida en una línea tras su frase, p2 ya tiene
+  # formato y p3 es texto normal con un patrón de grep que no se des-escapa.
+  local viejos
+  viejos=$(jq -nc '
+    def tramo($t): {type: "text", text: {content: $t, link: null}, plain_text: $t, annotations: {bold: false, code: false, color: "default"}};
+    def b($id; $tipo; $t): {id: $id, type: $tipo, has_children: false, ($tipo): {rich_text: [tramo($t)]}};
+    [ b("p1"; "paragraph"; "Lee `a_b` al 75 %%"),
+      b("t1"; "paragraph"; "Cifras: |c|d| |---|---| |`1`| | |2|3|"),
+      (b("p2"; "paragraph"; "ya **hecho**") | .paragraph.rich_text[0].annotations.code = true),
+      b("p3"; "bulleted_list_item"; "grep \\bmac\\b\\|x sin cambios") ]')
+  check "REPARA: solo cambia lo que quedó literal" '["p1","t1"]' "$(jq -c "$REPARA | map(.id)" <<<"$viejos")"
+  check "REPARA: formato en línea y %% de printf" '["Lee ","a_b{code}"," al 75 %"]' \
+    "$(jq -c "$REPARA"' | def r: map(.text.content + (if .annotations then "{" + (.annotations | keys | join(",")) + "}" else "" end)); .[0].parche | r' <<<"$viejos")"
+  check "REPARA: reconstruye la tabla unida y deja la frase" \
+    '{"antes":"Cifras:","borrar":false,"tabla":[["c","d"],["1",""],["2","3"]]}' \
+    "$(jq -c "$REPARA"' | .[1] | {antes: .parche[0].text.content, borrar, tabla: [.insertar[0].table.children[].table_row.cells | map(map(.text.content) | join(""))]}' <<<"$viejos")"
+  check "REPARA: una tabla con filas que no cuadran se marca, no se inventa" '[true]' \
+    "$(jq -nc '[{id: "r", type: "paragraph", has_children: false, paragraph: {rich_text: [{type: "text", text: {content: "x"}, plain_text: "|a|b| |---|---| |1| |2|3|"}]}}]' | jq -c "$REPARA | map(.manual)")"
+
+  resp GET__blocks_vieja_children "$(jq -c '{results: ., has_more: false}' <<<"$viejos")"
+  resp PATCH__blocks_p1 '{}'
+  resp PATCH__blocks_t1 '{}'
+  resp PATCH__blocks_vieja_children '{"results":[{"id":"nuevo"}]}'
+  : >"$tmp/llamadas"
+  got=$(env "${entorno[@]}" bash "$HERE/notion.sh" reparar-doc vieja --seco)
+  check "reparar-doc --seco: cuenta sin escribir" '{"cambios":2,"manuales":0} 0' \
+    "$got $(grep -c '^PATCH\|^DELETE' "$tmp/llamadas")"
+  env "${entorno[@]}" bash "$HERE/notion.sh" reparar-doc vieja >/dev/null
+  check "reparar-doc: parcha cada bloque e inserta la tabla detrás del suyo" \
+    "/blocks/p1 /blocks/vieja/children:t1 /blocks/t1" \
+    "$(grep '^PATCH' "$tmp/llamadas" | while read -r _ ruta cuerpo; do printf '%s%s ' "$ruta" "$(jq -r 'if .after then ":" + .after else "" end' <<<"$cuerpo")"; done | sed 's/ $//')"
 
   # crear-doc: crea la página con sus propiedades y agrega el Markdown como
   # bloques hijos.
@@ -1340,6 +1712,10 @@ case "${1:-}" in
   criterios) cmd_criterios "${2:?page_id}" ;;
   contenido) cmd_contenido "${2:?page_id}" ;;
   comentarios) cmd_comentarios "${2:?page_id}" ;;
+  bloques) cmd_bloques "${2:?page_id}" ;;
+  reparar-doc) cmd_reparar_doc "${2:?page_id}" "${3:-}" ;;
+  yo) api GET /users/me | jq -r .id ;;
+  listar-docs) cmd_listar_docs "${2:?código}" "${3:?desde}" ;;
   bloqueos) cmd_bloqueos "${2:?código}" ;;
   epicas) cmd_epicas "${2:?código}" ;;
   activas) cmd_activas "${2:?código}" ;;

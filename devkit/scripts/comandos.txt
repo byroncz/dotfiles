@@ -51,6 +51,7 @@ devkit-run.sh | devkit-run.sh --estado | Único punto de lanzamiento de una skil
 watch.sh | watch.sh | Bucle que revisa PRs abiertos y cierra los mergeados, lanzando la skill que toca.
 watch-test.sh | watch-test.sh | Prueba `watch.sh` sin GitHub y sin gastar cuota.
 notion.sh | notion.sh <endpoint> | Cliente de la API de Notion para bash: leer y escribir cards y Documentación.
+doc-repair.sh [--seco] <código>... | doc-repair.sh --seco DEVKIT | Repara las entradas de Documentación que quedaron con el Markdown literal (antes de DEVKIT-403): formato en línea y tablas. Una segunda pasada no cambia nada. Trae autoprueba con `--test`.
 task-close.sh <Clave> [PR] | task-close.sh DEVKIT-42 118 | Cierra una card mergeada: `Estado` a `Hecha` y marcador en el PR. Úsalo tras mergear a mano, cuando el bucle no la alcanzó a cerrar solo.
 task-block.sh <Clave> <motivo> | task-block.sh DEVKIT-42 "Qué intenté: ... Qué necesito: ..." | Bloquea una card y anota el motivo. Úsalo cuando falte algo del humano y no puedas seguir sin preguntar.
 claude-respaldo.sh <subir o restaurar> | claude-respaldo.sh restaurar | Respalda en GCS las credenciales de Claude (`subir`, lo hace `task-close.sh`) o repone las que falten en el volumen (`restaurar`, lo hace el arranque). Fuera de la VM de GCP avisa y sale sin tocar nada. Trae autoprueba con `--test`.
