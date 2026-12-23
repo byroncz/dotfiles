@@ -2089,11 +2089,13 @@ atender_sesion_caducada() {  # atender_sesion_caducada <prompt> <log> [estado pr
 
 # Lo que --estado muestra mientras la marca exista: pide /login solo si el fallo
 # es de autenticación; con otra causa (cuota, un 529) un /login no arregla nada.
-aviso_sesion() {
-  local _desde motivo="" causa=""
+# <bucle_texto> es el de `senal_bucle`: con el bucle parado nadie reintenta.
+aviso_sesion() {  # aviso_sesion [bucle_texto]
+  local _desde motivo="" causa="" sigue="el bucle reintenta solo"
+  if grep -qE 'MUERTO|SIN SEÑAL' <<<"${1:-}"; then sigue="bucle parado, nadie reintenta"; fi
   IFS=$'\t' read -r _desde motivo causa 2>/dev/null <"$SESION_FILE"
   if [ "$causa" = otra ]; then
-    printf 'Claude no responde: %s; el bucle reintenta solo' "$motivo"
+    printf 'Claude no responde: %s; %s' "$motivo" "$sigue"
   else
     printf '%s' "$SESION_AVISO"
   fi
@@ -4002,7 +4004,7 @@ fila_en_espera() {  # fila_en_espera <watch.log> <ahora epoch> [bucle_texto]
   edad=$((ahora - t0))
   # DEVKIT-388: la causa manda sobre "bucle parado" y sobre el modo.
   if [ -f "$SESION_FILE" ]; then
-    detalle=$(aviso_sesion)
+    detalle=$(aviso_sesion "$bucle_texto")
   elif grep -qE 'MUERTO|SIN SEÑAL' <<<"$bucle_texto"; then
     detalle="bucle parado"
   elif motivo=$(motivo_espera_cola "$wlog") && [ -n "$motivo" ]; then
@@ -4156,7 +4158,7 @@ mostrar_estado() {  # mostrar_estado [permitir_refresco_cuota=1] [idx=0] [fijo=1
   if [ -f "$SESION_FILE" ]; then
     local sesion_desde
     sesion_desde=$(cut -f1 "$SESION_FILE" 2>/dev/null)
-    colorear rojo-negrita "ALERTA: $(aviso_sesion) (hace $(hace "$((ahora_estado - ${sesion_desde:-$ahora_estado}))"))" "$color_habilitado"
+    colorear rojo-negrita "ALERTA: $(aviso_sesion "$bucle_texto") (hace $(hace "$((ahora_estado - ${sesion_desde:-$ahora_estado}))"))" "$color_habilitado"
     printf '\n'
   fi
   if [ -z "$filas" ]; then

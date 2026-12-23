@@ -2920,9 +2920,17 @@ check_igual "sesión: la sonda que falla por otra causa mantiene la marca y su h
   "$ses_rc $(cut -f1 "$SES/run/sesion-caducada")"
 check_igual "sesión: y deja el motivo real en watch.log, una sola vez" 1 \
   "$(grep -c 'sonda de sesión: falló por otra causa (API Error: 529 overloaded)' "$SES/run/watch.log")"
-ses_estado=$(ses_run --estado --foto 2>&1)
+# Bucle vivo y bucle caído (H8), con un `ps` doble: el real depende del contenedor.
+printf '#!/usr/bin/env bash\necho "1 bash /opt/devkit/scripts/watch.sh"\n' >"$SES/ps-vivo"
+printf '#!/usr/bin/env bash\necho "1 bash otra-cosa"\n' >"$SES/ps-caido"
+chmod +x "$SES/ps-vivo" "$SES/ps-caido"
+printf '%s consultando GitHub\n' "$(date +%FT%T%:z)" >>"$SES/run/watch.log"
+ses_estado=$(DEVKIT_PS_BIN="$SES/ps-vivo" ses_run --estado --foto 2>&1)
 check_igual "sesión: con otra causa, --estado dice el motivo real y no pide /login" "1 1 0" \
   "$(grep -c '^ALERTA: Claude no responde: API Error: 529 overloaded; el bucle reintenta solo (hace' <<<"$ses_estado") $(grep -c '(en espera).*Claude no responde' <<<"$ses_estado") $(grep -c '^ALERTA.*/login' <<<"$ses_estado")"
+ses_estado=$(DEVKIT_PS_BIN="$SES/ps-caido" ses_run --estado --foto 2>&1)
+check_igual "sesión: con otra causa y el bucle caído, --estado no promete un reintento" "1 1 0" \
+  "$(grep -c '^ALERTA: Claude no responde: API Error: 529 overloaded; bucle parado, nadie reintenta (hace' <<<"$ses_estado") $(grep -c '(en espera).*Claude no responde' <<<"$ses_estado") $(grep -c 'reintenta solo' <<<"$ses_estado")"
 ses_run --sonda-sesion
 ses_estado=$(ses_run --estado --foto 2>&1)
 check_igual "sesión: si vuelve a fallar por autenticación, --estado pide /login otra vez" "$ses_desde 1 0" \
