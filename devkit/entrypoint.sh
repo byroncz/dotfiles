@@ -339,7 +339,7 @@ elif [ -s "$VSCODE_TOKEN" ]; then
   : > "$RUN_DIR/vscode.log"; chmod 600 "$RUN_DIR/vscode.log"
   # --disable-workspace-trust: el contenedor es de una sola persona, la
   # confianza por carpeta no protege nada aquí. Sin esto, /workspace abre en
-  # modo restringido y la extensión devkit.cheatsheet nunca activa (DEVKIT-139).
+  # modo restringido y las extensiones locales nunca activan (DEVKIT-139).
   nohup bash -c "openvscode-server \
     --host 127.0.0.1 --port 3000 \
     --connection-token-file '$VSCODE_TOKEN' \

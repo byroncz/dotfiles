@@ -225,9 +225,8 @@ igual; sigue esta sección entera en vez del resto del paso 3 y de los pasos
 3. Resuelve cada conflicto conservando ambos lados: combina los cambios de
    las dos ramas, no elijas uno y descartes el otro, salvo que sean
    exactamente el mismo cambio. Un archivo que genera un script del devkit
-   (`README.md` con `gen-readme.sh`, `devkit/vscode/cheatsheet/cheatsheet.html`
-   con `gen-cheatsheet.sh`) se resuelve regenerándolo con su script, no a
-   mano.
+   (`README.md` con `gen-readme.sh`) se resuelve regenerándolo con su script,
+   no a mano.
 4. Si algún conflicto no se puede resolver conservando ambos lados -cambios
    incompatibles en la misma línea, una decisión de diseño que no te
    corresponde-, no lo fuerces: `git merge --abort`, limpia la copia de

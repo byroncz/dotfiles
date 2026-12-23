@@ -36,8 +36,7 @@ stack() {
 
 # Agrupa devkit/scripts/comandos.txt (línea `## título` abre grupo, línea
 # `comando | ejemplo | descripción` es una fila) en tablas markdown por
-# grupo. El ejemplo es para la chuleta del editor (gen-cheatsheet.sh); el
-# README solo muestra comando y descripción.
+# grupo. El README solo muestra comando y descripción, no el ejemplo.
 comandos() {  # comandos <comandos.txt>
   awk '
     BEGIN { FS = " \\| "; first = 1 }

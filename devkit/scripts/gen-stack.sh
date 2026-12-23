@@ -194,7 +194,7 @@ if [ "${1:-}" = "--test" ]; then
 
   # DEVKIT-229: devkit-links toma su versión de la ruta
   # devkit.devkit-links-<versión> del Dockerfile, no de un ARG -es una
-  # extensión local, sin Open VSX, igual que devkit.cheatsheet-.
+  # extensión local, sin Open VSX.
   printf 'COPY vscode/devkit-links/ /home/dev/.openvscode-server/extensions/devkit.devkit-links-0.1.0/\n' \
     > "$tmp/Dockerfile-devkit-links"
   check "devkit-links: versión desde la ruta devkit.devkit-links-<versión>" "0.1.0" \
