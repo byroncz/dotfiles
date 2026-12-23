@@ -539,9 +539,12 @@ def linea($l; $sig):
           else .items += [nuevo("quote"; $t)] | .corte = false end
       elif .corte == false and (.items | length) > 0 and (.items[-1].tipo | es_continuable) then
         ($l | sub("^\\s+"; "")) as $t
-        | if (.items[-1].hijos | length) > 0 and (.items[-1].hijos[-1].tipo | es_continuable)
+        | if (.items[-1].hijos | length) == 0 then .items[-1].contenido += (" " + $t)
+          elif (.items[-1].hijos[-1].tipo | es_continuable)
           then .items[-1].hijos[-1].contenido += (" " + $t)
-          else .items[-1].contenido += (" " + $t) end
+          # Tras un hijo de código, sumar la línea al texto del ítem la
+          # pondría antes del código.
+          else agregar(nuevo("paragraph"; $t); $sangria) end
       else
         agregar(nuevo("paragraph"; ($l | sub("^\\s+"; ""))); $sangria)
       end
@@ -1346,6 +1349,23 @@ fin')"
      ls
    ```
 2. tres')"
+  check "MD: el texto que sigue al código de un ítem queda después del código" \
+    '[{"numbered_list_item":["Corre:"],"hijos":[{"code":["ls"]},{"paragraph":["y revisa la salida."]}]},{"paragraph":["fin"]}]' \
+    "$(md '1. Corre:
+   ```sh
+   ls
+   ```
+   y revisa
+   la salida.
+
+fin')"
+  check "MD: una línea sin sangría tras ese código sale del ítem" \
+    '[{"bulleted_list_item":["uno"],"hijos":[{"code":["ls"]}]},{"paragraph":["fuera"]}]' \
+    "$(md '- uno
+  ```
+  ls
+  ```
+fuera')"
   check "MD: una cerca sin cerrar no pierde el código" '[{"code":["echo"]}]' "$(md '```
 echo')"
   check "MD: más de 100 tramos se reparten en bloques del mismo tipo" '[100,101]' \
