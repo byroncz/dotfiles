@@ -42,11 +42,11 @@ Argumento: Clave de la Épica (`CÓDIGO-n`).
      cada una. **Si tocan los mismos archivos, dependen**: la de mayor
      `Orden` lleva a la otra en `Depende de` y espera a que esté `Hecha`
      (mergeada). Si no comparten archivos, no dependen, aunque una siga a la
-     otra en `Orden`. La cola ya las hace de a una -no arranca ninguna
-     mientras otra espera el merge (DEVKIT-469)-; `Depende de` sirve para
-     que, si la anterior queda `Bloqueada`, la que la necesita no arranque.
-     También depende la hija que necesita código que otra crea (un script,
-     una función), aunque no edite su archivo.
+     otra en `Orden`. La cola arranca la siguiente hija aunque otra espere el
+     merge (DEVKIT-474): `Depende de` es lo único que la retiene hasta que la
+     anterior quede `Hecha`, así que es obligatorio si comparten archivos o
+     código. También depende la hija que necesita código que otra crea (un
+     script, una función), aunque no edite su archivo.
 4. Partición (solo si el paso 3 dio más de ocho hijas):
    - Las hijas que ya existían antes de este desglose (`Padre` = la Épica,
      de un relanzamiento previo) se quedan siempre en la original: no
