@@ -967,7 +967,9 @@ run_skill() {
   # DEVKIT-388: la credencial vencida no es culpa de la card ni del PR. Sin
   # reintentos por cuota o error transitorio y sin bloqueo: se desmarca para
   # que el bucle lo relance cuando la sesión vuelva.
-  if [ $rc -ne 3 ] && [ -z "$matada_min" ] && "$DEVKIT_RUN" --fallo-sesion "$prompt" "$logf"; then
+  # El `grep` evita arrancar devkit-run.sh en los cortes que no son de la API.
+  if [ $rc -ne 3 ] && [ -z "$matada_min" ] && tail -1 "$logf" 2>/dev/null | grep -q api_error \
+     && "$DEVKIT_RUN" --fallo-sesion "$prompt" "$logf"; then
     [ $rc -ne 0 ] || rc=1
     log "ALARMA: $name terminó con error (rc=$rc): sesión de Claude caducada: ejecuta claude y /login; $summary"
     [ "$key" = - ] || unmark "$key"

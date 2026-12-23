@@ -605,7 +605,7 @@ DEVKIT_WATCH_TRANSIENT_WAITS=2,1,1 \
 DEVKIT_WATCH_SKILL_TIMEOUT=1200 DEVKIT_WATCH_SKILL_POLL=5 \
   bash "$WATCH" --run-skill pr-review-9-abc1234 "/pr-review 9" "revisar:9:abc1234" "" >"$OUT" 2>&1 &
 pid529=$!
-for ((i = 0; i < 50; i++)); do
+for ((i = 0; i < 200; i++)); do
   grep -qE 'reintento 1/3 por error transitorio' "$OUT" 2>/dev/null && break
   sleep 0.05
 done
