@@ -9,8 +9,10 @@
 # Se encuentran por convención, nunca por una lista de nombres:
 #   - todo archivo `*-test.sh` es la prueba entera y corre sin argumentos;
 #   - todo `.sh` que atiende `--test` (`[ "${1:-}" = "--test" ]` o una rama
-#     `--test)` de un `case`) corre con `--test`.
-# Una prueba nueva que siga una de las dos formas entra sola.
+#     `--test)` o `"--test ")` de un `case`) corre con `--test`.
+# Una prueba nueva que siga una de las dos formas entra sola. Un `.sh` que
+# documenta `<nombre> --test` en su cabecera y usa otra forma hace fallar la
+# corrida, para que no se omita en silencio.
 #
 # Sale con 1 si alguna falla o vence su límite, o si no encontró ninguna.
 # `DEVKIT_AUTOPRUEBA_TIMEOUT` es el límite de cada una en segundos (900).
@@ -27,19 +29,39 @@ done
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 
 # Anclado al inicio de línea: un comentario que nombre `--test` no cuenta.
-patron='^[[:space:]]*(--test\)|if \[ "\$\{1:-\}" = "?--test"? \])'
+patron='^[[:space:]]*("?--test ?"?\)|if \[ "\$\{1:-\}" = "?--test"? \])'
+# documenta_test <archivo>: su cabecera (los comentarios del principio) muestra
+# `<nombre> --test` como forma de uso.
+documenta_test() {
+  local nombre
+  nombre=$(basename "$1" .sh)
+  awk 'NR == 1 && /^#!/ { next } !/^#/ { exit } { print }' "$1" |
+    grep -E "^#[[:space:]]*(Uso:[[:space:]]*)?(bash[[:space:]]+)?([^[:space:]]*/)?${nombre}(\.sh)?[[:space:]]+--test([[:space:]]|\$)" >/dev/null
+}
 yo=".devkit/$(basename "${BASH_SOURCE[0]}")"
 pruebas=()
+omitidas=()
 while IFS= read -r f; do
   [ -f "$f" ] || continue
   [ "$f" != "$yo" ] || continue # correrse a sí mismo no termina nunca
   case "$f" in
     *-test.sh) pruebas+=("$f") ;;
-    *) grep -qE "$patron" "$f" && pruebas+=("$f --test") ;;
+    *)
+      if grep -qE "$patron" "$f"; then
+        pruebas+=("$f --test")
+      elif documenta_test "$f"; then
+        omitidas+=("$f")
+      fi
+      ;;
   esac
 done < <(git ls-files --cached --others --exclude-standard -- '*.sh')
 
 [ "${#pruebas[@]}" -gt 0 ] || { echo "autopruebas: no encontré ninguna" >&2; exit 1; }
+if [ "${#omitidas[@]}" -gt 0 ]; then
+  echo "autopruebas: documentan --test pero no lo atienden con una forma reconocida:" >&2
+  printf '  %s\n' "${omitidas[@]}" >&2
+  exit 1
+fi
 if [ "${1:-}" = "--lista" ]; then
   printf '%s\n' "${pruebas[@]}"
   exit 0
