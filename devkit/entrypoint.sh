@@ -145,6 +145,9 @@ if [ ! -d "$WS/.git" ]; then
   fi
 fi
 cd "$WS"
+# DEVKIT-478: .git/worktrees sobrevive en el volumen y /tmp no. Sin podar, un
+# recrear a mitad de un task-fix hace fallar el siguiente `git worktree add`.
+git -C "$WS" worktree prune 2>/dev/null || true
 
 # Modo dev: el arranque y los scripts del workspace mandan sobre los de la
 # imagen, para que un cambio en devkit/ se pruebe con `devkit recreate` sin
