@@ -262,8 +262,16 @@ if [ -n "$hay_ci" ]; then
   # Espera sin modelo: el revisor no puede usar `--watch`. Sin ningún check,
   # basta con la gracia que tarda GitHub en registrarlos.
   inicio_ci=$SECONDS
+  fallos_ci=0
   while :; do
-    checks=$(leer_checks) || { err "gh pr checks $numero no respondió"; exit 1; }
+    # Un error suelto (un 502) no tira la espera: solo tres seguidos.
+    if ! checks=$(leer_checks); then
+      fallos_ci=$((fallos_ci + 1))
+      [ "$fallos_ci" -lt 3 ] || { err "gh pr checks $numero no respondió"; exit 1; }
+      sleep "$CI_INTERVALO"
+      continue
+    fi
+    fallos_ci=0
     total=$(jq 'length' <<<"$checks")
     pendientes=$(jq '[.[] | select(.bucket == "pending")] | length' <<<"$checks")
     limite_ci=$CI_TIMEOUT

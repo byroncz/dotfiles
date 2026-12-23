@@ -6047,6 +6047,7 @@ FIN
 #!/usr/bin/env bash
 if [ "\$1 \$2" = "pr checks" ]; then
   [ ! -e "$rp_dir/gh-caido" ] || { echo "HTTP 502" >&2; exit 1; }
+  [ ! -e "$rp_dir/gh-502" ] || { rm "$rp_dir/gh-502"; echo "HTTP 502" >&2; exit 1; }
   [ -e "$rp_dir/checks.json" ] || { echo "no checks reported on the branch" >&2; exit 1; }
   cat "$rp_dir/checks.json"
   exit 8
@@ -6091,6 +6092,11 @@ FIN
   env "${rp_ci[@]}" bash "$HERE/review-prep.sh" 9302 >"$rp_dir/salida-ci.out" 2>"$rp_dir/salida-ci.err"
   check "review-prep.sh de verdad: sin checks, CI no corrió es Falla" 1 \
     "$(grep -c '\*\*CI\*\*: Falla' "$rp_dir/salida-ci.out")"
+  printf '[{"name":"autopruebas","bucket":"pass","link":"u1"}]' >"$rp_dir/checks.json"
+  : >"$rp_dir/gh-502"
+  env "${rp_ci[@]}" bash "$HERE/review-prep.sh" 9302 >"$rp_dir/salida-ci.out" 2>"$rp_dir/salida-ci.err"
+  check "review-prep.sh de verdad: un fallo suelto de gh pr checks no aborta" 0,1 \
+    "$?,$(grep -c '\*\*CI: autopruebas\*\*: Verificado' "$rp_dir/salida-ci.out")"
   : >"$rp_dir/gh-caido"
   env "${rp_ci[@]}" bash "$HERE/review-prep.sh" 9302 >/dev/null 2>&1
   check "review-prep.sh de verdad: gh pr checks caído es un fallo, no un verde" 1 "$?"
