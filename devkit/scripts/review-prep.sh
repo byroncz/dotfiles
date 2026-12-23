@@ -277,7 +277,9 @@ if [ -n "$hay_ci" ]; then
   else
     while IFS=$'\t' read -r nombre bucket enlace; do
       case "$bucket" in
-        pass|skipping) agregar_fila "CI: $nombre" Verificado "$bucket $enlace" ;;
+        pass) agregar_fila "CI: $nombre" Verificado "$bucket $enlace" ;;
+        # Saltado no es verde: no ejecutó nada (un `if:` del job, por ejemplo).
+        skipping) agregar_fila "CI: $nombre" "No verificado (humano)" "se saltó, no ejecutó nada $enlace" ;;
         pending) agregar_fila "CI: $nombre" Falla "no terminó en ${CI_TIMEOUT}s $enlace" ;;
         *) agregar_fila "CI: $nombre" Falla "$bucket $enlace" ;;
       esac

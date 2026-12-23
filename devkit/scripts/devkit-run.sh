@@ -6079,6 +6079,10 @@ FIN
     "$(grep -c '\*\*CI: autopruebas\*\*: Verificado' "$rp_dir/salida-ci.out")"
   check "review-prep.sh de verdad: un check en rojo queda Falla" 1 \
     "$(grep -c '\*\*CI: linters\*\*: Falla' "$rp_dir/salida-ci.out")"
+  printf '[{"name":"autopruebas","bucket":"skipping","link":"u1"}]' >"$rp_dir/checks.json"
+  env "${rp_ci[@]}" bash "$HERE/review-prep.sh" 9302 >"$rp_dir/salida-ci.out" 2>"$rp_dir/salida-ci.err"
+  check "review-prep.sh de verdad: un check saltado no queda Verificado" 1 \
+    "$(grep -c '\*\*CI: autopruebas\*\*: No verificado (humano)' "$rp_dir/salida-ci.out")"
   printf '[{"name":"autopruebas","bucket":"pending","link":"u1"}]' >"$rp_dir/checks.json"
   env "${rp_ci[@]}" bash "$HERE/review-prep.sh" 9302 >"$rp_dir/salida-ci.out" 2>"$rp_dir/salida-ci.err"
   check "review-prep.sh de verdad: un check que no termina queda Falla" 1 \
