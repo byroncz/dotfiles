@@ -39,6 +39,9 @@ trabajo de `pr-review`.
      resto de este paso 3 y de los pasos 4 a 12.
    - **Texto recibido como argumento**: es un hallazgo único con id `C<n>`,
      donde `n` es uno más que el último `C` que hayas respondido en ese PR.
+     Si el comentario no pide cambios (por ejemplo, "revisa el PR tal cual"),
+     responde `C<n> | descartado | no pide cambios` y publícalo igual: esa
+     respuesta es la que levanta un bloqueo (DEVKIT-288).
      Si ese texto nombra otro PR -una URL `github.com/.../pull/<M>` con `M`
      distinto de este PR, u otra Clave del proyecto que no sea la de esta
      card- no es un comentario sobre este PR: no lo trates como hallazgo.
@@ -175,8 +178,8 @@ trabajo de `pr-review`.
    toma el último marcador `devkit-review` del PR, no el que tu respuesta
    declara en `review=`: si ese último informe es CAMBIOS y tu respuesta trae
    algún id `H<n>`, o no trae ni `manual=1` ni responde a un comentario
-   humano posterior al último `devkit-fix`/`devkit-block` (o, sin ellos, al
-   último `devkit-review`), compara cada id contra los `H<n>` de ese informe
+   humano posterior al último `devkit-fix`/`devkit-block`/`devkit-resume` (o,
+   sin ellos, al primer `devkit-review`), compara cada id contra los `H<n>` de ese informe
    y aborta antes de comentar en el PR si alguno no está -la guarda mecánica
    de DEVKIT-102, para que una lectura equivocada de un paso anterior no
    cierre un informe con hallazgos reales sin atender-. Si el último informe

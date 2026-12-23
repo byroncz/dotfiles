@@ -34,6 +34,25 @@ agente y no puede ampliarla él mismo. Si una card quedó bloqueada por ese
 dominio, `devkit proxy <proyecto> --ref <rama>` en el host lo aplica ya, sin
 esperar el merge.
 
+## Retomar una card bloqueada con PR abierto
+
+Al bloquear, `task-block.sh` deja en el PR un comentario con el marcador
+`devkit-block`, y el bucle no toca ese PR hasta que alguien lo levante:
+
+1. Mueve la card a Revisión automática y comenta en el PR qué hacer, en
+   cualquier orden. El bucle lanza `task-fix` con tu comentario en el sondeo
+   siguiente (cada 2 min) y después sigue el ciclo. Vale también si la card se
+   bloqueó antes del primer informe de `pr-review`; si solo quieres que se
+   revise, escríbelo así.
+2. Lo que levanta el bloqueo es el comentario, no mover la card. Si la mueves y
+   no comentas, `dk --estado` muestra "esperando comentario en el PR".
+3. Comenta en la conversación del PR: el bucle no lee los comentarios de línea
+   sobre el diff.
+
+Si el bloqueo te pide mover la card a En progreso y relanzar `dk task-start`
+(por ejemplo, un dominio nuevo), no hace falta comentar: al volver a entregar,
+`task-submit` publica `devkit-resume` y el PR vuelve al ciclo.
+
 ## Verificación local: `.devkit/verify.sh`
 
 Qué se verifica dentro del contenedor antes de abrir el PR, y qué se deja a
