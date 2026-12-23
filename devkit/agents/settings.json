@@ -45,7 +45,6 @@
       "Bash(bash devkit/scripts/slugify.sh --test:*)",
       "Bash(bash devkit/scripts/task-document.sh --test:*)",
       "Bash(bash devkit/scripts/gen-readme.sh --check:*)",
-      "Bash(bash devkit/scripts/gen-stack.sh --check:*)",
       "Bash(bash devkit/scripts/watch-test.sh:*)",
       "Bash(ls:*)",
       "Bash(cat:*)",

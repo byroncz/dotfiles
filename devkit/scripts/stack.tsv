@@ -9,8 +9,6 @@
 docker | Docker + Compose | Única dependencia del host. Dos contenedores por proyecto: `dev` (trabajo, sin salida directa) y `proxy` (única salida, con lista blanca).
 debian | Debian | Imagen base sin lenguaje. Usuario `dev` sin `sudo`.
 tinyproxy | tinyproxy | Proxy de salida con lista blanca de dominios (`allowlist.base` más `domains` de `.devkit/devkit.toml`).
-openvscode | openvscode-server | Único editor del devkit: `devkit code <proyecto>` abre la URL con token. Extensiones del template más `extensions` de `.devkit/devkit.toml`; sin tienda en vivo, la vista de Extensiones solo lista lo instalado.
-devkit-links | devkit: enlaces del monitor | Extensión local del editor (sin Open VSX): un `TerminalLinkProvider` que abre el PR de la columna PR de `dk --estado`/`dk --tablero` en el webview de GitHub Pull Requests, sin pestaña nueva, en la terminal integrada.
 zsh | zsh + starship | Shell y prompt de una sola línea: proyecto, rama, cambios, agentes vivos y alarmas.
 claude | Claude Code | Agente principal. Lee `AGENTS.md`, ejecuta las skills, abre PRs y actualiza Notion.
 codex | Codex | Segundo agente, preparado pero no instalado: mismo `AGENTS.md` y skills.

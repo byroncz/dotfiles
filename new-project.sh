@@ -4,13 +4,16 @@
 #
 #    curl -fsSL https://raw.githubusercontent.com/byroncz/dotfiles/main/new-project.sh \
 #      | sh -s -- <proyecto> [--version 0.1.0 | --ref <rama>] \
-#                  [--vscode-port <puerto>] [--oauth-port <puerto>]
+#                  [--oauth-port <puerto>] [--vscode-port <puerto>]
+#
+#  --vscode-port solo sirve para instalar etiquetas hasta la 1.2.0, que todavía
+#  publican el editor; las posteriores lo ignoran.
 #
 #  Deja en ~/.devkit/<proyecto>/:
 #    template/    copia del template (contexto de build)
 #    compose.yaml
 #    .env         variables de compose (proyecto, versión, ruta del token,
-#                  puertos de host del editor y del retorno OAuth)
+#                  puerto de host del retorno OAuth)
 #    devkit.env   variables del contenedor: EDÍTALO antes del primer arranque
 #  y el comando ~/.devkit/bin/devkit.
 #
@@ -33,7 +36,7 @@ while [ $# -gt 0 ]; do
     *) echo "opción desconocida: $1" >&2; exit 1 ;;
   esac
 done
-[ -n "$proj" ] || { echo "uso: new-project.sh <proyecto> [--version X.Y.Z | --ref rama] [--vscode-port puerto] [--oauth-port puerto]" >&2; exit 1; }
+[ -n "$proj" ] || { echo "uso: new-project.sh <proyecto> [--version X.Y.Z | --ref rama] [--oauth-port puerto]" >&2; exit 1; }
 command -v docker >/dev/null || { echo "falta Docker" >&2; exit 1; }
 docker compose version >/dev/null 2>&1 || { echo "falta el plugin compose de Docker" >&2; exit 1; }
 for p in "$vscode_port" "$oauth_port"; do
@@ -99,7 +102,6 @@ next_port() {  # next_port <var> <base>
 # Reinstalar un proyecto existente conserva su puerto: si se recalculara
 # contra los demás .env cada vez, cambiaría según qué otros proyectos estén
 # instalados en ese momento (DEVKIT-155, H3).
-[ -n "$vscode_port" ] || vscode_port="$(port_from_env "$dir/.env" DEVKIT_VSCODE_PORT)" || vscode_port="$(next_port DEVKIT_VSCODE_PORT 3000)"
 [ -n "$oauth_port" ]  || oauth_port="$(port_from_env "$dir/.env" DEVKIT_OAUTH_PORT)"  || oauth_port="$(next_port DEVKIT_OAUTH_PORT 54545)"
 
 echo "devkit: descargando template ($label)"
@@ -109,6 +111,14 @@ src="$(find "$tmp" -maxdepth 2 -type d -name devkit | head -1)"
 [ -d "$src" ] || { echo "el tarball no contiene devkit/" >&2; exit 1; }
 rm -rf "$dir/template"; cp -R "$src" "$dir/template"
 cp "$dir/template/compose.yaml" "$dir/compose.yaml"
+# Este instalador se baja de main, pero instala etiquetas ya publicadas: las
+# que todavía publican el editor necesitan un puerto propio por proyecto, o el
+# segundo choca en el 3000. Se decide por el compose.yaml descargado.
+if grep -q DEVKIT_VSCODE_PORT "$dir/compose.yaml"; then
+  [ -n "$vscode_port" ] || vscode_port="$(port_from_env "$dir/.env" DEVKIT_VSCODE_PORT)" || vscode_port="$(next_port DEVKIT_VSCODE_PORT 3000)"
+else
+  vscode_port=""
+fi
 # bin/devkit es un solo comando para todos los proyectos del Mac: se aplica
 # la misma regla que puede_actualizar_host_devkit en devkit.sh (H6 y H7,
 # DEVKIT-258), para que instalar un proyecto con una versión vieja no baje el
@@ -147,7 +157,7 @@ fi
   echo "DEVKIT_PROJECT=$proj"
   echo "DEVKIT_VERSION=$( [ -n "$ref" ] && echo dev || echo "$version" )"
   echo "DEVKIT_BWS_TOKEN_FILE=$ROOT/bws-token"
-  echo "DEVKIT_VSCODE_PORT=$vscode_port"
+  [ -z "$vscode_port" ] || echo "DEVKIT_VSCODE_PORT=$vscode_port"
   echo "DEVKIT_OAUTH_PORT=$oauth_port"
 } > "$dir/.env"
 
@@ -157,5 +167,5 @@ listo. Ahora:
   1. edita $dir/devkit.env
   2. añade ~/.devkit/bin al PATH:  echo 'export PATH="\$HOME/.devkit/bin:\$PATH"' >> ~/.zprofile
   3. levanta:  devkit up $proj
-  puertos asignados: editor $vscode_port, retorno OAuth $oauth_port (en $dir/.env)
+  puerto asignado al retorno OAuth: $oauth_port (en $dir/.env)
 EOF

@@ -8,52 +8,31 @@ este repo, y las tareas se gestionan en Notion.
 ## Instalación en el host
 
 El host necesita bash y Docker Compose. macOS y Linux corren tal cual; en
-Windows, con WSL. `devkit awake` solo funciona en macOS (usa `caffeinate`);
-`devkit code` abre el navegador con `open` y, donde no existe, imprime la
-URL para pegarla a mano.
+Windows, con WSL. `devkit awake` solo funciona en macOS (usa `caffeinate`).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/byroncz/dotfiles/main/new-project.sh | sh -s -- <proyecto> --version X.Y.Z
 devkit up <proyecto>
-devkit code <proyecto>
+devkit shell <proyecto>
 ```
 
 El primer comando instala `~/.devkit/bin/devkit` y deja el proyecto listo en
 `~/.devkit/<proyecto>/`. El segundo levanta los contenedores y construye la
-imagen la primera vez. El tercero abre el editor en el navegador, ya
-autenticado con un token por proyecto.
+imagen la primera vez. El tercero abre una shell dentro del contenedor.
 
-Si el editor responde `403 Forbidden` en vez de abrir, no es que el token se
-haya perdido ni que el contenedor falle: la cookie de sesión de
-openvscode-server vence a los 7 días sin una carga real de la página (una
-pestaña ya abierta no cuenta, sigue por websocket). `devkit code <proyecto>`
-vuelve a inyectar el token y renueva la cookie por otros 7 días.
+Cada proyecto recibe su propio puerto de host para el retorno OAuth, asignado
+por `new-project.sh` al instalarlo: para verlo, `cat ~/.devkit/<proyecto>/.env`.
 
-Cada proyecto recibe su propio par de puertos de host (editor y retorno
-OAuth), asignado por `new-project.sh` al instalarlo: para verlos, `cat
-~/.devkit/<proyecto>/.env`.
-
-El editor VS Code no guarda su sesión (la de GitHub Pull Requests, entre
-otras) del lado del servidor: no hay volumen para eso. El shim del proxy le
-agrega al editor la clave que necesita para cifrar su almacén de secretos en
-el navegador, así que la sesión sobrevive a `devkit recreate` mientras uses
-el mismo navegador y el mismo puerto de host; cambiar cualquiera de los dos
-la pierde. Tampoco guarda las extensiones: esas vienen en la imagen. La
-vista de Extensiones no tiene tienda en vivo: el build baja las extensiones
-con la red del host, pero el proxy en vivo del contenedor solo deja pasar lo
-que está en `allowlist.base` más `domains` de `.devkit/devkit.toml`, así que
-buscar ahí solo muestra el aviso nativo de que no hay galería configurada,
-sin botón "Instalar". Para sumar una, corre dentro del contenedor `dk
---declarar extensions ms-python.python`: abre un PR con auto-merge que la
-suma a `extensions` de `.devkit/devkit.toml` (se suma a las del template),
-sin card ni revisión de agentes. Tras aprobarlo y mergearlo, corre `devkit
-recreate <proyecto>` en el host: reconstruye con caché solo la capa de
-extensiones, `rebuild` no hace falta. `apt` sigue el mismo camino (`dk
---declarar apt jq`). `domains` (`dk --declarar domains pypi.org`) es la
-excepción: el PR sale sin auto-merge y espera a que un humano lo apruebe y lo
-mergee, porque la lista blanca es lo que contiene al agente y no puede
-ampliarla él mismo. Si una card quedó bloqueada por ese dominio, `devkit proxy
-<proyecto> --ref <rama>` en el host lo aplica ya, sin esperar el merge.
+Para sumar un paquete de sistema, corre dentro del contenedor `dk --declarar
+apt jq`: abre un PR con auto-merge que lo suma a `apt` de
+`.devkit/devkit.toml`, sin card ni revisión de agentes. Tras aprobarlo y
+mergearlo, corre `devkit recreate <proyecto>` en el host: reconstruye con caché
+desde la capa de paquetes, `rebuild` no hace falta. `domains` (`dk --declarar
+domains pypi.org`) es la excepción: el PR sale sin auto-merge y espera a que un
+humano lo apruebe y lo mergee, porque la lista blanca es lo que contiene al
+agente y no puede ampliarla él mismo. Si una card quedó bloqueada por ese
+dominio, `devkit proxy <proyecto> --ref <rama>` en el host lo aplica ya, sin
+esperar el merge.
 
 ## Verificación local: `.devkit/verify.sh`
 
@@ -75,7 +54,7 @@ script en el repo del proyecto: `.devkit/verify.sh`.
   proyecto que ya existía no lo recibe solo; debe escribirlo antes de pasar a
   2.0.0.
 - Es código del proyecto: se revisa en el diff del PR como cualquier otro.
-  `dk --declarar` no lo acepta (solo suma a `extensions`, `domains` y `apt`),
+  `dk --declarar` no lo acepta (solo suma a `domains` y `apt`),
   así que no se puede colar por un PR `<CÓDIGO>-0` sin revisión.
 - Va en una ruta fija y no en una clave de `devkit.toml`, para no depender de
   si ese archivo se lee del checkout vivo o de `origin/<rama>`.
@@ -226,15 +205,6 @@ Detalle y convenciones de cada transición:
 - **Dropbox**: respaldo continuo de `sandbox.local/`, vía `rclone`. Se
   autoriza una vez con `dropbox-setup.sh`, que genera el secreto
   `rclone_conf_b64`.
-- **Open VSX**: registro de extensiones del editor. El template las declara
-  en `devkit/vscode/extensions.toml`; un proyecto suma las suyas con
-  `extensions` en `.devkit/devkit.toml`, que se declara con `dk --declarar
-  extensions <ns.ext[@versión]>` (sin versión resuelve a la más reciente), y
-  si un id se repite gana la del proyecto. Todas se resuelven contra Open
-  VSX al construir la imagen, nunca desde el editor en vivo: `product.json`
-  no trae `extensionsGallery`, así que la vista de Extensiones no ofrece una
-  tienda que el proxy no dejaría usar.
-
 ## Documentación
 
 Diseño, decisiones y la entrada de cada card: base

@@ -223,7 +223,7 @@ reason_for_segment() {
   fi
 
   if [[ "$nseg" =~ /run/devkit/vscode-token ]] && ! is_token_existence_check "$nseg"; then
-    printf 'leer /run/devkit/vscode-token expone el token; no se pega en un chat ni en una card (ver runbook "El editor no abre")'
+    printf 'leer /run/devkit/vscode-token expone el token; no se pega en un chat ni en una card'
     return 0
   fi
 

@@ -9,9 +9,8 @@
 #    gen-readme.sh --test   autoprueba, con fixtures propios
 #
 #  Stack: tabla de herramientas con versión, generada por
-#  `gen-stack.sh --tabla` desde devkit/scripts/stack.tsv y los Dockerfile,
-#  más la línea de extensiones que reusa de gen-stack.sh. Comandos: agrupado
-#  desde devkit/scripts/comandos.txt. Skills: la línea `description` del
+#  `gen-stack.sh --tabla` desde devkit/scripts/stack.tsv y los Dockerfile.
+#  Comandos: agrupado desde devkit/scripts/comandos.txt. Skills: la línea `description` del
 #  SKILL.md de cada skill, en el orden del flujo.
 # ---------------------------------------------------------------------------
 set -u
@@ -28,10 +27,6 @@ SKILLS_ORDEN="project-init epic-plan task-create task-start task-submit pr-revie
 
 stack() {
   sh "$GEN_STACK" --tabla || exit 2
-  echo
-  echo "Generada por \`gen-readme.sh\` (verificado con \`--check\`), no a mano:"
-  echo
-  sh "$GEN_STACK" || exit 2
 }
 
 # Agrupa devkit/scripts/comandos.txt (línea `## título` abre grupo, línea
@@ -147,17 +142,15 @@ if [ "${1:-}" = "--test" ]; then
     DEVKIT_GEN_README_SKILLS_ORDEN="una-skill otra-skill" sh "$HERE/scripts/gen-readme.sh" --imprimir)"
   check "skills desde SKILL.md" "$esperado" "$obtenido"
 
-  printf '"Anthropic.claude-code" = "latest"\n' > "$tmp/extensions.toml"
-  printf 'ARG BASE_IMAGE=debian:trixie-slim\nARG GH_VERSION=2.0.0\nARG RCLONE_VERSION=3.0.0\nARG BWS_VERSION=4.0.0\nARG STARSHIP_VERSION=5.0.0\nARG OPENVSCODE_VERSION=6.0.0\n' > "$tmp/Dockerfile"
+  printf 'ARG BASE_IMAGE=debian:trixie-slim\nARG GH_VERSION=2.0.0\nARG RCLONE_VERSION=3.0.0\nARG BWS_VERSION=4.0.0\nARG STARSHIP_VERSION=5.0.0\n' > "$tmp/Dockerfile"
   printf 'FROM alpine:9.9\n' > "$tmp/proxy-Dockerfile"
   printf 'bws | bws | Gestiona secretos.\n' > "$tmp/stack.tsv"
   printf '# t\n{{STACK}}\n' > "$tmp/tmpl-stack.md"
-  obtenido="$(DEVKIT_GEN_README_TMPL="$tmp/tmpl-stack.md" DEVKIT_GEN_STACK_TOML="$tmp/extensions.toml" \
-    DEVKIT_GEN_STACK_DOCKERFILE="$tmp/Dockerfile" DEVKIT_GEN_STACK_TSV="$tmp/stack.tsv" \
+  obtenido="$(DEVKIT_GEN_README_TMPL="$tmp/tmpl-stack.md" DEVKIT_GEN_STACK_DOCKERFILE="$tmp/Dockerfile" DEVKIT_GEN_STACK_TSV="$tmp/stack.tsv" \
     DEVKIT_GEN_STACK_PROXY_DOCKERFILE="$tmp/proxy-Dockerfile" sh "$HERE/scripts/gen-readme.sh" --imprimir)"
   case "$obtenido" in
-    *"| bws | Gestiona secretos. | bws 4.0.0 |"*"Anthropic.claude-code latest"*) check "stack trae tabla con versión y extensiones" si si ;;
-    *) check "stack trae tabla con versión y extensiones" si no ;;
+    *"| bws | Gestiona secretos. | bws 4.0.0 |"*) check "stack trae tabla con versión" si si ;;
+    *) check "stack trae tabla con versión" si no ;;
   esac
 
   printf '# t\nsin placeholders\n' > "$tmp/tmpl-llano.md"

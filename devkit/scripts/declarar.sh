@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Suma valores a `extensions`, `domains` o `apt` de .devkit/devkit.toml sin
+# Suma valores a `domains` o `apt` de .devkit/devkit.toml sin
 # card, sin revisión de agentes y sin editar a mano (DEVKIT-268): abre el PR
 # `<CÓDIGO>-0 declarar <clave>: <valores>` y lo deja listo para que el humano
 # lo apruebe.
 #
-# `extensions` y `apt` salen con auto-merge: son aditivos y de bajo riesgo.
+# `apt` sale con auto-merge: es aditivo y de bajo riesgo.
 # `domains` sale SIN auto-merge (DEVKIT-450): la lista blanca del proxy es lo
 # que contiene al agente, y con auto-merge quien está contenido ampliaría su
 # propia salida de red sin que nadie lo revise. El PR espera a que un humano
 # lo apruebe y lo mergee.
 #
 # Uso:
-#   declarar.sh <extensions|domains|apt> <valor>...
+#   declarar.sh <domains|apt> <valor>...
 #   declarar.sh --test
 #
 # Trabaja en un worktree temporal desde origin/main, nunca en $WS: no toca la
@@ -46,8 +46,6 @@ valido() {
   local clave=$1 valor=$2
   case "$valor" in *[\"\\,\[\]]*) return 1 ;; esac
   case "$clave" in
-    # El mismo patrón de resolve_extensions (DEVKIT-181).
-    extensions) printf '%s' "$valor" | grep -qE '^[^.@[:space:]]+\.[^@[:space:]]+(@[^@[:space:]]+)?$' ;;
     # Sin esquema, puerto ni barra; `*.` inicial permitido: la lista blanca
     # del proxy es fnmatch (allowlist.base tiene `*.github.com`).
     domains) printf '%s' "$valor" | grep -qE '^(\*\.)?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$' ;;
@@ -57,18 +55,12 @@ valido() {
   esac
 }
 
-# identidad <clave> <valor>: lo que identifica al valor para detectar
-# duplicados, en minúsculas. En `extensions` es el id, sin `@versión`.
-identidad() {
-  local v
-  v=$(printf '%s' "$2" | tr 'A-Z' 'a-z')
-  [ "$1" = extensions ] && v=${v%%@*}
-  printf '%s' "$v"
-}
+# identidad <valor>: lo que identifica al valor para detectar duplicados. Ni
+# un dominio ni un paquete distinguen mayúsculas.
+identidad() { printf '%s' "$1" | tr 'A-Z' 'a-z'; }
 
 ejemplo_de() {
   case "$1" in
-    extensions) echo 'ms-python.python o ms-python.python@2024.2.1' ;;
     domains) echo 'pypi.org o *.pythonhosted.org' ;;
     apt) echo 'jq' ;;
   esac
@@ -130,23 +122,23 @@ main() {
   shift || true
   local -a pedidos=() nuevos=() ya_declarados=()
   if [ -z "$clave" ] || [ "$#" -eq 0 ]; then
-    echo "uso: declarar.sh <extensions|domains|apt> <valor>..." >&2
+    echo "uso: declarar.sh <domains|apt> <valor>..." >&2
     return 64
   fi
   case "$clave" in
-    extensions|domains|apt) ;;
+    domains|apt) ;;
     # DEVKIT-448: la verificación local es código del proyecto y se revisa en
     # el diff de una card; este camino no pasa por revisión de agentes.
     verify|verify.sh|*/verify.sh)
-      err "\"$clave\" no se puede declarar: .devkit/verify.sh es código del proyecto y entra por una card, con revisión; dk --declarar solo suma a extensions, domains y apt."
+      err "\"$clave\" no se puede declarar: .devkit/verify.sh es código del proyecto y entra por una card, con revisión; dk --declarar solo suma a domains y apt."
       return 64 ;;
     # DEVKIT-451: igual para el arranque del proyecto, que además corre en
     # cada arranque del contenedor sin que nadie lo mire en ese momento: su
     # única revisión es la del PR.
     setup|setup.sh|*/setup.sh)
-      err "\"$clave\" no se puede declarar: .devkit/setup.sh es código del proyecto y entra por una card, con revisión; dk --declarar solo suma a extensions, domains y apt."
+      err "\"$clave\" no se puede declarar: .devkit/setup.sh es código del proyecto y entra por una card, con revisión; dk --declarar solo suma a domains y apt."
       return 64 ;;
-    *) err "clave desconocida \"$clave\": las que se pueden declarar son extensions, domains y apt."; return 64 ;;
+    *) err "clave desconocida \"$clave\": las que se pueden declarar son domains y apt."; return 64 ;;
   esac
 
   # Todo se valida antes de tocar nada: un valor malo no deja ni el worktree.
@@ -173,33 +165,21 @@ main() {
   # estar en la rama de una card con otro contenido).
   actuales=$(git -C "$WS" show "origin/main:$TOML" 2>/dev/null | toml_list "$clave") \
     || { err "no pude leer $TOML de origin/main"; return 1; }
-  # Un valor es duplicado por su identidad, no por la cadena entera: una
-  # extensión con otra versión (`ms-python.python@2026.2.0`) sigue siendo la
-  # misma y dejaría dos entradas para un solo id (H3).
-  local p id w existente
+  local p id w repetido
   local -a en_toml=()
   read -ra en_toml <<<"$actuales"  # sin globbing: un dominio puede traer `*.`
   for p in "${pedidos[@]}"; do
-    id=$(identidad "$clave" "$p")
-    existente=""
+    id=$(identidad "$p")
+    repetido=""
     for w in ${en_toml[@]+"${en_toml[@]}"}; do
-      [ "$(identidad "$clave" "$w")" = "$id" ] && { existente=$w; break; }
+      [ "$(identidad "$w")" = "$id" ] && { repetido=1; break; }
     done
-    if [ -n "$existente" ]; then
-      if [ "$(printf '%s' "$existente" | tr 'A-Z' 'a-z')" = "$(printf '%s' "$p" | tr 'A-Z' 'a-z')" ]; then
-        ya_declarados+=("$p")
-      else
-        ya_declarados+=("$p (ya está como $existente)")
-      fi
+    if [ -n "$repetido" ]; then
+      ya_declarados+=("$p")
       continue
     fi
     for w in ${nuevos[@]+"${nuevos[@]}"}; do
-      [ "$(identidad "$clave" "$w")" = "$id" ] || continue
-      if [ "$(printf '%s' "$w" | tr 'A-Z' 'a-z')" != "$(printf '%s' "$p" | tr 'A-Z' 'a-z')" ]; then
-        err "pediste $w y $p, que son la misma extensión con distinta versión: elige una."
-        return 64
-      fi
-      continue 2
+      [ "$(identidad "$w")" = "$id" ] && continue 2
     done
     nuevos+=("$p")
   done
@@ -289,7 +269,7 @@ run_tests() {
 template = "dev"
 project  = "DEVKIT"
 # comentario
-domains  = ["open-vsx.org", "github.com"]
+domains  = ["registry.terraform.io", "github.com"]
 FIN
   git -C "$tmp/ws" add . && git -C "$tmp/ws" commit -q -m base && git -C "$tmp/ws" push -q origin HEAD:main
   git -C "$tmp/ws" switch -q -c feat/DEVKIT-1-otra-card
@@ -329,7 +309,7 @@ FIN
   rama=$(git -C "$tmp/origin.git" for-each-ref --format='%(refname:short)' refs/heads/chore | head -1)
   check "domains: rama con -0" chore/DEVKIT-0-domains-pypi-org-files-pythonhosted-org "$rama"
   check "domains: línea reescrita al final, orden intacto" \
-    'domains  = ["open-vsx.org", "github.com", "pypi.org", "files.pythonhosted.org"]' \
+    'domains  = ["registry.terraform.io", "github.com", "pypi.org", "files.pythonhosted.org"]' \
     "$(git -C "$tmp/origin.git" show "$rama:$TOML" | grep '^domains')"
   check "domains: el resto del toml no cambia" 4 \
     "$(git -C "$tmp/origin.git" show "$rama:$TOML" | grep -cE '^(\[devkit\]|template|project|# comentario)')"
@@ -345,7 +325,7 @@ FIN
   check "PR: cuerpo con Qué cambia y Cómo aplicarlo" 2 \
     "$(grep -oE 'Qué cambia|Cómo aplicarlo' "$tmp/gh.log" | wc -l | tr -d ' ')"
   check "domains: paso siguiente es devkit proxy --ref" 1 "$(printf '%s' "$salida" | grep -c "devkit proxy <proyecto> --ref $rama")"
-  check "main de origin sin cambios" 1 "$(toml_de main | grep -c '^domains  = \["open-vsx.org", "github.com"\]$')"
+  check "main de origin sin cambios" 1 "$(toml_de main | grep -c '^domains  = \["registry.terraform.io", "github.com"\]$')"
 
   # 2. /workspace intacto: misma rama, mismo estado, sin worktrees ni ramas sobrantes.
   check "workspace: misma rama" "$rama_antes" "$(git -C "$tmp/ws" branch --show-current)"
@@ -355,19 +335,19 @@ FIN
 
   # 3. Crea la clave si falta, al final de [devkit].
   : >"$tmp/gh.log"
-  salida=$(correr extensions ms-python.python ms-python.python); rc=$?
-  check "extensions: sale 0" 0 "$rc"
-  check "extensions: sin duplicar el valor repetido" 1 \
-    "$(git -C "$tmp/origin.git" show chore/DEVKIT-0-extensions-ms-python-python:$TOML | grep -c '^extensions = \["ms-python.python"\]$')"
-  check "extensions: creada tras la última línea de [devkit]" 'extensions = ["ms-python.python"]' \
-    "$(git -C "$tmp/origin.git" show chore/DEVKIT-0-extensions-ms-python-python:$TOML | tail -1)"
-  check "extensions: paso siguiente es recreate" 1 "$(printf '%s' "$salida" | grep -c 'devkit recreate <proyecto>')"
-  check "extensions: conserva el auto-merge" 1 "$(grep -c 'pr merge https://github.com/o/r/pull/77 --auto --squash' "$tmp/gh.log")"
-  check "extensions: no habla de aprobación humana" 0 "$(printf '%s' "$salida" | grep -c 'aprobación humana')"
-  check "extensions: ya no avisa de correr recreate dos veces (DEVKIT-270)" 0 \
+  salida=$(correr apt tree tree); rc=$?
+  check "apt: sale 0" 0 "$rc"
+  check "apt: sin duplicar el valor repetido" 1 \
+    "$(git -C "$tmp/origin.git" show chore/DEVKIT-0-apt-tree:$TOML | grep -c '^apt = \["tree"\]$')"
+  check "apt: creada tras la última línea de [devkit]" 'apt = ["tree"]' \
+    "$(git -C "$tmp/origin.git" show chore/DEVKIT-0-apt-tree:$TOML | tail -1)"
+  check "apt: paso siguiente es recreate" 1 "$(printf '%s' "$salida" | grep -c 'devkit recreate <proyecto>')"
+  check "apt: conserva el auto-merge" 1 "$(grep -c 'pr merge https://github.com/o/r/pull/77 --auto --squash' "$tmp/gh.log")"
+  check "apt: no habla de aprobación humana" 0 "$(printf '%s' "$salida" | grep -c 'aprobación humana')"
+  check "apt: ya no avisa de correr recreate dos veces (DEVKIT-270)" 0 \
     "$(printf '%s' "$salida" | grep -c "segunda vez")"
-  check "extensions: título de la spec" 1 \
-    "$(grep -c -F -- '--title DEVKIT-0 declarar extensions: ms-python.python --body' "$tmp/gh.log")"
+  check "apt: título de la spec" 1 \
+    "$(grep -c -F -- '--title DEVKIT-0 declarar apt: tree --body' "$tmp/gh.log")"
 
   # 4. Todo ya declarado: mensaje y ningún PR ni rama.
   : >"$tmp/gh.log"
@@ -383,8 +363,7 @@ FIN
   correr repos foo >/dev/null; check "clave desconocida: 64" 64 "$?"
   correr domains https://pypi.org >/dev/null; check "dominio con esquema: 64" 64 "$?"
   correr domains pypi.org/simple >/dev/null; check "dominio con barra: 64" 64 "$?"
-  correr extensions python >/dev/null; check "extensión sin punto: 64" 64 "$?"
-  correr extensions 'ms-python.python@' >/dev/null; check "extensión con @ sin versión: 64" 64 "$?"
+  salida=$(correr extensions ms-python.python); check "clave extensions, retirada (DEVKIT-463): 64" 64 "$?"
   correr apt 'Jq' >/dev/null; check "paquete con mayúscula: 64" 64 "$?"
   correr apt 'jq","x' >/dev/null; check "valor con comillas y coma: 64" 64 "$?"
   # DEVKIT-448: .devkit/verify.sh no se declara, ni como clave ni como contenido.
@@ -429,7 +408,7 @@ FIN
   check "otro directorio: abre el PR" 1 "$(printf '%s' "$salida" | grep -c 'pull/77')"
   check "otro directorio: gh se llamó 3 veces (list, create, merge)" 3 "$(wc -l <"$tmp/gh.pwd" | tr -d ' ')"
   check "otro directorio: todas las llamadas de gh desde el workspace" "$tmp/ws" "$(sort -u "$tmp/gh.pwd")"
-  check "apt: conserva el auto-merge" 1 "$(grep -c 'pr merge https://github.com/o/r/pull/77 --auto --squash' "$tmp/gh.log")"
+  check "apt otro directorio: conserva el auto-merge" 1 "$(grep -c 'pr merge https://github.com/o/r/pull/77 --auto --squash' "$tmp/gh.log")"
   # domains desde otro directorio: solo list y create, nunca merge.
   : >"$tmp/gh.pwd"; : >"$tmp/gh.log"
   salida=$(cd "$tmp/otro/repo-anidado" && env "${entorno[@]}" bash "$HERE/declarar.sh" domains cdn.example.org 2>&1); rc=$?
@@ -437,35 +416,16 @@ FIN
   check "domains otro directorio: gh se llamó 2 veces (list, create)" 2 "$(wc -l <"$tmp/gh.pwd" | tr -d ' ')"
   check "domains otro directorio: ni un pr merge" 0 "$(grep -c 'pr merge' "$tmp/gh.log")"
 
-  # 9. Una extensión ya declarada se reconoce por su id, con o sin versión (H3).
-  # Un clon aparte suma la extensión a main; $WS trae ese main con su fetch.
-  git clone -q "$tmp/origin.git" "$tmp/ws2" 2>/dev/null
-  git -C "$tmp/ws2" config user.name prueba
-  git -C "$tmp/ws2" config user.email prueba@example.com
-  echo 'extensions = ["ms-python.python"]' >>"$tmp/ws2/$TOML"
-  git -C "$tmp/ws2" commit -q -am 'declara ms-python.python' && git -C "$tmp/ws2" push -q origin HEAD:main
+  # 9. Las mayúsculas no hacen un valor distinto (H3).
   : >"$tmp/gh.log"
-  salida=$(correr extensions ms-python.python@2026.2.0); rc=$?
-  check "id con versión ya declarado sin ella: sale 0" 0 "$rc"
-  check "id con versión: avisa con la entrada existente" 1 \
-    "$(printf '%s' "$salida" | grep -c 'ms-python.python@2026.2.0 (ya está como ms-python.python)')"
-  check "id con versión: no abre PR" 0 "$(grep -c 'pr create' "$tmp/gh.log")"
-  salida=$(correr extensions MS-Python.Python); rc=$?
-  check "id con otras mayúsculas: ya declarado" 1 "$(printf '%s' "$salida" | grep -c 'Ya está declarado en extensions')"
-  git -C "$tmp/ws2" reset -q --hard HEAD~1
-  echo 'extensions = ["ms-python.python@2026.2.0"]' >>"$tmp/ws2/$TOML"
-  git -C "$tmp/ws2" commit -q -am 'declara ms-python.python con versión' && git -C "$tmp/ws2" push -q -f origin HEAD:main
-  salida=$(correr extensions ms-python.python); rc=$?
-  check "id sin versión ya declarado con ella: sale 0" 0 "$rc"
-  check "id sin versión: avisa con la entrada existente" 1 \
-    "$(printf '%s' "$salida" | grep -c 'ms-python.python (ya está como ms-python.python@2026.2.0)')"
-  check "id sin versión: no abre PR" 0 "$(grep -c 'pr create' "$tmp/gh.log")"
-  correr extensions redhat.java redhat.java@1.0.0 >/dev/null; check "mismo id con dos versiones en el pedido: 64" 64 "$?"
-  check "dos versiones: no abre PR" 0 "$(grep -c 'pr create' "$tmp/gh.log")"
-  salida=$(correr extensions redhat.java REDHAT.java); rc=$?
-  check "mismo id repetido en el pedido: sale 0" 0 "$rc"
-  check "mismo id repetido: una sola entrada en la rama" 1 \
-    "$(git -C "$tmp/origin.git" show chore/DEVKIT-0-extensions-redhat-java:$TOML | grep '^extensions' | grep -oi 'redhat\.java' | wc -l | tr -d ' ')"
+  salida=$(correr domains GitHub.com); rc=$?
+  check "otras mayúsculas: sale 0" 0 "$rc"
+  check "otras mayúsculas: ya declarado" 1 "$(printf '%s' "$salida" | grep -c 'Ya está declarado en domains')"
+  check "otras mayúsculas: no abre PR" 0 "$(grep -c 'pr create' "$tmp/gh.log")"
+  salida=$(correr domains cdn.Example.net cdn.example.net); rc=$?
+  check "mismo valor repetido en el pedido: sale 0" 0 "$rc"
+  check "mismo valor repetido: una sola entrada en la rama" 1 \
+    "$(git -C "$tmp/origin.git" show chore/DEVKIT-0-domains-cdn-example-net:$TOML | grep '^domains' | grep -oi 'cdn\.example\.net' | wc -l | tr -d ' ')"
 
   return $fail
 }

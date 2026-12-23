@@ -1,41 +1,14 @@
 #!/bin/sh
 # ---------------------------------------------------------------------------
-#  devkit: tabla y línea de extensiones de la sección Stack del README,
-#  generadas desde devkit/scripts/stack.tsv, devkit/Dockerfile,
-#  devkit/proxy/Dockerfile y devkit/vscode/extensions.toml. Las usa
-#  gen-readme.sh al armar el README completo.
+#  devkit: tabla de la sección Stack del README, generada desde
+#  devkit/scripts/stack.tsv, devkit/Dockerfile y devkit/proxy/Dockerfile. La
+#  usa gen-readme.sh al armar el README completo.
 #
-#    gen-stack.sh          imprime la línea de extensiones
-#    gen-stack.sh --tabla  imprime la tabla Herramienta/Descripción/Versión
-#    gen-stack.sh --check  sale con 1 si el README quedó viejo
+#    gen-stack.sh          imprime la tabla Herramienta/Descripción/Versión
 #    gen-stack.sh --test   autoprueba, sin tocar el README
-#
-#  Un "latest" se imprime tal cual, sin resolver contra Open VSX: esa
-#  resolución vive en devkit.sh (resolve_extensions), al construir. Aquí solo
-#  se refleja lo que declara el archivo.
 # ---------------------------------------------------------------------------
 set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"   # devkit/
-
-# Una línea no vacía y sin comentario que no calce con "id" = "versión" (sin
-# comillas, con sangría, comilla simple...) se ignoraba en silencio y la
-# extensión desaparecía de la lista sin que --check lo notara (H5,
-# DEVKIT-67). Avisa por stderr; devkit.sh (resolve_extensions) repite este
-# mismo aviso al resolver. El comentario final es opcional: el `sed` de abajo
-# ya lo tolera (H9, DEVKIT-67), así que la validación admite el mismo formato.
-advertir_lineas_invalidas() {  # advertir_lineas_invalidas <extensions.toml>
-  malas="$(grep -vE '^[[:space:]]*(#.*)?$' "$1" | grep -vE '^"[^"]*"[[:space:]]*=[[:space:]]*"[^"]*"[[:space:]]*(#.*)?$')"
-  [ -n "$malas" ] || return 0
-  echo "gen-stack.sh: aviso: $1 tiene líneas que no calzan con \"id\" = \"versión\" y se ignoran:" >&2
-  printf '%s\n' "$malas" | sed 's/^/  /' >&2
-}
-
-linea() {  # linea <extensions.toml>
-  advertir_lineas_invalidas "$1"
-  ids="$(sed -n 's/^"\([^"]*\)"[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1 \2/p' "$1" \
-    | awk '{printf "%s%s %s", (NR>1?", ":""), $1, $2}')"
-  printf 'Extensiones del editor, versionadas en `devkit/vscode/extensions.toml`: %s.\n' "$ids"
-}
 
 # Lee el valor de un ARG del Dockerfile; falla si no existe o quedó vacío
 # (un ARG renombrado no debe pasar desapercibido como versión en blanco,
@@ -70,14 +43,6 @@ version_de() {  # version_de <id> <Dockerfile> <proxy_dockerfile>
         return 1
       fi
       printf 'alpine %s' "$valor" ;;
-    openvscode) arg_valor "$2" OPENVSCODE_VERSION ;;
-    devkit-links)
-      valor="$(grep -oE 'devkit\.devkit-links-[0-9]+\.[0-9]+\.[0-9]+' "$2" | head -1 | sed 's/^devkit\.devkit-links-//')"
-      if [ -z "$valor" ]; then
-        echo "gen-stack.sh: $2 no tiene una ruta devkit.devkit-links-<versión>" >&2
-        return 1
-      fi
-      printf '%s' "$valor" ;;
     zsh)
       valor="$(arg_valor "$2" STARSHIP_VERSION)" || return 1
       printf 'starship %s' "$valor" ;;
@@ -127,48 +92,11 @@ if [ "${1:-}" = "--test" ]; then
     fi
   }
 
-  printf '"Anthropic.claude-code" = "latest"\n' > "$tmp/una.toml"
-  check "una extensión en latest" \
-    'Extensiones del editor, versionadas en `devkit/vscode/extensions.toml`: Anthropic.claude-code latest.' \
-    "$(linea "$tmp/una.toml")"
-
-  printf '# comentario\n"Anthropic.claude-code" = "2.1.270"\n"ms.otra" = "latest"\n' > "$tmp/dos.toml"
-  check "dos extensiones, comentario ignorado" \
-    'Extensiones del editor, versionadas en `devkit/vscode/extensions.toml`: Anthropic.claude-code 2.1.270, ms.otra latest.' \
-    "$(linea "$tmp/dos.toml")"
-
-  printf '"Anthropic.claude-code" = "latest"\n  '"'"'ms.otra'"'"' = '"'"'1.0.0'"'"'\n' > "$tmp/mala.toml"
-  salida="$(linea "$tmp/mala.toml" 2>&1 >/dev/null)"
-  check "línea que no calza avisa por stderr" si \
-    "$(printf '%s' "$salida" | grep -q 'no calzan' && echo si || echo no)"
-  check "línea que no calza no rompe la extensión válida" \
-    'Extensiones del editor, versionadas en `devkit/vscode/extensions.toml`: Anthropic.claude-code latest.' \
-    "$(linea "$tmp/mala.toml" 2>/dev/null)"
-
-  printf '"Anthropic.claude-code" = "1.2.3"  # fija\n' > "$tmp/comentario.toml"
-  salida="$(linea "$tmp/comentario.toml" 2>&1 >/dev/null)"
-  check "línea válida con comentario al final no avisa" no \
-    "$(printf '%s' "$salida" | grep -q 'no calzan' && echo si || echo no)"
-  check "línea válida con comentario al final se usa" \
-    'Extensiones del editor, versionadas en `devkit/vscode/extensions.toml`: Anthropic.claude-code 1.2.3.' \
-    "$(linea "$tmp/comentario.toml" 2>/dev/null)"
-
-  printf '"Anthropic.claude-code" = "latest"\n' > "$tmp/toml"
-  printf '%s\n' "$(linea "$tmp/toml")" > "$tmp/README.md"
-  DEVKIT_GEN_STACK_TOML="$tmp/toml" DEVKIT_GEN_STACK_README="$tmp/README.md" \
-    sh "$HERE/scripts/gen-stack.sh" --check >/dev/null 2>&1
-  check "--check con el README al día sale 0" 0 "$?"
-
-  printf 'algo viejo\n' > "$tmp/README.md"
-  DEVKIT_GEN_STACK_TOML="$tmp/toml" DEVKIT_GEN_STACK_README="$tmp/README.md" \
-    sh "$HERE/scripts/gen-stack.sh" --check >/dev/null 2>&1
-  check "--check con el README viejo sale 1" 1 "$?"
-
-  printf 'ARG GH_RENOMBRADO=4.5.6\nARG RCLONE_VERSION=7.8.9\nARG BWS_VERSION=1.0.0\nARG STARSHIP_VERSION=2.0.0\nARG OPENVSCODE_VERSION=3.0.0\n' > "$tmp/Dockerfile-sin-arg"
+  printf 'ARG GH_RENOMBRADO=4.5.6\nARG RCLONE_VERSION=7.8.9\nARG BWS_VERSION=1.0.0\nARG STARSHIP_VERSION=2.0.0\n' > "$tmp/Dockerfile-sin-arg"
   arg_valor "$tmp/Dockerfile-sin-arg" GH_VERSION >/dev/null 2>&1
   check "arg_valor falla si un ARG se renombró (H2b)" 1 "$?"
 
-  printf 'ARG BASE_IMAGE=debian:trixie-slim\nARG GH_VERSION=4.5.6\nARG RCLONE_VERSION=7.8.9\nARG BWS_VERSION=1.0.0\nARG STARSHIP_VERSION=2.0.0\nARG OPENVSCODE_VERSION=3.0.0\n' > "$tmp/Dockerfile-tabla"
+  printf 'ARG BASE_IMAGE=debian:trixie-slim\nARG GH_VERSION=4.5.6\nARG RCLONE_VERSION=7.8.9\nARG BWS_VERSION=1.0.0\nARG STARSHIP_VERSION=2.0.0\n' > "$tmp/Dockerfile-tabla"
   printf 'FROM alpine:3.22\n' > "$tmp/proxy-Dockerfile"
   printf 'docker | Docker | Sin versión propia.\ndebian | Debian | Base sin lenguaje.\ntinyproxy | tinyproxy | Proxy de salida.\nbws | bws | Gestiona secretos.\n' > "$tmp/stack.tsv"
   esperado='| Herramienta | Para qué se usa aquí | Versión |
@@ -184,7 +112,7 @@ if [ "${1:-}" = "--test" ]; then
   tabla "$tmp/stack-malo.tsv" "$tmp/Dockerfile-tabla" "$tmp/proxy-Dockerfile" >/dev/null 2>&1
   check "tabla falla si un id no tiene mapeo de versión" 1 "$?"
 
-  printf 'ARG BASE_IMAGE=debian\nARG GH_VERSION=4.5.6\nARG RCLONE_VERSION=7.8.9\nARG BWS_VERSION=1.0.0\nARG STARSHIP_VERSION=2.0.0\nARG OPENVSCODE_VERSION=3.0.0\n' > "$tmp/Dockerfile-sin-tag"
+  printf 'ARG BASE_IMAGE=debian\nARG GH_VERSION=4.5.6\nARG RCLONE_VERSION=7.8.9\nARG BWS_VERSION=1.0.0\nARG STARSHIP_VERSION=2.0.0\n' > "$tmp/Dockerfile-sin-tag"
   printf 'debian | Debian | Base sin lenguaje.\n' > "$tmp/stack-debian.tsv"
   esperado='| Herramienta | Para qué se usa aquí | Versión |
 |---|---|---|
@@ -192,44 +120,19 @@ if [ "${1:-}" = "--test" ]; then
   check "BASE_IMAGE sin etiqueta muestra — en vez de un dato falso (H6)" "$esperado" \
     "$(tabla "$tmp/stack-debian.tsv" "$tmp/Dockerfile-sin-tag" "$tmp/proxy-Dockerfile")"
 
-  # DEVKIT-229: devkit-links toma su versión de la ruta
-  # devkit.devkit-links-<versión> del Dockerfile, no de un ARG -es una
-  # extensión local, sin Open VSX.
-  printf 'COPY vscode/devkit-links/ /home/dev/.openvscode-server/extensions/devkit.devkit-links-0.1.0/\n' \
-    > "$tmp/Dockerfile-devkit-links"
-  check "devkit-links: versión desde la ruta devkit.devkit-links-<versión>" "0.1.0" \
-    "$(version_de devkit-links "$tmp/Dockerfile-devkit-links" "$tmp/proxy-Dockerfile")"
-  printf 'FROM debian:trixie-slim\n' > "$tmp/Dockerfile-sin-devkit-links"
-  version_de devkit-links "$tmp/Dockerfile-sin-devkit-links" "$tmp/proxy-Dockerfile" >/dev/null 2>&1
-  check "devkit-links: sin la ruta en el Dockerfile, falla en vez de quedar en blanco" 1 "$?"
-
   exit $fail
 fi
 
-# --- Uso normal / --check -----------------------------------------------------
-TOML="${DEVKIT_GEN_STACK_TOML:-$HERE/vscode/extensions.toml}"
-README="${DEVKIT_GEN_STACK_README:-$(pwd)/README.md}"
-DOCKERFILE="${DEVKIT_GEN_STACK_DOCKERFILE:-$HERE/Dockerfile}"
+# --- Uso normal ---------------------------------------------------------------
+case "${1:-}" in
+  '' | --tabla) ;;
+  *) echo "uso: gen-stack.sh [--tabla | --test]" >&2; exit 2 ;;
+esac
 STACK_TSV="${DEVKIT_GEN_STACK_TSV:-$HERE/scripts/stack.tsv}"
+DOCKERFILE="${DEVKIT_GEN_STACK_DOCKERFILE:-$HERE/Dockerfile}"
 PROXY_DOCKERFILE="${DEVKIT_GEN_STACK_PROXY_DOCKERFILE:-$HERE/proxy/Dockerfile}"
 
-if [ "${1:-}" = "--tabla" ]; then
-  [ -f "$STACK_TSV" ] || { echo "gen-stack.sh: no existe $STACK_TSV" >&2; exit 2; }
-  [ -f "$DOCKERFILE" ] || { echo "gen-stack.sh: no existe $DOCKERFILE" >&2; exit 2; }
-  [ -f "$PROXY_DOCKERFILE" ] || { echo "gen-stack.sh: no existe $PROXY_DOCKERFILE" >&2; exit 2; }
-  tabla "$STACK_TSV" "$DOCKERFILE" "$PROXY_DOCKERFILE" || exit 2
-  exit 0
-fi
-
-[ -f "$TOML" ] || { echo "gen-stack.sh: no existe $TOML" >&2; exit 2; }
-
-if [ "${1:-}" = "--check" ]; then
-  [ -f "$README" ] || { echo "gen-stack.sh: no existe $README" >&2; exit 2; }
-  if grep -qF "$(linea "$TOML")" "$README"; then
-    exit 0
-  fi
-  echo "gen-stack.sh: el README no refleja $TOML; corre gen-stack.sh y pega la línea en la sección Stack" >&2
-  exit 1
-fi
-
-linea "$TOML"
+[ -f "$STACK_TSV" ] || { echo "gen-stack.sh: no existe $STACK_TSV" >&2; exit 2; }
+[ -f "$DOCKERFILE" ] || { echo "gen-stack.sh: no existe $DOCKERFILE" >&2; exit 2; }
+[ -f "$PROXY_DOCKERFILE" ] || { echo "gen-stack.sh: no existe $PROXY_DOCKERFILE" >&2; exit 2; }
+tabla "$STACK_TSV" "$DOCKERFILE" "$PROXY_DOCKERFILE" || exit 2

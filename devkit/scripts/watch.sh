@@ -1064,7 +1064,7 @@ interactive_session_alive() {
   local pid cwd
   for pid in $(ps -eo pid=,comm= 2>/dev/null | awk '$2 == "claude" {print $1}'); do
     # `-ww`: sin ancho ilimitado, `ps` recorta la línea al COLUMNS del
-    # entorno (una terminal integrada como la del editor lo exporta,
+    # entorno (una terminal integrada lo exporta,
     # DEVKIT-79) y una sesión interactiva con argumentos largos se vería sin
     # `-p`, como si fuera headless.
     ps -p "$pid" -o args= -ww 2>/dev/null | grep -qE '(^| )-p( |$)' && continue
