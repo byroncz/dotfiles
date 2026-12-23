@@ -41,10 +41,14 @@ turnos que esta card elimina.
      comprobaste. Sobre ese worktree, el perfil solo admite
      `git -C <worktree> diff/log/show/grep`, `bash -n <worktree>/...`,
      `ruff check <worktree>/...`, `pytest <worktree>/...`,
-     `bash <worktree>/devkit/scripts/<script>.sh --test` (o `--check`) y
-     `bash <worktree>/devkit/scripts/watch-test.sh`: un `cd <worktree> && git
-     diff` o un `git diff` sin `-C` no van a ningún lado (DEVKIT-125). Escribe
-     cada ruta completa y literal, sin `$` ni otra expansión de shell.
+     `bash <worktree>/devkit/scripts/<script>.sh --test` (o `--check`) y las
+     pruebas que son el archivo entero, sin opción:
+     `bash <worktree>/devkit/scripts/watch-test.sh`,
+     `bash <worktree>/devkit/host/devkit-test.sh` (cambios en
+     `devkit/host/devkit.sh`) y `bash <worktree>/infra/gcp/startup-test.sh`
+     (cambios en `infra/gcp/startup.sh`). Un `cd <worktree> && git diff` o un
+     `git diff` sin `-C` no van a ningún lado (DEVKIT-125). Escribe cada ruta
+     completa y literal, sin `$` ni otra expansión de shell.
    - **`No verificado` lleva siempre su causa** (DEVKIT-471). La columna
      Estado es una lista cerrada: `Verificado`, `Falla`,
      `No verificado (permisos)` o `No verificado (humano)`, con esas
