@@ -93,6 +93,24 @@
 #     nota junto a ESTADO_GRACIA-, para que `devkit recreate`/`devkit
 #     rebuild` (host/devkit.sh) sepan si hay una card a mitad de camino antes
 #     de tumbar el contenedor.
+#   devkit-run --ocioso
+#     ¿Se puede apagar la máquina? (DEVKIT-459). Responde con el código de
+#     salida y una sola línea con el porqué:
+#       0  ocioso: sin agentes vivos, sin cards En progreso ni en Revisión
+#          automática, y cola vacía.
+#       1  hay trabajo: un agente vivo, una card en vuelo sin agente (atascada)
+#          o una card en cola.
+#       2  no se pudo saber (Notion o `ps` no respondieron).
+#     Junta la detección de `--agentes-vivos` con `cola.sh --pendiente`; no
+#     mueve ninguna card. Desde fuera del contenedor se invoca así, leyendo
+#     /run/devkit/env para que en modo dev corra la versión del workspace:
+#
+#       docker exec "devkit-<proyecto>" sh -c '. /run/devkit/env 2>/dev/null; "${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/devkit-run.sh" --ocioso'
+#
+#     Solo un 0 explícito autoriza apagar. Otro código, un `docker exec` que
+#     no llegó a correr el comando (contenedor caído, Docker sin responder:
+#     sale distinto de 0 y sin la línea) o una salida vacía significan no
+#     apagar.
 #   devkit-run --costos [<Clave>]
 #     Costo por card, leído de /workspace/.devkit/costos.log (DEVKIT-89), que
 #     sobrevive a `devkit recreate` a diferencia de watch.log. Con Clave: una
@@ -2840,10 +2858,13 @@ agentes_en_curso_rapido() {  # agentes_en_curso_rapido <watch.log> <ahora epoch>
 # cuentan los lanzamientos de watch.log sin línea de cierre, con el mismo
 # criterio que `agentes_en_curso_rapido`: menos de ESTADO_GRACIA segundos, o
 # esperando el candado de skill.lock.
-agentes_vivos() {
+# `filas_agentes_vivos` hace la detección y `agentes_vivos` la presenta:
+# `--ocioso` necesita las filas sin leer el texto para humanos (DEVKIT-459).
+# Sale con 1 si `ps` falla: no ver procesos no es lo mismo que no haberlos.
+filas_agentes_vivos() {
   local procesos lineas ahora candado=libre
   local -a filas=()
-  procesos=$("$PS_BIN" -eo pid=,args= -ww 2>/dev/null)
+  procesos=$("$PS_BIN" -eo pid=,args= -ww 2>/dev/null) || return 1
   lineas=$(printf '%s\n' "$procesos" | grep -E -- '--(worker|sync) /' | grep -v grep)
   if [ -n "$lineas" ]; then
     local linea pid args paso arg clave
@@ -2892,12 +2913,56 @@ agentes_vivos() {
       filas+=("$(printf '%s\t%s\t%s' - "$clave_lanz" "$skill")")
     fi
   done < <(lanzamientos "$WATCH_LOG")
-  if [ "${#filas[@]}" -eq 0 ]; then
-    echo "sin agentes vivos"
-    return 0
-  fi
-  printf '%s\n' "${filas[@]}"
+  [ "${#filas[@]}" -eq 0 ] || printf '%s\n' "${filas[@]}"
   return 0
+}
+
+agentes_vivos() {
+  local filas
+  filas=$(filas_agentes_vivos)
+  printf '%s\n' "${filas:-sin agentes vivos}"
+}
+
+# `devkit-run --ocioso` (DEVKIT-459, ver la cabecera). Los agentes van primero:
+# es local, y así "atascada" solo se dice de una card sin ningún agente vivo.
+# Solo un `nada` explícito de cola.sh sale con 0.
+ocioso() {
+  local filas salida rc pid clave paso tipo estado vuelo="" cola=""
+  if ! filas=$(filas_agentes_vivos); then
+    echo "no sé si hay trabajo: no pude listar los procesos"
+    return 2
+  fi
+  if [ -n "$filas" ]; then
+    salida=""
+    while IFS=$'\t' read -r pid clave paso; do
+      salida="$salida${salida:+, }$paso $clave (pid $pid)"
+    done < <(awk -F'\t' '!visto[$2 FS $3]++' <<<"$filas")
+    echo "hay trabajo: agente vivo: $salida"
+    return 1
+  fi
+  salida=$("$COLA_BIN" --pendiente 2>&1); rc=$?
+  if [ "$rc" -eq 0 ]; then
+    if [ "$salida" = nada ]; then
+      echo "ocioso: sin agentes vivos, sin cards en vuelo y cola vacía"
+      return 0
+    fi
+    while IFS=$'\t' read -r tipo clave estado; do
+      case "$tipo" in
+        vuelo) vuelo="$vuelo${vuelo:+, }$clave está en $estado" ;;
+        cola) cola="$clave ($estado)" ;;
+      esac
+    done <<<"$salida"
+    if [ -n "$vuelo" ]; then
+      echo "hay trabajo atascado, sin agente vivo: $vuelo"
+      return 1
+    fi
+    if [ -n "$cola" ]; then
+      echo "hay trabajo: en cola $cola"
+      return 1
+    fi
+  fi
+  echo "no sé si hay trabajo (cola.sh rc=$rc): $(printf '%s' "$salida" | tr '\n\t' '  ')"
+  return 2
 }
 
 # Rellena a <n> caracteres. `printf %-Ns` cuenta bytes, y "terminó" o
@@ -10755,6 +10820,118 @@ FIN
     "$(printf '9001\tPR 41\tpr-review')" \
     "$(DEVKIT_PS_BIN="$pslist_pr_review" DEVKIT_WATCH_LOG="$watch_log_vacio" bash "$HERE/devkit-run.sh" --agentes-vivos 2>&1)"
 
+  # DEVKIT-459: `--ocioso` de punta a punta, con el cola.sh real y un doble de
+  # Notion que lee sus respuestas de `$oc`; cada caso cambia solo lo que prueba.
+  local oc="$tmp/ocioso" oc_salida oc_rc
+  mkdir -p "$oc/ws/.devkit"
+  printf 'project = "DEVKIT"\n' >"$oc/ws/.devkit/devkit.toml"
+  cat >"$oc/notion" <<'FIN'
+#!/usr/bin/env bash
+echo "$*" >>"$OC_DIR/llamadas"
+if [ -f "$OC_DIR/falla-$1" ]; then echo "notion.sh: HTTP 000: sin red" >&2; exit 1; fi
+if [ -f "$OC_DIR/$1.json" ]; then cat "$OC_DIR/$1.json"; else echo '[]'; fi
+FIN
+  chmod +x "$oc/notion"
+  oc_limpiar() { rm -f "$oc"/*.json "$oc"/falla-* "$oc/llamadas"; }
+  oc_correr() {  # oc_correr [VAR=valor...]; deja oc_salida y oc_rc
+    oc_salida=$(env OC_DIR="$oc" DEVKIT_NOTION_BIN="$oc/notion" DEVKIT_WS="$oc/ws" \
+      DEVKIT_COLA_BIN="$HERE/cola.sh" DEVKIT_PS_BIN="$pslist_vacio" DEVKIT_WATCH_LOG="$watch_log_vacio" \
+      "$@" bash "$HERE/devkit-run.sh" --ocioso 2>&1)
+    oc_rc=$?
+  }
+  local oc_nada="ocioso: sin agentes vivos, sin cards en vuelo y cola vacía"
+  local oc_suelta='[{"id":"card-90","clave":"DEVKIT-90","estado":"Lista","agente":"claude","depende":[]}]'
+
+  oc_limpiar; oc_correr
+  check "--ocioso: sin nada sale 0 y lo dice" "0 $oc_nada" "$oc_rc $oc_salida"
+
+  oc_limpiar; echo "$oc_suelta" >"$oc/sueltas.json"; oc_correr
+  check "--ocioso: cola con card sale 1 y la nombra" "1 hay trabajo: en cola DEVKIT-90 (Lista)" "$oc_rc $oc_salida"
+
+  printf '#!/usr/bin/env bash\nfor p in 4242 4243; do echo "$p bash devkit-run.sh --worker /task-fix DEVKIT-46 x.log"; done\n' >"$oc/ps-subshells"
+  chmod +x "$oc/ps-subshells"
+  oc_limpiar; oc_correr DEVKIT_PS_BIN="$oc/ps-subshells"
+  check "--ocioso: agente vivo con cola vacía sale 1 y lo nombra" \
+    "1 hay trabajo: agente vivo: task-fix DEVKIT-46 (pid 4242)" "$oc_rc $oc_salida"
+
+  local oc_estado
+  for oc_estado in "En progreso" "Revisión automática"; do
+    oc_limpiar
+    printf '[{"clave":"DEVKIT-70","estado":"%s","nivel":"Tarea"}]\n' "$oc_estado" >"$oc/activas.json"
+    oc_correr
+    check "--ocioso: card en $oc_estado sin agente sale 1 con Clave y Estado" \
+      "1 hay trabajo atascado, sin agente vivo: DEVKIT-70 está en $oc_estado" "$oc_rc $oc_salida"
+  done
+
+  oc_limpiar
+  echo '[{"clave":"DEVKIT-60","estado":"En progreso","nivel":"Épica"}]' >"$oc/activas.json"; oc_correr
+  check "--ocioso: una Épica En progreso tampoco deja apagar" 1 "$oc_rc"
+
+  oc_limpiar
+  echo '[{"clave":"DEVKIT-61","estado":"Lista para merge","nivel":"Tarea"},
+         {"clave":"DEVKIT-62","estado":"Bloqueada","nivel":"Tarea"}]' >"$oc/activas.json"; oc_correr
+  check "--ocioso: solo cards que esperan al humano sale 0" "0 $oc_nada" "$oc_rc $oc_salida"
+
+  # Una card de Backlog es trabajo, pero preguntar no la toma.
+  oc_limpiar
+  echo "${oc_suelta/Lista/Backlog}" >"$oc/sueltas-backlog.json"
+  echo "criterio" >"$oc/criterios.json"
+  oc_correr
+  check "--ocioso: card de Backlog sale 1" "1 hay trabajo: en cola DEVKIT-90 (Backlog)" "$oc_rc $oc_salida"
+  check "--ocioso: no mueve ni comenta ninguna card" 0 "$(grep -cE '^(set|comentar) ' "$oc/llamadas")"
+
+  local oc_falla
+  for oc_falla in activas sueltas epicas-backlog sueltas-backlog; do
+    oc_limpiar; : >"$oc/falla-$oc_falla"; oc_correr
+    check "--ocioso: fallo de Notion ($oc_falla) sale 2" 2 "$oc_rc"
+  done
+  check "--ocioso: el fallo de Notion se explica en una sola línea" 1 "$(printf '%s\n' "$oc_salida" | grep -c .)"
+
+  oc_limpiar; echo "$oc_suelta" >"$oc/sueltas-backlog.json"; : >"$oc/falla-criterios"; oc_correr
+  check "--ocioso: fallo al leer Criterios no se confunde con cola vacía" 2 "$oc_rc"
+
+  oc_limpiar
+  echo "${oc_suelta/'"depende":[]'/'"depende":["card-40"]'}" >"$oc/sueltas.json"
+  printf '#!/usr/bin/env bash\n[ "$1 $2" != "pagina card-40" ] || exit 1\nexec "%s" "$@"\n' \
+    "$oc/notion" >"$oc/notion-dep"
+  chmod +x "$oc/notion-dep"
+  oc_correr DEVKIT_NOTION_BIN="$oc/notion-dep"
+  check "--ocioso: dependencia ilegible no se confunde con cola vacía" 2 "$oc_rc"
+
+  # H1 de pr-review: rc 0 con la respuesta vacía no es una cola vacía.
+  for oc_falla in activas sueltas epicas-backlog sueltas-backlog; do
+    oc_limpiar; : >"$oc/$oc_falla.json"; oc_correr
+    check "--ocioso: respuesta vacía con rc 0 ($oc_falla) sale 2" 2 "$oc_rc"
+  done
+  local oc_epica='[{"clave":"DEVKIT-60","estado":"Lista","nivel":"Épica"}]'
+  local oc_card='{"id":"epica-60","clave":"DEVKIT-60","estado":"Lista","nivel":"Épica"}'
+  for oc_falla in card hijas; do
+    oc_limpiar; echo "$oc_epica" >"$oc/activas.json"; echo "$oc_card" >"$oc/card.json"
+    : >"$oc/$oc_falla.json"; oc_correr
+    check "--ocioso: respuesta vacía con rc 0 ($oc_falla) sale 2" 2 "$oc_rc"
+  done
+  oc_limpiar; echo "${oc_suelta/'"depende":[]'/'"depende":["card-40"]'}" >"$oc/sueltas.json"
+  : >"$oc/pagina.json"; oc_correr
+  check "--ocioso: respuesta vacía con rc 0 (pagina) sale 2" 2 "$oc_rc"
+
+  # H2 de pr-review: la hija en Backlog de una Épica en Lista la arrastra el
+  # bucle a Lista, así que ya es trabajo aprobado.
+  local oc_hija='[{"id":"card-91","clave":"DEVKIT-91","estado":"Backlog","nivel":"Tarea","agente":"claude","depende":[]}]'
+  oc_limpiar; echo "$oc_epica" >"$oc/activas.json"; echo "$oc_card" >"$oc/card.json"
+  echo "$oc_hija" >"$oc/hijas.json"; echo "criterio" >"$oc/criterios.json"; oc_correr
+  check "--ocioso: hija en Backlog de una Épica en Lista sale 1" \
+    "1 hay trabajo: en cola DEVKIT-91 (Backlog)" "$oc_rc $oc_salida"
+  check "--ocioso: esa hija tampoco se mueve" 0 "$(grep -cE '^(set|comentar) ' "$oc/llamadas")"
+  echo "pendientes de definir" >"$oc/criterios.json"; oc_correr
+  check "--ocioso: hija sin Criterios definidos no cuenta" 0 "$oc_rc"
+  echo "criterio" >"$oc/criterios.json"; echo "${oc_hija/claude/humano}" >"$oc/hijas.json"; oc_correr
+  check "--ocioso: hija con Agente humano no cuenta" 0 "$oc_rc"
+
+  oc_limpiar; oc_correr DEVKIT_COLA_BIN=/bin/true
+  check "--ocioso: cola.sh sin respuesta (salida vacía) sale 2" 2 "$oc_rc"
+  oc_correr DEVKIT_PS_BIN=/bin/false
+  check "--ocioso: si ps falla sale 2" 2 "$oc_rc"
+
   # DEVKIT-81 H1: el aviso de duplicado también debe encontrar el log de una
   # línea "lanzando" del formato viejo, sin modelo/esfuerzo/ronda, que puede
   # seguir en watch.log tras una actualización del devkit.
@@ -12073,6 +12250,10 @@ $card_md"
     agentes_vivos
     exit 0
     ;;
+  --ocioso)
+    ocioso
+    exit $?
+    ;;
   --siguiente-modelo)
     siguiente_modelo "${2:-}"
     exit $?
@@ -12137,7 +12318,7 @@ falta_valor() {  # falta_valor <valor>
 uso() {
   echo "uso: dk [--modelo <alias>] [--esfuerzo <low|medium|high|xhigh|max>] [--forzar] [--seguir] <skill> <Clave> [texto extra...]" >&2
   echo "       --seguir aquí lanza y se queda mostrando el avance de ESTE lanzamiento hasta que termine." >&2
-  echo "     dk --estado [--foto] [--todo] | --tablero [--foto] | --cola | --agentes-vivos | --costos [<Clave>] | --restaurar-claude | --test" >&2
+  echo "     dk --estado [--foto] [--todo] | --tablero [--foto] | --cola | --agentes-vivos | --ocioso | --costos [<Clave>] | --restaurar-claude | --test" >&2
   echo "       En una tty ambos siguen por defecto (--estado cada 3 s, --tablero cada 30 s) hasta Ctrl-C; --foto imprime una sola vez. --seguir aquí no lanza nada: es sinónimo del seguimiento por defecto." >&2
   echo "     dk --pausa | --alto | --reanudar" >&2
 }

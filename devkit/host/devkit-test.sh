@@ -4,7 +4,7 @@
 # build. Cubre lo que arregla DEVKIT-30: en modo dev el contexto se rearma desde
 # el workspace antes de construir, fuera de modo dev no se toca, y cuando el
 # contenedor no responde se avisa y se sigue con la copia que hay. También
-# cubre `devkit code` (DEVKIT-51), `devkit awake` con un doble de caffeinate
+# cubre `devkit code` (DEVKIT-461), `devkit awake` con un doble de caffeinate
 # (DEVKIT-66), con un doble de `curl`, la resolución de
 # devkit/vscode/extensions.toml contra Open VSX (DEVKIT-67), y el chequeo de
 # engines.vscode contra la versión de openvscode-server del Dockerfile, con
@@ -358,22 +358,6 @@ check_docker() {  # check_docker <nombre> <si|no> <patrón>
   check "$1" "$2" "$got"
 }
 marca() { cat "$TMP/root/p/template/marca/archivo.txt" 2>/dev/null; }
-
-# open_doble <rc|ausente>: pone (o quita) un doble de `open` en el PATH de la
-# prueba, para ejercitar la rama de `devkit code` que usa `open` de verdad en
-# vez de caer al respaldo por no encontrarlo (DEVKIT-51).
-open_doble() {
-  if [ "$1" = "ausente" ]; then
-    rm -f "$TMP/bin/open"
-  else
-    cat >"$TMP/bin/open" <<FIN
-#!/bin/sh
-echo "open \$*" >> "$DEVKIT_TEST_LOG"
-exit $1
-FIN
-    chmod +x "$TMP/bin/open"
-  fi
-}
 
 # --- Zona horaria del Mac (DEVKIT-64) ----------------------------------------
 # detectar_tz lee DEVKIT_LOCALTIME_FILE en vez de /etc/localtime real (que en
@@ -1641,30 +1625,20 @@ check_salida "arranque: imagen atrasada, pide devkit update" "ejecuta .devkit up
 unset DEVKIT_TEST_REPO DEVKIT_TEST_ENTRYPOINT
 
 # --- devkit code -------------------------------------------------------------
-escenario dev; corre code 0 secreto123
-check        "code con token termina bien" 0 "$ESTADO"
-check_salida "code con token imprime la URL" "http://127\.0\.0\.1:3000/\?tkn=secreto123"
-
+# DEVKIT-461: el editor se retiró. `code` lo dice y manda a `devkit shell`, sin
+# tocar el contenedor, así que responde igual con él apagado.
 escenario dev; corre code
-check        "code sin token falla" 1 "$ESTADO"
-check_salida "code sin token lo explica" "sin token de VS Code"
+check        "code: el editor retirado sale con 1" 1 "$ESTADO"
+check_salida "code: dice que se retiró y cómo entrar" \
+             "el editor VS Code fue retirado; entra con 'devkit shell p'"
+check        "code: no llama a docker" no \
+             "$([ -s "$DEVKIT_TEST_LOG" ] && echo si || echo no)"
 
-# `open` presente: no se imprime la URL cuando `open` la abre bien.
-open_doble 0
-escenario dev; corre code 0 secreto123
-check        "code con open que abre bien termina en 0" 0 "$ESTADO"
-check        "code con open que abre bien no imprime la URL" no \
-             "$(grep -q 'tkn=secreto123' "$OUT" && echo si || echo no)"
-
-open_doble 1
-escenario dev; corre code 0 secreto123
-check        "code con open que falla termina en 0" 0 "$ESTADO"
-check_salida "code con open que falla igual imprime la URL" "http://127\.0\.0\.1:3000/\?tkn=secreto123"
-
-open_doble ausente
+escenario dev; corre code 1
+check_salida "code con el contenedor apagado: el mismo aviso" "el editor VS Code fue retirado"
 
 # --- wait_ready (DEVKIT-159) --------------------------------------------------
-# `devkit code`/`devkit shell` esperan el arranque hasta 10 min mostrando el
+# `devkit shell` espera el arranque hasta 10 min mostrando el
 # avance, en vez de rendirse a los 120 s con puntos que no dicen nada; y
 # cortan antes del límite si el contenedor no está corriendo, en vez de
 # esperar a uno muerto.
@@ -1675,13 +1649,12 @@ open_doble ausente
 escenario dev
 export DEVKIT_TEST_WAIT_SLEEP=0 DEVKIT_TEST_READY_AFTER=3 COLUMNS=200 \
   DEVKIT_TEST_LOGS_CONTENT='[devkit] restaurando sandbox.local desde Dropbox'
-corre code 0 secreto123
+corre shell
 unset DEVKIT_TEST_WAIT_SLEEP DEVKIT_TEST_READY_AFTER COLUMNS DEVKIT_TEST_LOGS_CONTENT
 check        "wait_ready: espera y sigue en cuanto aparece el marcador" 0 "$ESTADO"
 check_salida "wait_ready: muestra la última línea [devkit] del log mientras espera" \
              "restaurando sandbox\.local desde Dropbox"
-check_salida "wait_ready: tras esperar, code igual imprime la URL" \
-             "http://127\.0\.0\.1:3000/\?tkn=secreto123"
+check_docker "wait_ready: tras esperar, shell igual entra" si 'exec -it devkit-p zsh'
 check_docker "wait_ready: consulta docker logs del arranque actual mientras espera" si \
              '^docker logs --since [^[:space:]]+ devkit-p$'
 
@@ -1691,7 +1664,7 @@ check_docker "wait_ready: consulta docker logs del arranque actual mientras espe
 escenario dev
 export DEVKIT_TEST_WAIT_SLEEP=0 DEVKIT_TEST_READY_AFTER=3 COLUMNS=80 \
   DEVKIT_TEST_LOGS_CONTENT="[devkit] $(printf 'x%.0s' $(seq 1 200))"
-corre code 0 secreto123
+corre shell
 unset DEVKIT_TEST_WAIT_SLEEP DEVKIT_TEST_READY_AFTER COLUMNS DEVKIT_TEST_LOGS_CONTENT
 esc="$(printf '\033')"
 mas_larga="$(grep -o $'\r[^\r]*' "$OUT" | tr -d '\r' | sed "s/${esc}\\[K\$//" | awk '{ print length }' | sort -rn | head -1)"
@@ -1704,7 +1677,7 @@ check "wait_ready: recorta la línea de avance al ancho de la terminal" 79 "${ma
 escenario dev
 export DEVKIT_TEST_WAIT_SLEEP=0 DEVKIT_TEST_READY_AFTER=3 COLUMNS=200 \
   DEVKIT_TEST_LOGS_CONTENT="$(printf '\033[1;34m[devkit]\033[0m restaurando sandbox\r')"
-corre code 0 secreto123
+corre shell
 unset DEVKIT_TEST_WAIT_SLEEP DEVKIT_TEST_READY_AFTER COLUMNS DEVKIT_TEST_LOGS_CONTENT
 check_salida "wait_ready: quita el \\r final bajo tty antes de imprimir el avance" \
              $'restaurando sandbox\033\\[K'

@@ -4,7 +4,7 @@
 #
 #   devkit up <proyecto>        levantar (construye la imagen si falta)
 #   devkit shell <proyecto>     abrir una shell dentro del contenedor
-#   devkit code <proyecto>      abrir el editor VS Code del proyecto en el navegador
+#   devkit code <proyecto>      retirado: el editor ya no arranca; usa devkit shell
 #   devkit stop <proyecto>      detener sin perder nada
 #   devkit down <proyecto>      destruir el contenedor (/workspace es un volumen y se
 #                               conserva)
@@ -653,17 +653,11 @@ wait_ready() {
   return 0
 }
 shell() { wait_ready && docker exec -it "devkit-$proj" zsh; }
+# El editor se retiró (DEVKIT-461). El comando sigue existiendo para decirlo, en
+# vez de abrir una URL que ya nadie atiende.
 code() {
-  wait_ready || return 1
-  token="$(docker exec "devkit-$proj" cat /run/devkit/vscode-token 2>/dev/null)"
-  [ -n "$token" ] || { echo "sin token de VS Code; crea el secreto vscode-token en Bitwarden y corre 'devkit recreate $proj'" >&2; return 1; }
-  port="$(sed -n 's/^DEVKIT_VSCODE_PORT=//p' "$dir/.env" 2>/dev/null | head -1)"; port="${port:-3000}"
-  url="http://127.0.0.1:${port}/?tkn=${token}"
-  if command -v open >/dev/null 2>&1 && open "$url"; then
-    return 0
-  fi
-  echo "$url"
-  return 0
+  echo "devkit: el editor VS Code fue retirado; entra con 'devkit shell $proj'" >&2
+  return 1
 }
 # macOS suspende el Mac por inactividad y con él la VM de Docker: los bucles del
 # contenedor dejan de correr. `caffeinate -i` sostiene una aserción contra ese
