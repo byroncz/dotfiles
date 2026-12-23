@@ -99,6 +99,10 @@ case "$estado" in
     ;;
 esac
 
+# El Estado con el que llegó la card: devkit-run la devuelve ahí si el agente
+# no llega a correr por una sesión caducada (DEVKIT-388).
+[ -z "${DEVKIT_ESTADO_PREVIO_FILE:-}" ] || printf '%s' "$estado" >"$DEVKIT_ESTADO_PREVIO_FILE"
+
 # --- Workspace libre: solo hasta aquí importa, Lista o En progreso ----------
 # Lista los archivos sucios en el propio mensaje (DEVKIT-99): sin esto, el
 # humano tenía que entrar al contenedor y correr `git status` a mano para
@@ -243,6 +247,9 @@ else
   # rama a mano (H6 de pr-review en DEVKIT-90). Ahora la reutiliza.
   if git -C "$WS" show-ref --verify --quiet "refs/heads/$rama"; then
     git -C "$WS" switch -q "$rama" || { err "no pude cambiar a la rama $rama, que ya existía."; exit 1; }
+    # Una rama sin commits propios (card devuelta a Lista, DEVKIT-388) avanza
+    # hasta main sin reescribir nada; con commits propios, esto no hace nada.
+    git -C "$WS" merge -q --ff-only origin/main >/dev/null 2>&1 || true
   elif git -C "$WS" fetch -q origin "$rama" 2>/dev/null \
       && git -C "$WS" show-ref --verify --quiet "refs/remotes/origin/$rama"; then
     git -C "$WS" switch -q -c "$rama" --track "origin/$rama" \
