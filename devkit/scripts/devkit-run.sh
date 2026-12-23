@@ -7197,9 +7197,11 @@ FIN
     printf '%s\n' "$card_json" >"$RONDA_DIR/card-$clave.json"
     : >"$tmp/run/watch.log"
     rm -f "$tmp/bloqueo.args"
+    # Confirmación larga (DEVKIT-388, H6): con 1 s, un worker lento aún no
+    # escribió "no lanza" al leer watch.log. Termina en cuanto el worker muere.
     DEVKIT_CLAUDE_BIN=/bin/false DEVKIT_TASK_BEGIN_BIN="$HERE/task-begin.sh" DEVKIT_TASK_BLOCK_BIN="$bloqueo" \
       DEVKIT_RUN_DIR="$tmp/run" DEVKIT_WS="$tmp" DEVKIT_ROLES_FILE="$tmp/roles.toml" \
-      DEVKIT_FRONTERA_CACHE_DIR="$tmp/run/frontera" \
+      DEVKIT_FRONTERA_CACHE_DIR="$tmp/run/frontera" DEVKIT_ARRANQUE_ESPERA=20 \
       bash "$HERE/devkit-run.sh" task-start "$clave" >/dev/null 2>&1
     check "$nombre: no lanza, con el motivo de task-begin.sh" "no lanza: $motivo" \
       "$(grep -oE 'no lanza: .*' "$tmp/run/watch.log" | head -1)"
@@ -7267,6 +7269,7 @@ FIN
     DEVKIT_CLAUDE_BIN=/bin/false DEVKIT_TASK_BEGIN_BIN="$HERE/task-begin.sh" DEVKIT_TASK_BLOCK_BIN="$bloqueo" \
       DEVKIT_RUN_DIR="$h8_run" DEVKIT_WS="$tmp" DEVKIT_ROLES_FILE="$tmp/roles.toml" \
       DEVKIT_FRONTERA_CACHE_DIR="$h8_run/frontera" DEVKIT_COSTOS_LOG="$h8_costos" \
+      DEVKIT_ARRANQUE_ESPERA=20 \
       bash "$HERE/devkit-run.sh" task-start DEVKIT-9099 >/dev/null 2>&1
   done
   check "H8: dos fallos seguidos de task-begin.sh reservan dos ids de log distintos" 2 \
