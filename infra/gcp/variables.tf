@@ -108,3 +108,31 @@ variable "respaldo_dias_versiones" {
   type        = number
   default     = 30
 }
+
+variable "github_repository" {
+  description = "Único repositorio de GitHub que puede encender la VM, como dueño/nombre."
+  type        = string
+  default     = "byroncz/dotfiles"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.github_repository))
+    error_message = "github_repository debe tener la forma dueño/nombre."
+  }
+}
+
+variable "github_repository_id" {
+  description = "Id numérico de ese repositorio (`gh api repos/<dueño>/<nombre> --jq .id`)."
+  type        = string
+  default     = "1299973545"
+
+  validation {
+    condition     = can(regex("^[0-9]+$", var.github_repository_id))
+    error_message = "github_repository_id es un número."
+  }
+}
+
+variable "wif_pool_id" {
+  description = "Nombre corto del pool de identidad federada."
+  type        = string
+  default     = "devkit-github"
+}

@@ -3,7 +3,9 @@
 Terraform de la máquina donde corre devkit: una red propia, una subred, una
 regla de firewall para IAP y una VM ARM64 (`c4a-standard-2`, Debian 13, disco
 `hyperdisk-balanced` de 50 GB), más un bucket para respaldar las credenciales de
-Claude y la cuenta de servicio de la VM, que solo alcanza ese bucket. Los valores
+Claude y la cuenta de servicio de la VM, que solo alcanza ese bucket. También
+declara la identidad con la que GitHub [enciende la VM al mergear un
+PR](#encender-la-vm-al-mergear-un-pr). Los valores
 están en `variables.tf`; por defecto describen el proyecto `devkit-dcz`.
 
 Los comandos se corren en Cloud Shell (trae `terraform` y `gcloud`), desde
@@ -29,7 +31,7 @@ Requisito: el proyecto existe y tiene facturación vinculada.
 PROJECT=devkit-dcz
 gcloud config set project "$PROJECT"
 gcloud services enable compute.googleapis.com storage.googleapis.com iap.googleapis.com \
-  iam.googleapis.com
+  iam.googleapis.com sts.googleapis.com cloudresourcemanager.googleapis.com
 ```
 
 Un proyecto nuevo trae la red `default`, con SSH y RDP abiertos a
@@ -53,6 +55,10 @@ terraform init -backend-config="bucket=$PROJECT-tfstate"
 terraform plan -var="project_id=$PROJECT"
 terraform apply -var="project_id=$PROJECT"
 ```
+
+Después, [configura la variable de GitHub](#ponerlo-en-marcha-una-sola-vez).
+En un segundo proyecto, ajusta también los valores del workflow y
+`TF_VAR_github_repository` y `TF_VAR_github_repository_id`.
 
 ### Un segundo proyecto
 
@@ -117,6 +123,109 @@ Para repetir el arranque sin reiniciar: `sudo google_metadata_script_runner star
 En una VM recién creada el script falla con un aviso en ese log hasta que
 existan Docker y el proyecto devkit.
 
+## Encender la VM al mergear un PR
+
+Con la VM apagada nadie corre `task-close.sh`: la card no pasa a `Hecha` y la
+cola no avanza. La Action `.github/workflows/encender-vm.yml` se dispara al
+mergear un PR a `main` y hace una sola cosa: `gcloud compute instances start`.
+Con la VM encendida no pasa nada. Encendida la VM, el script de arranque levanta
+devkit y el bucle cierra los PRs mergeados en las últimas 48 horas. Entre el
+merge y el retome pasan minutos.
+
+No cubre mover una card a `Lista` en Notion con la VM apagada: eso no abre
+ningún PR.
+
+### Qué permisos pide
+
+La Action no usa llaves. Con Workload Identity Federation, GitHub firma un token
+por ejecución y GCP lo cambia por uno de acceso de corta vida (`encender.tf`).
+
+| Permiso | Dónde | Para qué |
+|---|---|---|
+| `compute.instances.start`, `compute.instances.get` | solo la instancia `devkit` | Arrancarla. |
+| `compute.zoneOperations.get` | proyecto, solo lectura | Saber si el arranque falló (no se puede dar sobre la instancia). |
+
+No puede crear, borrar, apagar ni modificar nada. En GitHub pide solo
+`id-token: write`.
+
+GCP solo entrega el token si la ejecución viene del repositorio
+`byroncz/dotfiles` (nombre e id numérico) **y** del archivo `encender-vm.yml` en
+su versión de `main`. Renombrar el archivo o la rama principal exige cambiar la
+condición en `encender.tf`.
+
+El workflow usa `pull_request_target`, que corre la versión de `main`. No le
+agregues `checkout` ni ejecutes nada del PR.
+
+### Ponerlo en marcha (una sola vez)
+
+En Cloud Shell, desde `infra/gcp/`, con un clon al día:
+
+```sh
+PROJECT=devkit-dcz
+gcloud services enable iam.googleapis.com sts.googleapis.com \
+  cloudresourcemanager.googleapis.com --project="$PROJECT"
+terraform init -backend-config="bucket=$PROJECT-tfstate"
+terraform apply -var="project_id=$PROJECT"
+terraform output -raw wif_provider
+```
+
+Copia ese último valor en una **variable** del repositorio (no es un secreto),
+llamada `GCP_WIF_PROVIDER`: en GitHub, *Settings → Secrets and variables →
+Actions → Variables*, o con `gh`:
+
+```sh
+gh variable set GCP_WIF_PROVIDER -R byroncz/dotfiles \
+  --body "$(terraform output -raw wif_provider)"
+```
+
+Mientras la variable no exista, la Action sale como omitida (`skipped`).
+
+Para comprobarlo: apaga la VM, mergea un PR y mira la ejecución en la pestaña
+*Actions*. Si falla, el error está en su log; enciende la VM a mano (ver
+[Ciclo de ahorro](#ciclo-de-ahorro-apagar-y-encender)). Si pasaron más de 48
+horas desde el merge, corre `/project-status` para cerrar la card.
+
+### Comprobar que no hay llaves
+
+```sh
+# En GitHub: ningún secreto de GCP (hoy no hay ninguno).
+gh secret list -R byroncz/dotfiles
+# En el repo: ninguna llave commiteada (sin resultados).
+git grep -nE 'BEGIN [A-Z ]*PRIVATE KEY|private_key"[[:space:]]*:'
+# En GCP: ninguna llave creada por un usuario en ninguna cuenta (sin resultados).
+for sa in $(gcloud iam service-accounts list --project=devkit-dcz --format="value(email)"); do
+  gcloud iam service-accounts keys list --iam-account="$sa" \
+    --project=devkit-dcz --managed-by=user
+done
+```
+
+Para ver qué tiene dado la identidad federada:
+
+```sh
+gcloud compute instances get-iam-policy devkit --project=devkit-dcz \
+  --zone=northamerica-south1-a
+gcloud projects get-iam-policy devkit-dcz --flatten="bindings[].members" \
+  --filter="bindings.members:principalSet" \
+  --format="table(bindings.role,bindings.members)"
+```
+
+### Revocar el acceso
+
+Para cortarlo ya, desactiva el pool: no entrega tokens nuevos y los que ya
+entregó dejan de servir.
+
+```sh
+gcloud iam workload-identity-pools update devkit-github \
+  --project=devkit-dcz --location=global --disabled
+```
+
+Para reactivarlo, el mismo comando con `--no-disabled`. Para quitarlo del todo,
+borra `encender.tf` y el workflow en un PR, corre `terraform apply` y borra la
+variable (`gh variable delete GCP_WIF_PROVIDER -R byroncz/dotfiles`).
+
+GCP retiene 30 días el nombre de un pool o de un rol borrado: si los vuelves a
+crear antes en el mismo proyecto, recupéralos (`undelete`) e impórtalos.
+
 ## Respaldo de las credenciales de Claude
 
 El bucket `<proyecto>-devkit-respaldo` guarda, por proyecto devkit, los dos
@@ -180,8 +289,9 @@ PROJECT=devkit-dcz
 # En un Cloud Shell o un clon nuevo, `destroy` necesita antes el backend.
 terraform init -backend-config="bucket=$PROJECT-tfstate"
 
-# 1. Borra la VM, la regla, la subred, la red, la cuenta de servicio y el
-#    bucket de respaldo con las credenciales guardadas.
+# 1. Borra la VM, la regla, la subred, la red, la cuenta de servicio, la
+#    identidad de GitHub con sus roles y el bucket de respaldo con las
+#    credenciales guardadas.
 terraform destroy -var="project_id=$PROJECT"
 
 # 2. Desvincula la facturación: desde aquí el proyecto no puede generar cargos.
@@ -232,7 +342,8 @@ cd ~ && rm -rf "$tmp"
 ```
 
 `plan` debe decir `0 to destroy`. Lo único que puede proponer es lo que la VM
-aún no tenga: el bucket, la cuenta de servicio y su rol (`3 to add`), y sobre la
+aún no tenga: el bucket, la cuenta de servicio y su rol (3 recursos), los de
+`encender.tf` (6 recursos), y sobre la
 instancia, `service_account`, `allow_stopping_for_update` y
 `metadata.startup-script`.
 
