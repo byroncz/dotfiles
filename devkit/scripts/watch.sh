@@ -1710,6 +1710,9 @@ documentar_pr() {  # documentar_pr <num> <Clave> <head> <cuerpo del PR>
 # en draft y avisa de nuevo, que es inocuo (una línea en watch.log, nada más).
 atender_draft() {  # atender_draft <num> <Clave>
   local num=$1 key=$2 lkey="draft:$num"
+  # Mientras sea draft el bucle no atiende comentarios: el monitor no debe
+  # pedir uno (DEVKIT-288).
+  rm -f "$ESPERA_COMENTARIO_DIR/$key"
   launched "$lkey" && return 0
   mark "$lkey"
   log "PR #$num ($key) en draft; el bucle no lo toca"

@@ -2308,12 +2308,16 @@ exit 1
 FIN
 chmod +x "$DRAFT/bin/gh"
 
+mkdir -p "$DRAFT/run/esperando-comentario"
+echo 90 >"$DRAFT/run/esperando-comentario/DEVKIT-90"
 DEVKIT_RUN_DIR="$DRAFT/run" PATH="$DRAFT/bin:$PATH" DEVKIT_WATCH_BOT=bot \
   bash "$WATCH" --procesar-pr 90 https://github.com/o/r/pull/90 "DEVKIT-90 algo" "" true \
   >"$DRAFT/watch.log" 2>&1
 OUT="$DRAFT/watch.log"
 check_log "draft: primera vez, avisa una línea y no toca gh" \
   'PR #90 \(DEVKIT-90\) en draft; el bucle no lo toca'
+check_igual "draft: deja de anunciar que espera un comentario (DEVKIT-288)" no \
+  "$([ -f "$DRAFT/run/esperando-comentario/DEVKIT-90" ] && echo si || echo no)"
 
 # Segunda pasada sobre el mismo PR, todavía draft: no repite la línea.
 DEVKIT_RUN_DIR="$DRAFT/run" PATH="$DRAFT/bin:$PATH" DEVKIT_WATCH_BOT=bot \
