@@ -13,7 +13,8 @@
 #    6. Sandbox        -> restaurar desde Dropbox ANTES de sincronizar hacia
 #                         Dropbox. Un sync desde un directorio vacío borraría
 #                         el respaldo. El marcador .restored lo impide.
-#    7. Claude         -> settings y plugins por proyecto, editor VS Code.
+#    7. Claude         -> settings y plugins por proyecto. El editor VS Code
+#                         está apagado (DEVKIT-461).
 #    8. Bucles         -> sync del sandbox y vigilancia de PRs mergeados.
 #
 #  Variables (vienen de devkit.env vía compose):
@@ -313,8 +314,16 @@ fi
 # como variable de entorno (ver la entrada de Documentación "Arquitectura del
 # devkit" (Notion), sección 8.1). Sin él no se inventa un token: el editor
 # simplemente no arranca.
+#
+# DEVKIT-461: el editor se retiró del template y ya no se lanza. Su código sigue
+# aquí hasta que lo borren las cards siguientes. Con EDITOR_ACTIVO=1 vuelve a
+# arrancar; para alcanzarlo desde el Mac hay que descomentar además su puerto en
+# compose.yaml.
+EDITOR_ACTIVO=0
 VSCODE_TOKEN="$RUN_DIR/vscode-token"
-if [ -s "$VSCODE_TOKEN" ]; then
+if [ "$EDITOR_ACTIVO" != 1 ]; then
+  :
+elif [ -s "$VSCODE_TOKEN" ]; then
   # Sin volumen editor (DEVKIT-259 lo retiró): este directorio nace en cada
   # contenedor con los permisos que ya fija el Dockerfile, así que el chmod
   # es defensivo, no correctivo. Por la misma razón, los logs de
