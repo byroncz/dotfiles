@@ -50,7 +50,7 @@ repo en GitHub.
      plantilla comentada del arranque del proyecto, DEVKIT-451), `AGENTS.md`,
      `CLAUDE.md` y el `.gitignore` si lo creaste. Sin `.devkit/verify.sh` o
      `.devkit/setup.sh` en git, `task-begin.sh` rechaza la primera card por
-     archivos sin seguimiento, y un recreate del contenedor los pierde: el
+     archivos sin seguimiento, y `devkit reset-workspace` los pierde: el
      arranque no los regenera si `devkit.toml` ya existe. Mensaje `chore(<CÓDIGO>-0): registrar proyecto`; usa `-0`
      porque todavía no hay card.
    - Sube la rama, `gh pr create` y `gh pr merge --auto --squash`. Dile al
