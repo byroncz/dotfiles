@@ -1497,6 +1497,23 @@ check_igual "workspace sucio: no lanza task-start" "" \
 check_log "workspace sucio: cola-<n> espera queda en watch.log" \
   'cola-92 espera: workspace sucio'
 
+# Salvo que los cambios estén en la rama de la propia card elegida
+# (DEVKIT-380, H2 del informe sobre el PR #190): ahí se lanza, para que
+# task-begin.sh los adopte.
+git -C "$SUCIO/ws" symbolic-ref HEAD refs/heads/feat/DEVKIT-90-a-medias
+env DEVKIT_NOTION_BIN="$SUELTA/notion.sh" DEVKIT_PS_BIN="$SUELTA/ps-vacio" \
+    DEVKIT_RUN_BIN="$SUCIO/devkit-run" DEVKIT_RUN_DIR="$SUCIO/run" DEVKIT_WS="$SUCIO/ws" \
+  bash "$WATCH" --lanzar-cola 93 >"$SUCIO/watch.log" 2>&1
+check_igual "workspace sucio en la rama de la card elegida: lanza task-start" "task-start DEVKIT-90" \
+  "$(cat "$SUCIO/lanzamientos" 2>/dev/null)"
+rm -f "$SUCIO/lanzamientos"
+git -C "$SUCIO/ws" symbolic-ref HEAD refs/heads/feat/DEVKIT-900-otra
+env DEVKIT_NOTION_BIN="$SUELTA/notion.sh" DEVKIT_PS_BIN="$SUELTA/ps-vacio" \
+    DEVKIT_RUN_BIN="$SUCIO/devkit-run" DEVKIT_RUN_DIR="$SUCIO/run" DEVKIT_WS="$SUCIO/ws" \
+  bash "$WATCH" --lanzar-cola 94 >"$SUCIO/watch.log" 2>&1
+check_igual "workspace sucio en la rama de otra card: no lanza" "" \
+  "$(cat "$SUCIO/lanzamientos" 2>/dev/null)"
+
 # Cola que se vacía tras esperar (DEVKIT-269, H3): `lanzar_cola` sale en
 # silencio cuando cola.sh no devuelve nada, y el "cola-<n> espera: ..." de una
 # llamada anterior quedaba pegado en `dk --estado`. Dos llamadas en el mismo
