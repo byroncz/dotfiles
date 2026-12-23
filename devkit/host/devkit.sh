@@ -742,11 +742,13 @@ sin_comprobar() {  # sin_comprobar <qué>
 # Guiones que corren dentro del contenedor. Van en variables, fuera de todo
 # $( ), por el bash 3.2 de macOS (ver DEVKIT-265).
 VER_AGENTES='. /run/devkit/env 2>/dev/null; /opt/devkit/scripts/devkit-run.sh --agentes-vivos'
-# $1 es el código del proyecto. jq corre aquí: el Mac puede no tenerlo.
+# $1 es el código del proyecto. jq corre aquí: el Mac puede no tenerlo. Una
+# Épica queda En progreso mientras duren sus hijas, sin que nadie trabaje en
+# ella: no cuenta como card en curso.
 VER_CARDS_EN_CURSO='
 . /run/devkit/env 2>/dev/null
 salida=$(/opt/devkit/scripts/notion.sh activas "$1") || exit 1
-printf "%s" "$salida" | jq -r ".[] | select(.estado == \"En progreso\") | .clave"
+printf "%s" "$salida" | jq -r ".[] | select(.estado == \"En progreso\" and .nivel != \"Épica\") | .clave"
 '
 # Sale con 1 si hay un agente vivo o una card En progreso. --force no salta
 # ninguno de los dos cuando se comprobó que existen: borrar el workspace bajo

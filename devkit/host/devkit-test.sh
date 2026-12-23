@@ -210,11 +210,15 @@ case "${1:-}" in
           printf '4242\tDEVKIT-46\ttask-fix\n'; exit 0
         fi
         printf '%s\n' "${DEVKIT_TEST_AGENTES_VIVOS:-sin agentes vivos}"; exit 0 ;;
-      # DEVKIT-478: las cards En progreso, ya filtradas por jq en el contenedor.
+      # DEVKIT-478: corre el guion real, con su jq, contra un notion.sh falso
+      # que imprime DEVKIT_TEST_ACTIVAS. $3 es el guion y $5 el código.
       *notion.sh*activas*)
         [ "${DEVKIT_TEST_NOTION_FAIL:-0}" = 1 ] && exit 1
-        [ -z "${DEVKIT_TEST_EN_CURSO:-}" ] || printf '%s\n' "$DEVKIT_TEST_EN_CURSO"
-        exit 0 ;;
+        falso="$(dirname "$DEVKIT_TEST_LOG")/notion-falso"
+        printf '%s\n' '#!/bin/sh' 'printf "%s\n" "${DEVKIT_TEST_ACTIVAS:-[]}"' > "$falso"
+        chmod +x "$falso"
+        guion="$(printf '%s\n' "$3" | sed -e '/run\/devkit\/env/d' -e "s#/opt/devkit/scripts/notion.sh#$falso#")"
+        sh -c "$guion" sh "$5"; exit $? ;;
       # DEVKIT-478: el listado de pérdidas corre de verdad sobre el workspace.
       # $3 es el guion (`sh -c <guion> sh /workspace`).
       *"git stash list"*) sh -c "$3" sh "$DEVKIT_TEST_WS"; exit $? ;;
@@ -1495,11 +1499,19 @@ DEVKIT_TEST_AGENTES_VIVOS="$(printf '4242\tDEVKIT-46\ttask-fix')" corre reset-wo
 check        "reset: --force no salta un agente vivo" 1 "$ESTADO"
 check_docker "reset: --force con agente vivo no borra el volumen" no 'volume rm'
 
+EPICA='{"clave":"TEST-1","estado":"En progreso","nivel":"Épica"}'
+TAREA='{"clave":"TEST-7","estado":"En progreso","nivel":"Tarea"}'
 escenario_volumen
-DEVKIT_TEST_EN_CURSO=TEST-7 corre reset-workspace 0 "" --force
+DEVKIT_TEST_ACTIVAS="[$EPICA,$TAREA]" corre reset-workspace 0 "" --force
 check        "reset: card En progreso lo detiene, también con --force" 1 "$ESTADO"
 check_salida "reset: nombra la card en curso" "TEST-7"
+check        "reset: no nombra la Épica como card en curso" no \
+             "$(grep -q 'TEST-1' "$OUT" && echo si || echo no)"
 check_docker "reset: con card en curso no borra el volumen" no 'volume rm'
+
+escenario_volumen; DEVKIT_TEST_ACTIVAS="[$EPICA]" corre reset-workspace
+check        "reset: una Épica sin Tareas en curso no lo detiene" 0 "$ESTADO"
+check_docker "reset: con solo la Épica borra el volumen" si 'volume rm'
 
 escenario_volumen; DEVKIT_TEST_RESPUESTA=no corre reset-workspace
 check        "reset: sin confirmar no hace nada" 1 "$ESTADO"
