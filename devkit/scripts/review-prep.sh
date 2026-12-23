@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Pasos 1 a 5 de `pr-review` en bash (DEVKIT-93): leer el PR, encontrar el
-# marcador, comprobar el devkit-fix, delimitar el diff y, para PRs de código,
-# crear el worktree y correr ahí las comprobaciones mecánicas de la rúbrica
-# (bash -n, ruff, pytest, devkit-run.sh --test, watch-test.sh, git grep de
-# nombres viejos). Un PR de seis líneas de documentación pagó 33 turnos en
-# Opus solo en preparar y comprobar lo que este script hace en segundos y sin
-# modelo (DEVKIT-74, Épica DEVKIT-86 Contexto 4).
+# marcador, comprobar el devkit-fix, delimitar el diff, leer el resultado de CI
+# y, para PRs de código, crear el worktree y correr ahí las comprobaciones
+# mecánicas de la rúbrica (bash -n, ruff, pytest, git grep de nombres viejos).
+# Las autopruebas no corren aquí: las corre CI (DEVKIT-488). Un PR de seis
+# líneas de documentación pagó 33 turnos en Opus solo en preparar y comprobar
+# lo que este script hace en segundos y sin modelo (DEVKIT-74, Épica DEVKIT-86
+# Contexto 4).
 #
 # Uso:
 #   review-prep.sh <número de PR>
@@ -21,10 +22,12 @@
 # va en stderr, y quien llama no debe tratarlo como "nada que revisar".
 #
 # Tope por comprobación (DEVKIT-380): este script corre antes del agente, así
-# que un `pytest` o una autoprueba colgada no gasta turnos ni deja rastro,
-# solo consume el tope de la skill entera. Cada comprobación mecánica corre
-# bajo `timeout` (DEVKIT_REVIEW_CHECK_TIMEOUT, 900 s por defecto), sin
-# entrada estándar; la que lo vence queda `No verificado (humano)`.
+# que un `pytest` colgado no gasta turnos ni deja rastro, solo consume el tope
+# de la skill entera. Cada comprobación mecánica corre bajo `timeout`
+# (DEVKIT_REVIEW_CHECK_TIMEOUT, 900 s por defecto), sin entrada estándar; la
+# que lo vence queda `No verificado (humano)`. La espera de CI tiene su propio
+# tope (DEVKIT_REVIEW_CI_TIMEOUT, 1200 s; DEVKIT_REVIEW_CI_GRACIA, 180 s, si
+# no aparece ningún check).
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS="${DEVKIT_WS:-/workspace}"
@@ -36,14 +39,9 @@ UV="${DEVKIT_UV_BIN:-uv}"
 # que la autoprueba no deje worktrees de verdad.
 WORKTREE_DIR="${DEVKIT_REVIEW_WORKTREE_DIR:-/tmp}"
 CHECK_TIMEOUT="${DEVKIT_REVIEW_CHECK_TIMEOUT:-900}"
-
-# Este script corre antes de que `run_claude` arme el entorno limpio del
-# `claude -p` hijo (DEVKIT-93, H2 de la revisión del PR 67): hereda tal cual
-# lo que `watch.sh:495` exportó para su propio `--sync`. Sin anularlas, las
-# comprobaciones mecánicas de más abajo (devkit-run.sh --test, watch-test.sh)
-# ven una ronda o un modelo forzado que no es el suyo y reportan `Falla` que
-# no existen.
-unset DEVKIT_RONDA DEVKIT_MODELO_FORZADO DEVKIT_LOCK_HELD DEVKIT_LANZADOR DEVKIT_ORIGEN
+CI_TIMEOUT="${DEVKIT_REVIEW_CI_TIMEOUT:-1200}"
+CI_GRACIA="${DEVKIT_REVIEW_CI_GRACIA:-180}"
+CI_INTERVALO="${DEVKIT_REVIEW_CI_INTERVALO:-30}"
 
 err() { printf 'review-prep: %s\n' "$*" >&2; }
 
@@ -175,9 +173,130 @@ else
   done <<<"$archivos"
 fi
 
+# --- Filas de comprobación, comunes a CI y a las mecánicas -------------------
+check_ok=0
+check_fail=0
+filas=""
+agregar_fila() {  # agregar_fila <comprobación> <Verificado|Falla|No verificado (humano)> [salida]
+  local nombre=$1 resultado=$2 salida=${3:-}
+  # "No verificado" no cuenta ni como Verificado ni como Falla: la
+  # comprobación no pudo correr, y el revisor debe saberlo (H2, DEVKIT-447).
+  # Aquí la causa siempre es `(humano)`: falta la herramienta, no el permiso
+  # (DEVKIT-471).
+  case "$resultado" in
+    Verificado) check_ok=$((check_ok + 1)) ;;
+    "No verificado"*) ;;
+    *) check_fail=$((check_fail + 1)) ;;
+  esac
+  filas="$filas
+- **$nombre**: $resultado${salida:+
+\`\`\`
+$salida
+\`\`\`}"
+}
+
+# --- CI del PR (DEVKIT-488) --------------------------------------------------
+# Las autopruebas las corre CI, no este script ni el revisor: aquí solo se lee
+# el resultado, una fila por check. Aplica a todo PR, también de documentación,
+# en un repo con un workflow de `pull_request` en main o en el head (mirar los
+# dos hace que un PR que borra el workflow no se libre). CI que no corrió, no
+# terminó o no salió verde es `Falla`.
+
+# disparado_por_pr: lee un workflow por stdin y sale con 0 si `pull_request` es
+# uno de sus eventos: `on: pull_request`, las formas de lista o la clave
+# `pull_request:` dentro de `on:`. Fuera de ese bloque no cuenta
+# (`github.event.pull_request.merged`), y `pull_request_target` es otro evento:
+# corre la versión de main y no prueba el código del PR.
+disparado_por_pr() {
+  awk '
+    function es_evento(s) {
+      sub(/(^|[[:space:]])#.*/, "", s)
+      return s ~ /(^|[^A-Za-z0-9_.])pull_request([^A-Za-z0-9_.]|$)/
+    }
+    /^[[:space:]]*(#|$)/ { next }
+    /^["\047]?on["\047]?[[:space:]]*:/ {
+      en_on = 1; sangria = -1
+      resto = $0; sub(/^[^:]*:/, "", resto)
+      if (es_evento(resto)) hallado = 1
+      next
+    }
+    en_on && /^[^[:space:]-]/ { en_on = 0 }  # otra clave de primer nivel
+    en_on {
+      # Solo el primer nivel del bloque: más adentro hay filtros, no eventos.
+      n = match($0, /[^[:space:]]/)
+      if (sangria < 0) sangria = n
+      if (n == sangria && es_evento($0)) hallado = 1
+    }
+    END { exit !hallado }
+  '
+}
+
+hay_ci=""
+for rev in origin/main "$head_sha"; do
+  while IFS= read -r f; do
+    case "$f" in *.yml|*.yaml) ;; *) continue ;; esac
+    git -C "$WS" show "$rev:$f" 2>/dev/null | disparado_por_pr && hay_ci=1
+  done < <(git -C "$WS" ls-tree --name-only "$rev" .github/workflows/ 2>/dev/null)
+done
+
+# leer_checks: imprime el arreglo JSON de checks del PR, `[]` si aún no hay
+# ninguno. `gh pr checks` sale con 8 si hay pendientes, así que manda lo que
+# escribió y no su código. Sale con 1 si gh no respondió.
+leer_checks() {
+  local salida error
+  error=$(mktemp)
+  salida=$("$GH" pr checks "$numero" --json name,bucket,link 2>"$error")
+  if jq -e 'type == "array"' <<<"$salida" >/dev/null 2>&1; then
+    printf '%s\n' "$salida"
+  elif grep -qi 'no checks reported' "$error"; then
+    printf '[]\n'
+  else
+    cat "$error" >&2
+    rm -f "$error"
+    return 1
+  fi
+  rm -f "$error"
+}
+
+if [ -n "$hay_ci" ]; then
+  # Espera sin modelo: el revisor no puede usar `--watch`. Sin ningún check,
+  # basta con la gracia que tarda GitHub en registrarlos.
+  inicio_ci=$SECONDS
+  fallos_ci=0
+  while :; do
+    # Un error suelto (un 502) no tira la espera: solo tres seguidos.
+    if ! checks=$(leer_checks); then
+      fallos_ci=$((fallos_ci + 1))
+      [ "$fallos_ci" -lt 3 ] || { err "gh pr checks $numero no respondió"; exit 1; }
+      sleep "$CI_INTERVALO"
+      continue
+    fi
+    fallos_ci=0
+    total=$(jq 'length' <<<"$checks")
+    pendientes=$(jq '[.[] | select(.bucket == "pending")] | length' <<<"$checks")
+    limite_ci=$CI_TIMEOUT
+    [ "$total" -gt 0 ] || limite_ci=$CI_GRACIA
+    { [ "$total" -eq 0 ] || [ "$pendientes" -gt 0 ]; } || break
+    [ $((SECONDS - inicio_ci)) -lt "$limite_ci" ] || break
+    sleep "$CI_INTERVALO"
+  done
+  if [ "$total" -eq 0 ]; then
+    agregar_fila "CI" Falla "CI no corrió: el PR no tiene ningún check tras ${CI_GRACIA}s. Causas usuales: conflicto con main o el workflow no se dispara."
+  else
+    while IFS=$'\t' read -r nombre bucket enlace; do
+      case "$bucket" in
+        pass) agregar_fila "CI: $nombre" Verificado "$bucket $enlace" ;;
+        # Saltado no es verde: no ejecutó nada (un `if:` del job, por ejemplo).
+        skipping) agregar_fila "CI: $nombre" "No verificado (humano)" "se saltó, no ejecutó nada $enlace" ;;
+        pending) agregar_fila "CI: $nombre" Falla "no terminó en ${CI_TIMEOUT}s $enlace" ;;
+        *) agregar_fila "CI: $nombre" Falla "$bucket $enlace" ;;
+      esac
+    done < <(jq -r '.[] | [.name, .bucket, .link] | @tsv' <<<"$checks")
+  fi
+fi
+
 # --- Paso 4: worktree, solo para código --------------------------------------
 worktree=""
-resultado_mecanico=""
 if [ "$clasificacion" = codigo ]; then
   worktree="$WORKTREE_DIR/devkit-review-$numero"
   git -C "$WS" worktree remove --force "$worktree" 2>/dev/null
@@ -188,34 +307,12 @@ if [ "$clasificacion" = codigo ]; then
     exit 1
   fi
 
-  check_ok=0
-  check_fail=0
-  filas=""
-  agregar_fila() {  # agregar_fila <comprobación> <Verificado|Falla|No verificado (humano)> [salida]
-    local nombre=$1 resultado=$2 salida=${3:-}
-    # "No verificado" no cuenta ni como Verificado ni como Falla: la
-    # comprobación no pudo correr, y el revisor debe saberlo (H2, DEVKIT-447).
-    # Aquí la causa siempre es `(humano)`: falta la herramienta, no el permiso
-    # (DEVKIT-471).
-    case "$resultado" in
-      Verificado) check_ok=$((check_ok + 1)) ;;
-      "No verificado"*) ;;
-      *) check_fail=$((check_fail + 1)) ;;
-    esac
-    filas="$filas
-- **$nombre**: $resultado${salida:+
-\`\`\`
-$salida
-\`\`\`}"
-  }
-
-  # comprobar <nombre> <directorio> <autoprueba: si|no> <comando...>. La salida
-  # va a un archivo y no a `$(...)`: un proceso que la comprobación deje en
-  # segundo plano heredaría la tubería y la sustitución esperaría por él más
-  # allá del tope.
+  # comprobar <nombre> <directorio> <comando...>. La salida va a un archivo y
+  # no a `$(...)`: un proceso que la comprobación deje en segundo plano
+  # heredaría la tubería y la sustitución esperaría por él más allá del tope.
   comprobar() {
-    local nombre=$1 dir=$2 es_autoprueba=$3 tmp salida rc inicio
-    shift 3
+    local nombre=$1 dir=$2 tmp salida rc inicio
+    shift 2
     tmp=$(mktemp)
     inicio=$SECONDS
     timeout -k 10 "$CHECK_TIMEOUT" env -C "$dir" "$@" >"$tmp" 2>&1 </dev/null
@@ -229,19 +326,9 @@ $salida
 $(tail -n10 <<<"$salida")"
     elif [ "$rc" -eq 0 ]; then
       agregar_fila "$nombre" Verificado
-    elif [ "$es_autoprueba" = si ]; then
-      agregar_fila "$nombre" Falla "$(resumen_autoprueba "$salida")"
     else
       agregar_fila "$nombre" Falla "$salida"
     fi
-  }
-
-  # Para una autoprueba (devkit-run.sh --test, watch-test.sh) la salida
-  # completa en `Falla` puede ser cientos de líneas (H6 de la revisión del PR
-  # 67): se recorta a las líneas `FAIL` y las últimas diez, que es lo que
-  # hace falta para juzgar el hallazgo.
-  resumen_autoprueba() {
-    { grep -E '^FAIL ' <<<"$1"; tail -n10 <<<"$1"; } | awk '!v[$0]++'
   }
 
   # bash -n de cada .sh tocado.
@@ -263,34 +350,18 @@ $(tail -n10 <<<"$salida")"
   # ellos no recibe un "Falla" por una herramienta que no instaló.
   if [ -f "$worktree/pyproject.toml" ]; then
     if command -v "$RUFF" >/dev/null 2>&1; then
-      comprobar "ruff check ." "$worktree" no "$RUFF" check .
-      comprobar "ruff format --check ." "$worktree" no "$RUFF" format --check .
+      comprobar "ruff check ." "$worktree" "$RUFF" check .
+      comprobar "ruff format --check ." "$worktree" "$RUFF" format --check .
     else
       agregar_fila "ruff" "No verificado (humano)" "ruff no está instalado ($RUFF): el worktree trae pyproject.toml y no se pudo correr ruff check ni ruff format --check."
     fi
     if command -v "$UV" >/dev/null 2>&1 \
        && { [ -d "$worktree/tests" ] || grep -qi pytest "$worktree/pyproject.toml" 2>/dev/null; }; then
-      comprobar "uv run pytest" "$worktree" no "$UV" run pytest
+      comprobar "uv run pytest" "$worktree" "$UV" run pytest
     elif ! command -v "$UV" >/dev/null 2>&1 \
          && { [ -d "$worktree/tests" ] || grep -qi pytest "$worktree/pyproject.toml" 2>/dev/null; }; then
       agregar_fila "uv run pytest" "No verificado (humano)" "uv no está instalado ($UV): el worktree trae pruebas de Python y no se pudo correr pytest."
     fi
-  fi
-
-  # devkit-run.sh --test y watch-test.sh, solo si el diff los toca.
-  # `watch.sh` lanza su propio `--sync` en segundo plano (`&`) desde un shell
-  # no interactivo: bash ignora SIGINT para ese job y ninguna de las
-  # autopruebas que corren debajo puede reactivarlo con `trap` (H8 de la
-  # revisión del PR 67). Las pruebas "Ctrl-C en --seguir" de devkit-run.sh
-  # reportan entonces un `Falla` que no existe. `perl` sí puede restaurar la
-  # disposición por defecto antes de encadenar el `exec`, así que la bash que
-  # arranca el `--test` ya no hereda SIGINT ignorado.
-  sigint_default=(perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV')
-  if grep -qxF "devkit/scripts/devkit-run.sh" <<<"$archivos"; then
-    comprobar "devkit-run.sh --test" . si "${sigint_default[@]}" bash "$worktree/devkit/scripts/devkit-run.sh" --test
-  fi
-  if grep -qE '^devkit/scripts/watch(-test)?\.sh$' <<<"$archivos"; then
-    comprobar "watch-test.sh" . si "${sigint_default[@]}" bash "$worktree/devkit/scripts/watch-test.sh"
   fi
 
   # git grep de cada identificador que el diff renombra o borra: nombres de
@@ -344,11 +415,15 @@ $(tail -n10 <<<"$salida")"
       agregar_fila "git grep $id (renombrado o borrado)" Verificado
     fi
   done <<<"$borrados"
+fi
 
-  resultado_mecanico="Comprobaciones mecánicas ($check_ok Verificado, $check_fail Falla):$filas"
-  [ -n "$filas" ] || resultado_mecanico="Comprobaciones mecánicas: nada que ejecutar (sin .sh, sin Python, sin devkit-run.sh/watch.sh tocados, sin identificadores borrados)."
-else
-  resultado_mecanico="PR de documentación: sin worktree, sin comprobaciones mecánicas."
+resultado_mecanico="Comprobaciones mecánicas ($check_ok Verificado, $check_fail Falla):$filas"
+if [ -z "$filas" ]; then
+  if [ "$clasificacion" = codigo ]; then
+    resultado_mecanico="Comprobaciones mecánicas: nada que ejecutar (sin CI, sin .sh, sin Python, sin identificadores borrados)."
+  else
+    resultado_mecanico="PR de documentación: sin worktree, sin comprobaciones mecánicas."
+  fi
 fi
 
 # --- Card: Objetivo y Criterios, sin Notas ni Comentarios --------------------
