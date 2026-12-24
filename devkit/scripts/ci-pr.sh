@@ -176,6 +176,8 @@ esperar() {
   done
 
   imprimir_checks "$checks"
+  # Se cuenta sobre `checks`: tras recuperar `leidos`, el conteo del bucle es viejo.
+  pendientes=$(jq '[.[] | select(.bucket == "pending")] | length' <<<"$checks")
   # Un bucket desconocido cuenta como fallo: nunca se da por verde.
   rotos=$(jq '[.[] | select(.bucket | IN("pass", "skipping", "pending") | not)] | length' <<<"$checks")
   pasados=$(jq '[.[] | select(.bucket == "pass")] | length' <<<"$checks")
@@ -375,6 +377,14 @@ DOBLE
     "$([ $((SECONDS - antes)) -lt 10 ] && echo si || echo no)"
   contiene "imprime lo último que leyó" out "test: pending"
   contiene "y dice que seguían pendientes" err "siguen 1 checks pendientes"
+
+  # Una lista vacía deja el conteo en cero: manda el de los checks recuperados.
+  nuevo_caso
+  guion checks "[$(fila test pass),$(fila lint pending)]" "[]" "ERROR: HTTP 502"
+  tope=2 correr "gh falla en el tope tras una lectura vacía" 124
+  check "llegó a la consulta que falla" 3 "$(llamadas checks)"
+  contiene "recupera el pendiente" out "lint: pending"
+  contiene "y lo cuenta" err "siguen 1 checks pendientes"
 
   nuevo_caso
   guion view "ERROR: sin red"
