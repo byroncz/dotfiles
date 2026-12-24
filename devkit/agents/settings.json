@@ -33,6 +33,7 @@
       "Bash(basedpyright:*)",
       "Bash(pytest:*)",
       "Bash(bash devkit/scripts/agents-sync.sh --test:*)",
+      "Bash(bash devkit/scripts/ci-pr.sh --test:*)",
       "Bash(bash devkit/scripts/claude-respaldo.sh --test:*)",
       "Bash(bash devkit/scripts/cola.sh --test:*)",
       "Bash(bash devkit/scripts/declarar.sh --test:*)",
