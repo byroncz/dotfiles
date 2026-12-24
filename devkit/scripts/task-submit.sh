@@ -44,18 +44,23 @@
 #      ..." (DEVKIT-58, de `DEVKIT_MODEL`/`DEVKIT_EFFORT`, las que exporta
 #      `devkit-run` al `claude -p` que lanzó esta sesión). Si el diff contra
 #      `origin/main` supera 300 líneas, agrega el aviso "Diff grande: N
-#      líneas" (DEVKIT-94): no bloquea, solo lo anota para quien revisa. Crea
-#      el PR si no existe uno para la rama (en borrador si hay CI), o actualiza
-#      su cuerpo si ya existe.
+#      líneas" (DEVKIT-94): no bloquea, solo lo anota para quien revisa. Sin
+#      CI, `## Card` cierra con `Entrega: verificación local <n> s, sin CI de
+#      PR` (DEVKIT-509). Crea el PR si no existe uno para la rama (en borrador
+#      si hay CI), o actualiza su cuerpo si ya existe.
 #   8. Solo con CI: espera los checks del head recién subido con `ci-pr.sh
 #      esperar`, en esta misma llamada, y solo en verde marca el PR listo (`gh
-#      pr ready`). Si la espera no sale con 0, el PR sigue en borrador, la card
-#      sigue `En progreso` y `.devkit/pr-body.md` se conserva. Con un check en
-#      rojo (la espera sale con 1) termina con salida 2 (DEVKIT-507): la espera
-#      ya imprimió cada check fallido con su enlace y el `gh run view <id>
-#      --log-failed` para leer su log; se corrige y se repite el mismo comando,
-#      que reutiliza el PR. Cualquier otro fallo de la espera sale con 1. Sin CI
-#      no hay borrador ni espera, y lo dice en su salida.
+#      pr ready`). Antes de marcarlo, reescribe el cuerpo con la línea
+#      `Entrega: verificación local <n> s, espera de CI <m> s` al final de
+#      `## Card` (DEVKIT-509); si esa escritura falla, lo avisa y sigue: es una
+#      medida, no parte de la entrega. Si la espera no sale con 0, el PR sigue
+#      en borrador, la card sigue `En progreso` y `.devkit/pr-body.md` se
+#      conserva. Con un check en rojo (la espera sale con 1) termina con salida
+#      2 (DEVKIT-507): la espera ya imprimió cada check fallido con su enlace y
+#      el `gh run view <id> --log-failed` para leer su log; se corrige y se
+#      repite el mismo comando, que reutiliza el PR. Cualquier otro fallo de la
+#      espera sale con 1. Sin CI no hay borrador ni espera, y lo dice en su
+#      salida.
 #      El tope de la espera (DEVKIT-508) es `DEVKIT_CI_TIMEOUT` (1200 s),
 #      acotado a lo que queda de la única llamada de Bash de la skill (2100 s)
 #      menos lo ya gastado y un margen de 60 s; lo dice en su salida. Si CI no
@@ -69,7 +74,8 @@
 #      el repo no lo permite, comenta el motivo en la card y sigue: no es un
 #      fallo de este script.
 #  11. `PR` y `Estado=Revisión automática` en la card.
-#  12. Comenta en la card las dos primeras líneas de "Qué cambia".
+#  12. Comenta en la card las dos primeras líneas de "Qué cambia" y la línea
+#      "Entrega: ..." (DEVKIT-509).
 #  13. `touch /run/devkit/poke`, para que `watch.sh` no espere el resto del
 #      intervalo antes de lanzar `pr-review`.
 #  14. Borra `.devkit/pr-body.md` (vive fuera de git, en `.gitignore`).
@@ -160,10 +166,12 @@ fi
 # Bajo timeout obligatorio (DEVKIT-449): verify-run.sh impone el límite que
 # declara el proyecto (`verify_timeout`, con el tope del template) y distingue
 # un timeout de una verificación que falló; su mensaje ya sale por stderr.
+verif_inicio=$SECONDS
 if ! DEVKIT_WS="$WS" "$VERIFY_RUN"; then
   err "entrega detenida: la verificación local no pasó (el motivo, arriba); no se comitea ni se sube nada"
   exit 1
 fi
+verif_seg=$((SECONDS - verif_inicio))
 
 # El cuerpo del PR, antes de comitear y subir nada: si falta o le faltan
 # secciones, mejor fallar aquí que dejar la rama subida sin PR (H7).
@@ -254,6 +262,15 @@ if [ "$diff_lineas" -gt 300 ] 2>/dev/null; then
 
 Diff grande: $diff_lineas líneas"
 fi
+# Cuánto ocupó la VM esta entrega (DEVKIT-509), al final de "## Card". Con CI
+# la línea se completa tras la espera, y el cuerpo se reescribe entonces.
+entrega="Entrega: verificación local $verif_seg s"
+if [ "$con_ci" = 0 ]; then
+  entrega="$entrega, sin CI de PR"
+  cuerpo="$cuerpo
+
+$entrega"
+fi
 
 if [ -n "$pr_existente" ]; then
   if ! printf '%s' "$cuerpo" | (cd "$WS" && "$GH" pr edit "$pr_num" --body-file -) >/dev/null; then
@@ -291,11 +308,13 @@ if [ "$con_ci" = 1 ]; then
   # La salida de la espera (un check por línea) pasa tal cual: es el motivo. El
   # `timeout` de afuera corta un `gh` colgado, que ci-pr.sh no puede medir.
   espera_err=$(mktemp)
+  espera_inicio=$SECONDS
   espera_out=$(DEVKIT_WS="$WS" DEVKIT_GH_BIN="$GH" DEVKIT_CI_TIMEOUT="$tope" \
     DEVKIT_CI_GRACIA="$gracia" \
     timeout --kill-after=5 $((tope + ${DEVKIT_SUBMIT_CORTE:-30})) \
     "$HERE/ci-pr.sh" esperar "$pr_url" "$(git -C "$WS" rev-parse HEAD)" 2>"$espera_err")
   espera_rc=$?
+  espera_seg=$((SECONDS - espera_inicio))
   [ -z "$espera_out" ] || printf '%s\n' "$espera_out"
   cat "$espera_err" >&2
   detalle=$(sed -n 's/^ci-pr\.sh: //p' "$espera_err" | tail -1)
@@ -324,6 +343,11 @@ if [ "$con_ci" = 1 ]; then
   if [ "$espera_rc" -ne 0 ]; then
     err "CI no quedó en verde (ci-pr.sh esperar salió con $espera_rc): $pr_url sigue en borrador, $clave sigue En progreso y .devkit/pr-body.md se conserva"
     exit 1
+  fi
+  entrega="$entrega, espera de CI $espera_seg s"
+  # Antes de marcarlo listo: quien revisa ya ve el cuerpo completo.
+  if ! printf '%s\n\n%s' "$cuerpo" "$entrega" | (cd "$WS" && "$GH" pr edit "$pr_url" --body-file -) >/dev/null; then
+    err "no pude agregar \"$entrega\" al cuerpo de $pr_url; sigo, queda en el comentario de la card"
   fi
   if ! (cd "$WS" && "$GH" pr ready "$pr_url") >/dev/null; then
     err "CI en verde, pero gh pr ready falló sobre $pr_url. Repite el mismo comando"
@@ -365,7 +389,8 @@ que_cambia=$(awk '
   /^## / { activo=0 }
   activo && NF { print }
 ' "$PR_BODY_FILE" | head -2)
-"$NOTION" comentar "$id" "$que_cambia" || err "no pude comentar en $clave"
+"$NOTION" comentar "$id" "$que_cambia
+$entrega" || err "no pude comentar en $clave"
 
 # --- 13. Poke -----------------------------------------------------------------
 touch "$RUN_DIR/poke" 2>/dev/null || true

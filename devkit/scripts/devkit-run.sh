@@ -11705,6 +11705,7 @@ case "$1 $2" in
   "pr checks")
     # Un gh colgado: solo lo corta el `timeout` de task-submit.sh (DEVKIT-508).
     [ -z "${FAKE_CHECKS_COLGADO:-}" ] || exec sleep 20
+    sleep "${FAKE_CHECKS_DEMORA:-0}"
     cat "$FAKE_DIR/checks"
     if grep -q '"fail"' "$FAKE_DIR/checks"; then exit 1; else exit 0; fi ;;
   "pr ready")
@@ -11768,7 +11769,7 @@ FIN
     "$(cat "$ts_dir/set-llamadas")"
   check "task-submit (PR nuevo): comenta las dos primeras líneas de Qué cambia" \
     'card-1 Primera línea del cambio.
-Segunda línea del cambio.' "$(cat "$ts_dir/comentar-llamadas")"
+Segunda línea del cambio.' "$(grep -v '^Entrega: ' "$ts_dir/comentar-llamadas")"
   check "task-submit (PR nuevo): toca /run/devkit/poke" 1 "$([ -e "$ts_dir/run/poke" ] && echo 1 || echo 0)"
   check "task-submit (PR nuevo): borra .devkit/pr-body.md" 1 \
     "$([ -e "$ts_dir/ws/.devkit/pr-body.md" ] && echo 0 || echo 1)"
@@ -11777,6 +11778,12 @@ Segunda línea del cambio.' "$(cat "$ts_dir/comentar-llamadas")"
     "$(printf '%s' "$ts_out" | grep -c 'no tiene CI de pull request')"
   check "task-submit (sin CI): ni borrador ni espera" 0 \
     "$(grep -cE -- '--draft|^pr ready|^pr checks' "$ts_dir/llamadas-gh")"
+  # DEVKIT-509: la duración de la entrega, al final de "## Card" y en la card.
+  local ts_sin_ci='^Entrega: verificación local [0-9]+ s, sin CI de PR$'
+  check "task-submit (sin CI): el cuerpo cierra con la duración de la entrega" 1 \
+    "$(tail -n 1 "$ts_dir/cuerpo-create" | grep -cE "$ts_sin_ci")"
+  check "task-submit (sin CI): el comentario de la card trae la duración" 1 \
+    "$(grep -cE "$ts_sin_ci" "$ts_dir/comentar-llamadas")"
 
   # PR existente: no vuelve a crear, edita el mismo número.
   rm -f "$ts_dir/set-llamadas" "$ts_dir/comentar-llamadas"
@@ -11848,6 +11855,9 @@ FIN
         "$(grep -n '^## Card' "$ts_dir/cuerpo-edit" | head -1 | cut -d: -f1)" ] 2>/dev/null && echo 1 || echo 0)"
   check "task-submit (diff grande): \"Cambios requeridos\" no lo incluye" "Ninguno." \
     "$(awk '/^## Cambios requeridos/{c=1;next} /^## /{c=0} c && NF' "$ts_dir/cuerpo-edit")"
+  # La duración (DEVKIT-509) cierra "## Card" también con el aviso.
+  check "task-submit (diff grande): la duración queda al final, después del aviso" 1 \
+    "$(tail -n 1 "$ts_dir/cuerpo-edit" | grep -c '^Entrega: verificación local ')"
 
   # .devkit/verify.sh (DEVKIT-448): la verificación local es un contrato del
   # proyecto. El script registra el directorio desde el que corrió, para
@@ -12187,13 +12197,30 @@ FIN
   check "task-submit (CI verde): crea el PR en borrador" 1 \
     "$(grep -c '^pr create --draft ' "$ts_dir/llamadas-gh")"
   check "task-submit (CI verde): espera, marca listo y solo entonces entrega" \
-    "pr view,pr create,pr view,pr checks,pr ready,pr merge,notion set,notion comentar" \
+    "pr view,pr create,pr view,pr checks,pr edit,pr ready,pr merge,notion set,notion comentar" \
     "$(paste -sd, "$ts_dir/orden")"
   check "task-submit (CI verde): deja PR y Estado=Revisión automática en la card" \
     'card-1 PR=https://github.com/o/r/pull/42 Estado=Revisión automática' \
     "$(cat "$ts_dir/set-llamadas")"
   check "task-submit (CI verde): toca el poke y borra pr-body.md" "1 0" \
     "$([ -e "$ts_dir/run/poke" ] && echo 1 || echo 0) $([ -e "$ts_dir/ws/.devkit/pr-body.md" ] && echo 1 || echo 0)"
+
+  # La duración de la entrega con CI (DEVKIT-509): un verify.sh y un `gh pr
+  # checks` lentos prueban que cada número mide su tramo.
+  printf 'sleep 1\n' >"$ts_dir/ws/.devkit/verify.sh"
+  local ts_ci_base=("${ts_ci_env[@]}")
+  ts_ci_env+=(FAKE_CHECKS_DEMORA=3)
+  rm -f "$ts_dir/pr-existe" "$ts_dir/cuerpo-edit"
+  ts_ci "duración con CI" pass
+  ts_ci_env=("${ts_ci_base[@]}")
+  rm -f "$ts_dir/ws/.devkit/verify.sh"
+  local ts_con_ci='^Entrega: verificación local [1-9][0-9]* s, espera de CI ([3-9]|[1-9][0-9]+) s$'
+  check "task-submit (duración con CI): el cuerpo cierra con los dos tramos" 1 \
+    "$(tail -n 1 "$ts_dir/cuerpo-edit" | grep -cE "$ts_con_ci")"
+  check "task-submit (duración con CI): el comentario de la card la trae" 1 \
+    "$(grep -cE "$ts_con_ci" "$ts_dir/comentar-llamadas")"
+  check "task-submit (duración con CI): \"Cambios requeridos\" no la incluye" "Ninguno." \
+    "$(awk '/^## Cambios requeridos/{c=1;next} /^## /{c=0} c && NF' "$ts_dir/cuerpo-edit")"
 
   # PR que ya estaba listo (y bloqueado), con CI en rojo.
   printf '{"url":"https://github.com/o/r/pull/42","number":42,"isDraft":false,%s}' "$ts_bloqueo" >"$ts_dir/pr-existe"
@@ -12216,7 +12243,7 @@ FIN
   ts_ci "CI de nuevo en verde" pass
   check "task-submit (borrador existente): sale con 0" 0 "$ts_rc"
   check "task-submit (borrador existente): sin --undo, y devkit-resume después de ready" \
-    "pr view,pr edit,pr view,pr checks,pr ready,pr comment,pr merge,notion set,notion comentar" \
+    "pr view,pr edit,pr view,pr checks,pr edit,pr ready,pr comment,pr merge,notion set,notion comentar" \
     "$(paste -sd, "$ts_dir/orden")"
 
   # Rojo y, tras corregir, verde sobre el mismo PR (DEVKIT-507): nace en
