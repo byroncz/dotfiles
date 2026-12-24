@@ -14,6 +14,11 @@ on:
 permissions:
   contents: read
 
+# Un push nuevo cancela la corrida anterior del mismo PR, no la de otros.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   autopruebas:
     runs-on: ubuntu-latest
