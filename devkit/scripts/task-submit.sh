@@ -15,7 +15,7 @@
 # script).
 #
 # Pasos, en orden, deteniéndose con salida 1 y el error en el primero que
-# falle:
+# falle (un CI en rojo sale con 2, ver el paso 8):
 #   1. Localiza la card por Notion y verifica que está `En progreso`.
 #   2. Nada que entregar (DEVKIT-217): si la rama no tiene commits sobre
 #      `origin/main` ni cambios sin comitear, sale con 1 sin correr
@@ -49,9 +49,13 @@
 #      su cuerpo si ya existe.
 #   8. Solo con CI: espera los checks del head recién subido con `ci-pr.sh
 #      esperar`, en esta misma llamada, y solo en verde marca el PR listo (`gh
-#      pr ready`). Si la espera no sale con 0, termina con salida 1: el PR
-#      sigue en borrador, la card sigue `En progreso` y `.devkit/pr-body.md` se
-#      conserva. Sin CI no hay borrador ni espera, y lo dice en su salida.
+#      pr ready`). Si la espera no sale con 0, el PR sigue en borrador, la card
+#      sigue `En progreso` y `.devkit/pr-body.md` se conserva. Con un check en
+#      rojo (la espera sale con 1) termina con salida 2 (DEVKIT-507): la espera
+#      ya imprimió cada check fallido con su enlace y el `gh run view <id>
+#      --log-failed` para leer su log; se corrige y se repite el mismo comando,
+#      que reutiliza el PR. Cualquier otro fallo de la espera sale con 1. Sin CI
+#      no hay borrador ni espera, y lo dice en su salida.
 #   9. Si el PR ya existía y tiene un marcador devkit-block, publica
 #      devkit-resume para levantarlo (DEVKIT-288).
 #  10. Activa auto-merge (`gh pr merge --auto --squash`). GitHub lo rechaza
@@ -254,6 +258,10 @@ if [ "$con_ci" = 1 ]; then
   # La salida de la espera (un check por línea) pasa tal cual: es el motivo.
   DEVKIT_WS="$WS" DEVKIT_GH_BIN="$GH" "$HERE/ci-pr.sh" esperar "$pr_url" "$(git -C "$WS" rev-parse HEAD)"
   espera_rc=$?
+  if [ "$espera_rc" -eq 1 ]; then
+    err "CI en rojo: $pr_url sigue en borrador, $clave sigue En progreso y .devkit/pr-body.md se conserva. Lee el log de cada check fallido (arriba), corrige y repite el mismo comando"
+    exit 2
+  fi
   if [ "$espera_rc" -ne 0 ]; then
     err "CI no quedó en verde (ci-pr.sh esperar salió con $espera_rc): $pr_url sigue en borrador, $clave sigue En progreso y .devkit/pr-body.md se conserva"
     exit 1

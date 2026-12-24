@@ -64,16 +64,37 @@ que un script no puede: repasar los criterios y redactar el cuerpo del PR.
    `verify_timeout` y con el tope del template, DEVKIT-449; si no lo trae, lo
    dice y sigue), comitea, sube la rama, crea o actualiza el PR,
    activa auto-merge, deja `PR` y `Estado=Revisión automática` en la card,
-   comenta y avisa a `watch.sh`. Si algo falla, se detiene con salida 1 y el
-   error en stderr; corrígelo y vuelve a ejecutarlo.
+   comenta y avisa a `watch.sh`. Si algo falla, se detiene con salida 1 (2 si
+   es CI en rojo, ver abajo) y el error en stderr; corrígelo y vuelve a
+   ejecutarlo.
 
    Si el repo tiene CI de `pull_request` (`ci-pr.sh hay`, DEVKIT-506), el PR
    nace en borrador (o vuelve a borrador si ya estaba listo) y el script espera
    los checks en esa misma llamada, sin turnos tuyos: no consultes CI por tu
    cuenta. Solo con CI en verde marca el PR listo, activa auto-merge y toca la
-   card. Si CI no queda en verde, sale con 1 y muestra los checks: el PR sigue
-   en borrador, la card `En progreso` y `.devkit/pr-body.md` intacto. Sin CI de
-   `pull_request` no hay borrador ni espera, y el script lo dice en su salida.
+   card. Si CI no queda en verde, el PR sigue en borrador, la card `En
+   progreso` y `.devkit/pr-body.md` intacto. Sin CI de `pull_request` no hay
+   borrador ni espera, y el script lo dice en su salida.
+
+   **Salida 2: CI en rojo** (DEVKIT-507). Es trabajo tuyo, no del humano:
+   nunca preguntes.
+
+   1. Lee el log de cada check fallido con el comando que trae la salida,
+      `gh run view <id> --log-failed`. Si no lo devuelve, o el check no es de
+      Actions y solo trae enlace, parte del nombre del check y reproduce el
+      fallo en local.
+   2. Corrige la causa. No escribas `pr-body.md` de nuevo (sigue ahí) salvo que
+      la corrección cambie lo que dice.
+   3. Vuelve a ejecutar el mismo comando, con el mismo `timeout`: comitea lo
+      pendiente, lo sube, reutiliza el PR en borrador y espera los checks del
+      commit nuevo.
+
+   Al tercer rojo seguido no insistas: bloquea la card y termina. Los rojos los
+   cuentas tú; el script no guarda estado entre ejecuciones.
+
+   ```sh
+   "${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/task-block.sh" <Clave> "Qué intenté: tres entregas con CI en rojo (<check> en <enlace>; <qué corregiste>). Qué necesito: <petición concreta>"
+   ```
 
    Si el error trae una línea `verify-run: TIMEOUT:`, `.devkit/verify.sh` no falló: no terminó
    en el límite (se colgó o es más lento que `verify_timeout`). No reintentes
