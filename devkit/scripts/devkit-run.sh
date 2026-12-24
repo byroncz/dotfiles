@@ -11693,8 +11693,13 @@ echo "$1 $2" >>"$FAKE_DIR/orden"
 case "$1 $2" in
   "pr view")
     # `ci-pr.sh esperar` pide el head: el doble ya lo da por actualizado.
-    case "$*" in *headRefOid*)
-      printf '{"headRefOid":"%s"}' "$(git -C "$DEVKIT_WS" rev-parse HEAD)"; exit 0 ;;
+    case "$*" in
+      *"--json headRefOid")
+        printf '{"headRefOid":"%s"}' "$(git -C "$DEVKIT_WS" rev-parse HEAD)"; exit 0 ;;
+      *headRefOid*)
+        # task-block.sh, para el marcador devkit-block (DEVKIT-508).
+        jq -c --arg h "$(git -C "$DEVKIT_WS" rev-parse HEAD)" '. + {state: "OPEN", headRefOid: $h}' \
+          "$FAKE_DIR/pr-existe"; exit ;;
     esac
     if [ -s "$FAKE_DIR/pr-existe" ]; then cat "$FAKE_DIR/pr-existe"; exit 0; else exit 1; fi ;;
   "pr checks")
@@ -11715,14 +11720,17 @@ case "$1 $2" in
   "pr edit")
     cat >"$FAKE_DIR/cuerpo-edit"
     exit 0 ;;
-  "pr merge"|"pr comment")
+  "pr comment")
+    printf '%s\n' "$*" >>"$FAKE_DIR/pr-comentarios"; exit 0 ;;
+  "pr merge")
     exit 0 ;;
   *) exit 1 ;;
 esac
 FIN
   chmod +x "$ts_dir/gh-doble"
   local ts_env=(FAKE_DIR="$ts_dir" DEVKIT_WS="$ts_dir/ws" DEVKIT_RUN_DIR="$ts_dir/run" \
-    DEVKIT_NOTION_BIN="$ts_dir/notion-doble" DEVKIT_GH_BIN="$ts_dir/gh-doble")
+    DEVKIT_NOTION_BIN="$ts_dir/notion-doble" DEVKIT_GH_BIN="$ts_dir/gh-doble" \
+    DEVKIT_WATCH_LOG="$ts_dir/run/watch.log" DEVKIT_LOCK="$ts_dir/run/skill.lock")
 
   cat >"$ts_dir/ws/.devkit/pr-body.md" <<'FIN'
 ## Qué cambia
@@ -12159,10 +12167,12 @@ FIN
   # ts_ci <caso> <bucket del check>: una entrega nueva, con su salida completa
   # en ts_out y su código en ts_rc.
   ts_ci() {
-    rm -f "$ts_dir/set-llamadas" "$ts_dir/comentar-llamadas" "$ts_dir/run/poke"
+    rm -f "$ts_dir/set-llamadas" "$ts_dir/comentar-llamadas" "$ts_dir/run/poke" \
+      "$ts_dir/pr-comentarios"
     : >"$ts_dir/llamadas-gh"
     : >"$ts_dir/orden"
     printf '[{"name":"pruebas","bucket":"%s","link":"%s"}]' "$2" "$ts_enlace" >"$ts_dir/checks"
+    [ -z "${ts_checks_vacios:-}" ] || echo '[]' >"$ts_dir/checks"
     cp "$ts_dir/pr-body-verify.md" "$ts_dir/ws/.devkit/pr-body.md"
     echo "$1" >>"$ts_dir/ws/archivo.txt"
     ts_out=$(env "${ts_ci_env[@]}" bash "$HERE/task-submit.sh" --mensaje "feat(DEVKIT-9301): $1" 2>&1)
@@ -12229,10 +12239,71 @@ FIN
     'false card-1 PR=https://github.com/o/r/pull/42 Estado=Revisión automática' \
     "$(jq -r .isDraft "$ts_dir/pr-existe") $(cat "$ts_dir/set-llamadas")"
 
-  # Solo el rojo sale con 2: una espera sin respuesta sigue saliendo con 1.
-  ts_ci "CI sin respuesta" skipping
-  check "task-submit (espera sin respuesta): sale con 1, no con 2" 1 "$ts_rc"
-  unset -f ts_ci
+  # CI sin respuesta dentro del tope (DEVKIT-508): la card pasa a Bloqueada y
+  # el PR queda en borrador; ni el rojo ni el verde la bloquean.
+  # ts_bloqueos: llamadas de task-block.sh vistas en la card y en el PR.
+  ts_bloqueos() {
+    echo "$(cat "$ts_dir/set-llamadas" 2>/dev/null | grep -c 'Estado=Bloqueada') $(cat "$ts_dir/pr-comentarios" 2>/dev/null | grep -c 'devkit-block')"
+  }
+  # ts_bloqueada <caso> <texto del motivo>
+  ts_bloqueada() {
+    check "task-submit ($1): sale con 1" 1 "$ts_rc"
+    check "task-submit ($1): deja la card Bloqueada, sin PR ni Revisión automática" \
+      "card-1 Estado=Bloqueada" "$(cat "$ts_dir/set-llamadas")"
+    check "task-submit ($1): el motivo nombra el PR, la causa y cómo retomar" 3 \
+      "$(grep -oE "Qué intenté: .*https://github.com/o/r/pull/42 quedó en borrador|$2|Qué necesito: .*dk task-start DEVKIT-9301" "$ts_dir/comentar-llamadas" | wc -l | tr -d ' ')"
+    check "task-submit ($1): el PR sigue en borrador y con el marcador" "true 1" \
+      "$(jq -r .isDraft "$ts_dir/pr-existe") $(grep -c 'devkit-block' "$ts_dir/pr-comentarios")"
+    check "task-submit ($1): dice que no reintente" 1 \
+      "$(printf '%s' "$ts_out" | grep -c 'card bloqueada, no reintentes')"
+    check "task-submit ($1): conserva .devkit/pr-body.md y no toca el poke" "1 0" \
+      "$([ -e "$ts_dir/ws/.devkit/pr-body.md" ] && echo 1 || echo 0) $([ -e "$ts_dir/run/poke" ] && echo 1 || echo 0)"
+  }
+
+  rm -f "$ts_dir/pr-existe"
+  ts_ci "rojo sin bloqueo" fail
+  check "task-submit (CI rojo): no llama a task-block.sh" "2 0 0" "$ts_rc $(ts_bloqueos)"
+  ts_ci "verde sin bloqueo" pass
+  check "task-submit (CI verde): no llama a task-block.sh" "0 0 0" "$ts_rc $(ts_bloqueos)"
+
+  local ts_ci_previo=("${ts_ci_env[@]}")
+  rm -f "$ts_dir/pr-existe"
+  ts_ci_env+=(DEVKIT_CI_TIMEOUT=2)
+  ts_ci "tope con pendientes" pending
+  ts_bloqueada "tope con pendientes" 'seguían pendientes los checks: pruebas'
+  check "task-submit (tope con pendientes): dice qué tope usó" 1 \
+    "$(printf '%s' "$ts_out" | grep -c 'con un tope de 2 s')"
+
+  # Sin ningún check: `skipping` no sirve, hace falta la lista vacía.
+  rm -f "$ts_dir/pr-existe"
+  ts_ci_env=("${ts_ci_previo[@]}" DEVKIT_CI_GRACIA=2)
+  ts_checks_vacios=1
+  ts_ci "tope sin checks" pass
+  ts_checks_vacios=""
+  ts_bloqueada "tope sin checks" 'CI no corrió .*no tiene ningún check tras 2s'
+  check "task-submit (tope sin checks): el motivo dice dónde mirar" 1 \
+    "$(grep -c 'un conflicto con main .*Actions caído o el workflow deshabilitado' "$ts_dir/comentar-llamadas")"
+
+  # El tope nunca supera lo que queda de la llamada: 64 s menos el margen de 60.
+  rm -f "$ts_dir/pr-existe"
+  ts_ci_env=("${ts_ci_previo[@]}" DEVKIT_CI_TIMEOUT=1200 DEVKIT_SUBMIT_PRESUPUESTO=64)
+  ts_ci "tope acotado por la llamada" pending
+  check "task-submit (tope acotado): usa lo que queda, no DEVKIT_CI_TIMEOUT" 1 \
+    "$(printf '%s' "$ts_out" | grep -cE 'con un tope de [1-4] s')"
+  ts_bloqueada "tope acotado" 'seguían pendientes los checks: pruebas'
+
+  rm -f "$ts_dir/pr-existe"
+  ts_ci_env=("${ts_ci_previo[@]}" DEVKIT_SUBMIT_PRESUPUESTO=60)
+  ts_ci "sin tiempo para esperar" pass
+  ts_bloqueada "sin tiempo" 'no quedó tiempo para esperar a CI'
+  check "task-submit (sin tiempo): no consulta los checks" 0 \
+    "$(grep -c '^pr checks' "$ts_dir/llamadas-gh")"
+
+  # El presupuesto sale del mismo número que el corte de la herramienta Bash.
+  check "task-submit: el presupuesto por defecto es BASH_MAX_TIMEOUT_MS" \
+    "$(jq -r '.env.BASH_MAX_TIMEOUT_MS | tonumber / 1000' "$HERE/../agents/settings.json")" \
+    "$(sed -n 's/.*DEVKIT_SUBMIT_PRESUPUESTO:-\([0-9]*\)}.*/\1/p' "$HERE/task-submit.sh")"
+  unset -f ts_ci ts_bloqueos ts_bloqueada
   rm -rf "$ts_dir"
 
   # --- hook-post-edit.sh (DEVKIT-91) -----------------------------------------

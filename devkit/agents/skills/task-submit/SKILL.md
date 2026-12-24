@@ -66,7 +66,7 @@ que un script no puede: repasar los criterios y redactar el cuerpo del PR.
    activa auto-merge, deja `PR` y `Estado=Revisión automática` en la card,
    comenta y avisa a `watch.sh`. Si algo falla, se detiene con salida 1 (2 si
    es CI en rojo, ver abajo) y el error en stderr; corrígelo y vuelve a
-   ejecutarlo.
+   ejecutarlo, salvo que diga `card bloqueada, no reintentes`.
 
    Si el repo tiene CI de `pull_request` (`ci-pr.sh hay`, DEVKIT-506), el PR
    nace en borrador (o vuelve a borrador si ya estaba listo) y el script espera
@@ -75,6 +75,13 @@ que un script no puede: repasar los criterios y redactar el cuerpo del PR.
    card. Si CI no queda en verde, el PR sigue en borrador, la card `En
    progreso` y `.devkit/pr-body.md` intacto. Sin CI de `pull_request` no hay
    borrador ni espera, y el script lo dice en su salida.
+
+   **CI sin respuesta: card bloqueada** (DEVKIT-508). Si los checks no
+   terminan, o no aparecen, dentro del tope (la salida dice cuál usó), o no
+   queda tiempo de la llamada para esperarlos, el script bloquea la card, deja
+   el PR en borrador y sale con 1 diciendo `card bloqueada, no reintentes`. No
+   repitas el comando ni consultes CI: la sesión termina ahí. El humano retoma
+   con lo que dice el motivo.
 
    **Salida 2: CI en rojo** (DEVKIT-507). Es trabajo tuyo, no del humano:
    nunca preguntes.

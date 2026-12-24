@@ -56,6 +56,12 @@
 #      --log-failed` para leer su log; se corrige y se repite el mismo comando,
 #      que reutiliza el PR. Cualquier otro fallo de la espera sale con 1. Sin CI
 #      no hay borrador ni espera, y lo dice en su salida.
+#      El tope de la espera (DEVKIT-508) es `DEVKIT_CI_TIMEOUT` (1200 s),
+#      acotado a lo que queda de la única llamada de Bash de la skill (2100 s)
+#      menos lo ya gastado y un margen de 60 s; lo dice en su salida. Si CI no
+#      responde dentro de ese tope (la espera sale con 124), o no queda tiempo
+#      para esperar, bloquea la card con task-block.sh, deja el PR en borrador
+#      y sale con 1: una entrega en borrador nunca queda sin aviso.
 #   9. Si el PR ya existía y tiene un marcador devkit-block, publica
 #      devkit-resume para levantarlo (DEVKIT-288).
 #  10. Activa auto-merge (`gh pr merge --auto --squash`). GitHub lo rechaza
@@ -78,6 +84,17 @@ VERIFY_RUN="$HERE/verify-run.sh"
 PR_BODY_FILE="$WS/.devkit/pr-body.md"
 
 err() { printf 'task-submit: %s\n' "$*" >&2; }
+
+# bloquear_sin_ci <qué pasó> <qué necesito> (DEVKIT-508): sin respuesta de CI
+# nadie más retoma un PR en borrador, así que la card pasa a Bloqueada.
+bloquear_sin_ci() {
+  if "$HERE/task-block.sh" "$clave" "Qué intenté: entregar $clave; $pr_url quedó en borrador porque $1. Qué necesito: $2; luego mueve la card a En progreso y relanza con dk task-start $clave"; then
+    err "CI no respondió: $1. $pr_url sigue en borrador; card bloqueada, no reintentes"
+  else
+    err "CI no respondió: $1. $pr_url sigue en borrador y no pude bloquear la card"
+  fi
+  exit 1
+}
 
 mensaje="" clave_arg=""
 while [ $# -gt 0 ]; do
@@ -255,9 +272,48 @@ fi
 
 # --- 8. Esperar CI y marcar listo ---------------------------------------------
 if [ "$con_ci" = 1 ]; then
-  # La salida de la espera (un check por línea) pasa tal cual: es el motivo.
-  DEVKIT_WS="$WS" DEVKIT_GH_BIN="$GH" "$HERE/ci-pr.sh" esperar "$pr_url" "$(git -C "$WS" rev-parse HEAD)"
+  # DEVKIT-508: la skill corre este script en una sola llamada de Bash con
+  # `timeout: 2100000` (BASH_MAX_TIMEOUT_MS). Si la espera se pasa de ahí, la
+  # herramienta mata la llamada antes del bloqueo. SECONDS es lo ya gastado; el
+  # margen cubre los pasos que siguen a la espera.
+  presupuesto=${DEVKIT_SUBMIT_PRESUPUESTO:-2100}
+  restante=$((presupuesto - SECONDS - ${DEVKIT_SUBMIT_MARGEN:-60}))
+  tope=${DEVKIT_CI_TIMEOUT:-1200}
+  [ "$restante" -ge "$tope" ] || tope=$restante
+  if [ "$tope" -le 0 ]; then
+    bloquear_sin_ci "no quedó tiempo para esperar a CI: la verificación local y los pasos previos gastaron $SECONDS s de los $presupuesto s de la llamada" \
+      "revisa los checks del PR y acorta .devkit/verify.sh, que deja sin tiempo a la espera"
+  fi
+  # `ci-pr.sh esperar` aplica la gracia y el intervalo aparte del tope: también
+  # se recortan.
+  gracia=${DEVKIT_CI_GRACIA:-180}
+  [ "$tope" -ge "$gracia" ] || gracia=$tope
+  intervalo=${DEVKIT_CI_INTERVALO:-30}
+  [ "$tope" -ge "$intervalo" ] || intervalo=$tope
+  echo "task-submit: espero los checks de CI con un tope de $tope s (quedan $restante s para esperar de los $presupuesto s de la llamada)"
+  # La salida de la espera (un check por línea) pasa tal cual: es el motivo. El
+  # `timeout` de afuera corta un `gh` colgado, que ci-pr.sh no puede medir.
+  espera_err=$(mktemp)
+  espera_out=$(DEVKIT_WS="$WS" DEVKIT_GH_BIN="$GH" DEVKIT_CI_TIMEOUT="$tope" \
+    DEVKIT_CI_GRACIA="$gracia" DEVKIT_CI_INTERVALO="$intervalo" \
+    timeout --kill-after=5 $((tope + 30)) \
+    "$HERE/ci-pr.sh" esperar "$pr_url" "$(git -C "$WS" rev-parse HEAD)" 2>"$espera_err")
   espera_rc=$?
+  [ -z "$espera_out" ] || printf '%s\n' "$espera_out"
+  cat "$espera_err" >&2
+  detalle=$(sed -n 's/^ci-pr\.sh: //p' "$espera_err" | tail -1)
+  rm -f "$espera_err"
+  # 137: el `timeout` de afuera tuvo que usar SIGKILL.
+  if [ "$espera_rc" -eq 124 ] || [ "$espera_rc" -eq 137 ]; then
+    pendientes=$(printf '%s\n' "$espera_out" | sed -n 's/^\(.*\): pending .*/\1/p' | paste -sd, - | sed 's/,/, /g')
+    if [ -n "$pendientes" ]; then
+      bloquear_sin_ci "tras $tope s seguían pendientes los checks: $pendientes" \
+        "revisa en el PR por qué no terminan (Actions lento o caído, o un job colgado)"
+    fi
+    # Sin checks corta la gracia, antes que el tope: el detalle dice cuánto esperó.
+    bloquear_sin_ci "CI no corrió (${detalle:-GitHub no respondió}; tope de la espera: $tope s)" \
+      "revisa por qué CI no corrió: un conflicto con main (GitHub no dispara pull_request si el PR no se puede mergear), Actions caído o el workflow deshabilitado"
+  fi
   if [ "$espera_rc" -eq 1 ]; then
     err "CI en rojo: $pr_url sigue en borrador, $clave sigue En progreso y .devkit/pr-body.md se conserva. Lee el log de cada check fallido (arriba), corrige y repite el mismo comando"
     exit 2
