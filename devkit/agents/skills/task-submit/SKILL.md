@@ -53,9 +53,9 @@ que un script no puede: repasar los criterios y redactar el cuerpo del PR.
    ```
 
    Pide en esa llamada de Bash `timeout: 2100000` (35 min): el corte por
-   defecto de la herramienta (120 s) es más corto que `verify_timeout` y
-   mataría la entrega antes de que `verify-run.sh` pueda decir `TIMEOUT`
-   (DEVKIT-449). Solo esta llamada lleva el límite largo; el resto de los
+   defecto de la herramienta (120 s) es más corto que `verify_timeout` y que
+   la espera de CI, y mataría la entrega antes de que `verify-run.sh` pueda
+   decir `TIMEOUT` (DEVKIT-449). Solo esta llamada lleva el límite largo; el resto de los
    comandos conserva el corte corto.
 
    El mensaje es el del commit de lo pendiente, en Conventional Commits con
@@ -66,6 +66,14 @@ que un script no puede: repasar los criterios y redactar el cuerpo del PR.
    activa auto-merge, deja `PR` y `Estado=Revisión automática` en la card,
    comenta y avisa a `watch.sh`. Si algo falla, se detiene con salida 1 y el
    error en stderr; corrígelo y vuelve a ejecutarlo.
+
+   Si el repo tiene CI de `pull_request` (`ci-pr.sh hay`, DEVKIT-506), el PR
+   nace en borrador (o vuelve a borrador si ya estaba listo) y el script espera
+   los checks en esa misma llamada, sin turnos tuyos: no consultes CI por tu
+   cuenta. Solo con CI en verde marca el PR listo, activa auto-merge y toca la
+   card. Si CI no queda en verde, sale con 1 y muestra los checks: el PR sigue
+   en borrador, la card `En progreso` y `.devkit/pr-body.md` intacto. Sin CI de
+   `pull_request` no hay borrador ni espera, y el script lo dice en su salida.
 
    Si el error trae una línea `verify-run: TIMEOUT:`, `.devkit/verify.sh` no falló: no terminó
    en el límite (se colgó o es más lento que `verify_timeout`). No reintentes

@@ -224,6 +224,8 @@ agente sigue. La lista completa está en `perfil_de` (`devkit-run.sh`) más
 - Si el repo tiene un workflow de `pull_request`, `pr-review` espera a CI hasta
   `DEVKIT_REVIEW_CI_TIMEOUT` (1200 s). CI sin checks tras
   `DEVKIT_REVIEW_CI_GRACIA` (180 s), sin terminar o en rojo es `Falla`.
+- En ese repo, `task-submit` abre el PR en borrador y espera a CI hasta
+  `DEVKIT_CI_TIMEOUT` (1200 s): solo en verde lo marca listo para revisión.
 - Una skill entera se mata a los `DEVKIT_WATCH_SKILL_KILL` segundos (3600). Se
   reintenta una vez; si vuelve a morir, la card pasa a Bloqueada con el motivo.
 - Si el corte dejó cambios sin commit en la rama de la card, quedan en un
