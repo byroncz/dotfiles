@@ -37,7 +37,16 @@ esperar el merge.
 ## Retomar una card bloqueada con PR abierto
 
 Al bloquear, `task-block.sh` deja en el PR un comentario con el marcador
-`devkit-block`, y el bucle no toca ese PR hasta que alguien lo levante:
+`devkit-block`, y el bucle no toca ese PR hasta que alguien lo levante. El
+comentario dice cuál de estas dos vías aplica.
+
+Si el PR está en borrador (por ejemplo, porque CI no quedó en verde al
+entregar), el bucle no lee sus comentarios: escribe en la card qué hacer,
+muévela a En progreso y relanza con `dk task-start <Clave>`. Al volver a
+entregar, `task-submit` publica `devkit-resume` y, con CI en verde, marca el PR
+listo.
+
+Si el PR está listo para revisión:
 
 1. Mueve la card a Revisión automática y comenta en el PR qué hacer, en
    cualquier orden. El bucle lanza `task-fix` con tu comentario en el sondeo

@@ -1719,6 +1719,7 @@ env "${ciclo_env[@]}" bash "$WATCH" --block-pr 41 DEVKIT-3 https://github.com/o/
 OUT="$CICLO/block.log"
 check_log "bloqueo: línea de resumen en bash" 'task-block-41 terminado: bash :: task-block: DEVKIT-3 Bloqueada desde Revisión automática'
 check_igual "bloqueo: marcador devkit-block en el PR" 1 "$(grep -c 'devkit-block sha=d4' "$CICLO/gh/comentarios")"
+check_igual "bloqueo: PR listo, pide comentar en el PR" 1 "$(grep -c 'comenta aquí' "$CICLO/gh/comentarios")"
 check_igual "bloqueo: card a Bloqueada" "set card-3 Estado=Bloqueada" "$(grep '^set' "$N/llamadas")"
 check_igual "bloqueo: comenta el estado anterior y el motivo" "comentar card-3 Bloqueada desde Revisión automática." \
   "$(grep '^comentar' "$N/llamadas" | head -1)"
@@ -1762,6 +1763,14 @@ jq '.state = "CLOSED"' "$CICLO/gh/pr.json" >"$CICLO/gh/pr2.json" && mv "$CICLO/g
 env "${ciclo_env[@]}" bash "$HERE/task-block.sh" DEVKIT-3 "pr cerrado" >/dev/null 2>&1
 check_igual "bloqueo H3: PR cerrado, no publica el marcador" 0 \
   "$(wc -l <"$CICLO/gh/comentarios" | tr -d ' ')"
+
+# DEVKIT-506: el bucle no lee los comentarios de un PR en borrador, así que el
+# marcador remite a la card y a task-start.
+jq -nc '{number: 41, headRefOid: "a7", comments: [], state: "OPEN", isDraft: true}' >"$CICLO/gh/pr.json"
+: >"$CICLO/gh/comentarios"
+env "${ciclo_env[@]}" bash "$HERE/task-block.sh" DEVKIT-3 "CI en rojo" >/dev/null 2>&1
+check_igual "bloqueo DEVKIT-506: PR en borrador, remite a En progreso y dk task-start" "1 0" \
+  "$(grep -c 'muévela a En progreso y relanza con dk task-start DEVKIT-3' "$CICLO/gh/comentarios") $(grep -c 'comenta aquí' "$CICLO/gh/comentarios")"
 
 # DEVKIT-246, H1 de pr-review #133: sin la propiedad PR en la card todavía,
 # el marcador sale igual porque block_pr se la pasa a task-block.sh con
