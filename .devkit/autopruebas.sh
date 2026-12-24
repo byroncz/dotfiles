@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Corre todas las autopruebas del repo (DEVKIT-488). Lo usan el workflow
-# `.github/workflows/autopruebas.yml` y `.devkit/verify.sh`: la misma lista y el
-# mismo entorno en los dos lados.
+# Corre todas las autopruebas del repo (DEVKIT-488). Lo usa el workflow
+# `.github/workflows/autopruebas.yml` en cada PR. `.devkit/verify.sh` lo corre
+# en local solo como respaldo, si el repo no tiene CI de pull request
+# (DEVKIT-504): la misma lista y el mismo entorno en los dos lados.
 #
 # Uso: autopruebas.sh            corre todas
 #      autopruebas.sh --lista    solo dice cuáles correría

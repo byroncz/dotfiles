@@ -4,5 +4,6 @@ project  = "DEVKIT"
 # releases.hashicorp.com y registry.terraform.io: `terraform validate` sobre
 # infra/gcp/ (DEVKIT-456).
 domains  = ["releases.hashicorp.com", "registry.terraform.io"]
-# Las autopruebas que corre verify.sh tardan varios minutos (DEVKIT-488).
+# Sin CI de pull request, verify.sh corre las autopruebas como respaldo y
+# tardan varios minutos (DEVKIT-488, DEVKIT-504).
 verify_timeout = 1800
