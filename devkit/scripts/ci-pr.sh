@@ -4,6 +4,7 @@
 #
 # Uso:
 #   ci-pr.sh hay [<rev>...]
+#   ci-pr.sh esperar <PR> <sha>
 #   ci-pr.sh --test
 #
 # `hay` sale con 0 si algún `.yml` o `.yaml` de `.github/workflows/`, en alguna
@@ -11,8 +12,24 @@
 # `pull_request` como evento de `on:`, y con 1 si ninguno. Una revisión que no
 # existe cuenta como sin workflows. Sale con 64 si el uso es incorrecto. El
 # repo es `DEVKIT_WS` (por defecto `/workspace`).
+#
+# `esperar` (DEVKIT-505) espera en una sola llamada a que terminen los checks
+# del commit `<sha>` (completo, de 40 caracteres) del PR. No lee ningún check
+# mientras el head del PR no sea `<sha>`: tras un push, GitHub tarda unos
+# segundos en moverlo, y los checks serían los del commit anterior. Imprime una
+# línea por check (`<nombre>: <resultado> <enlace>`) y, bajo cada fallido de
+# Actions, el comando para leer su log. Sale con:
+#   0    ninguno falló ni quedó pendiente y al menos uno pasó
+#   1    alguno falló o se canceló
+#   2    `gh` falló tres consultas seguidas (su error va a stderr)
+#   64   uso incorrecto
+#   124  sin respuesta: siguen pendientes tras `DEVKIT_CI_TIMEOUT` (1200 s), el
+#        head no llegó a `<sha>` o no apareció ningún check tras
+#        `DEVKIT_CI_GRACIA` (180 s), o todos se saltaron
+# Consulta cada `DEVKIT_CI_INTERVALO` segundos (30). `gh` es `DEVKIT_GH_BIN`.
 set -u
 WS="${DEVKIT_WS:-/workspace}"
+GH="${DEVKIT_GH_BIN:-gh}"
 
 # disparado_por_pr: lee un workflow por stdin y sale con 0 si `pull_request` es
 # uno de sus eventos: `on: pull_request`, las formas de lista o la clave
@@ -54,6 +71,103 @@ hay() {
     done < <(git -C "$WS" ls-tree --name-only "$rev" .github/workflows/ 2>/dev/null)
   done
   return 1
+}
+
+# leer_head <PR> <errores>: imprime el `headRefOid` del PR. Sale con 1 si gh no
+# respondió y deja su error en <errores>.
+leer_head() {
+  local salida
+  salida=$("$GH" pr view "$1" --json headRefOid 2>"$2") || return 1
+  jq -er '.headRefOid' <<<"$salida" 2>>"$2"
+}
+
+# leer_checks <PR> <errores>: imprime el arreglo JSON de checks del PR, `[]` si
+# aún no hay ninguno. `gh pr checks` sale con 8 si hay pendientes y con 1 si
+# alguno falló, así que manda lo que imprime y no su código.
+leer_checks() {
+  local salida
+  salida=$("$GH" pr checks "$1" --json name,bucket,link 2>"$2")
+  if jq -e 'type == "array"' <<<"$salida" >/dev/null 2>&1; then
+    printf '%s\n' "$salida"
+  elif grep -qi 'no checks reported' "$2"; then
+    printf '[]\n'
+  else
+    return 1
+  fi
+}
+
+# imprimir_checks <json>: ver `esperar` en la cabecera.
+imprimir_checks() {
+  local nombre bucket enlace
+  while IFS=$'\t' read -r nombre bucket enlace; do
+    printf '%s: %s %s\n' "$nombre" "$bucket" "$enlace"
+    # Un check que no es de Actions no trae id de corrida: basta su enlace.
+    if [ "$bucket" = fail ] && [[ $enlace =~ /actions/runs/([0-9]+) ]]; then
+      printf '  gh run view %s --log-failed\n' "${BASH_REMATCH[1]}"
+    fi
+  done < <(jq -r '.[] | [.name, .bucket, .link] | @tsv' <<<"$1")
+}
+
+# esperar <PR> <sha>: ver la cabecera.
+esperar() {
+  local pr=$1 sha=$2
+  local intervalo=${DEVKIT_CI_INTERVALO:-30}
+  local timeout=${DEVKIT_CI_TIMEOUT:-1200}
+  local gracia=${DEVKIT_CI_GRACIA:-180}
+  local inicio=$SECONDS fallos=0 head checks total pendientes rotos pasados
+  cd "$WS" || return 2 # gh deduce el repo del directorio actual
+  errores=$(mktemp) || return 2 # sin `local`: el trap la lee al salir
+  trap 'rm -f "$errores"' EXIT
+
+  while :; do
+    checks="" # vacío: aún no se sabe nada del commit <sha>
+    if ! head=$(leer_head "$pr" "$errores") ||
+      { [ "$head" = "$sha" ] && ! checks=$(leer_checks "$pr" "$errores"); }; then
+      fallos=$((fallos + 1))
+      if [ "$fallos" -ge 3 ]; then
+        echo "ci-pr.sh: gh falló tres veces seguidas sobre el PR $pr:" >&2
+        cat "$errores" >&2
+        return 2
+      fi
+      sleep "$intervalo"
+      continue
+    fi
+    fallos=0
+
+    if [ "$head" != "$sha" ]; then
+      if [ $((SECONDS - inicio)) -ge "$gracia" ]; then
+        echo "ci-pr.sh: el head del PR $pr es $head y no $sha tras ${gracia}s" >&2
+        return 124
+      fi
+    else
+      total=$(jq 'length' <<<"$checks")
+      pendientes=$(jq '[.[] | select(.bucket == "pending")] | length' <<<"$checks")
+      if [ "$total" -eq 0 ]; then
+        if [ $((SECONDS - inicio)) -ge "$gracia" ]; then
+          echo "ci-pr.sh: el PR $pr no tiene ningún check tras ${gracia}s" >&2
+          return 124
+        fi
+      elif [ "$pendientes" -eq 0 ] || [ $((SECONDS - inicio)) -ge "$timeout" ]; then
+        break
+      fi
+    fi
+    sleep "$intervalo"
+  done
+
+  imprimir_checks "$checks"
+  # Un bucket desconocido cuenta como fallo: nunca se da por verde.
+  rotos=$(jq '[.[] | select(.bucket | IN("pass", "skipping", "pending") | not)] | length' <<<"$checks")
+  pasados=$(jq '[.[] | select(.bucket == "pass")] | length' <<<"$checks")
+  [ "$rotos" -eq 0 ] || return 1
+  if [ "$pendientes" -gt 0 ]; then
+    echo "ci-pr.sh: siguen $pendientes checks pendientes tras ${timeout}s" >&2
+    return 124
+  fi
+  if [ "$pasados" -eq 0 ]; then
+    echo "ci-pr.sh: todos los checks se saltaron: CI no verificó $sha" >&2
+    return 124
+  fi
+  return 0
 }
 
 run_tests() {
@@ -123,6 +237,144 @@ run_tests() {
 
   check "sin subcomando es error de uso" 64 \
     "$(DEVKIT_WS="$repo" bash "$yo" >/dev/null 2>&1; echo $?)"
+  check "esperar sin <sha> es error de uso" 64 \
+    "$(DEVKIT_WS="$repo" bash "$yo" esperar 7 >/dev/null 2>&1; echo $?)"
+
+  # --- esperar -----------------------------------------------------------------
+  # El doble de `gh` contesta la llamada n de `pr view` con `$gh_dir/view.<n>`
+  # y la de `pr checks` con `$gh_dir/checks.<n>`; agotadas, repite la última.
+  # Como el `gh` real, sale con 8 si hay pendientes y con 1 si algo falló.
+  local gh_dir="$tmp/gh" nuevo viejo actions otro tope="" gracia=""
+  cat >"$tmp/gh-doble" <<'DOBLE'
+#!/usr/bin/env bash
+tipo=$2
+n=$(($(cat "$GH_DIR/$tipo.n" 2>/dev/null || echo 0) + 1))
+echo "$n" >"$GH_DIR/$tipo.n"
+i=$n
+while [ "$i" -gt 1 ] && [ ! -f "$GH_DIR/$tipo.$i" ]; do i=$((i - 1)); done
+respuesta=$(cat "$GH_DIR/$tipo.$i")
+case "$respuesta" in
+  ERROR* | "no checks reported"*) echo "$respuesta" >&2; exit 1 ;;
+esac
+printf '%s\n' "$respuesta"
+case "$respuesta" in
+  *'"pending"'*) exit 8 ;;
+  *'"fail"'* | *'"cancel"'*) exit 1 ;;
+esac
+DOBLE
+  chmod +x "$tmp/gh-doble"
+  nuevo='{"headRefOid":"bbbb"}'
+  viejo='{"headRefOid":"aaaa"}'
+  actions="https://github.com/o/r/actions/runs/111/job/5"
+  otro="https://ci.example.com/build/9"
+  fila() { # fila <nombre> <bucket> [<enlace>]
+    printf '{"name":"%s","bucket":"%s","link":"%s"}' "$1" "$2" "${3:-$actions}"
+  }
+  guion() { # guion <view|checks> <respuesta>...: respuestas en orden
+    local tipo=$1 n=0 r
+    shift
+    for r in "$@"; do
+      n=$((n + 1))
+      printf '%s\n' "$r" >"$gh_dir/$tipo.$n"
+    done
+  }
+  nuevo_caso() { # contadores a cero y el head ya en <sha>
+    rm -rf "$tmp/gh"
+    mkdir -p "$gh_dir"
+    guion view "$nuevo"
+  }
+  # correr <nombre> <código esperado>: deja stdout en $tmp/out y stderr en
+  # $tmp/err. Los topes cortos se pasan en `tope` y `gracia`.
+  correr() {
+    DEVKIT_WS="$repo" DEVKIT_GH_BIN="$tmp/gh-doble" GH_DIR="$gh_dir" \
+      DEVKIT_CI_INTERVALO=1 DEVKIT_CI_TIMEOUT="${tope:-30}" \
+      DEVKIT_CI_GRACIA="${gracia:-30}" \
+      bash "$yo" esperar 7 bbbb >"$tmp/out" 2>"$tmp/err"
+    check "$1" "$2" "$?"
+  }
+  contiene() { # contiene <nombre> <out|err> <texto>
+    check "$1" si "$(grep -qF -- "$3" "$tmp/$2" && echo si || echo no)"
+  }
+  lineas() { wc -l <"$tmp/out" | tr -d ' '; }
+  llamadas() { cat "$gh_dir/$1.n" 2>/dev/null || echo 0; } # llamadas <view|checks>
+
+  nuevo_caso
+  guion checks "[$(fila lint pass),$(fila deploy skipping "$otro")]"
+  correr "verde con un saltado" 0
+  contiene "línea del que pasó" out "lint: pass $actions"
+  contiene "línea del saltado" out "deploy: skipping $otro"
+  check "verde sin comando de log" 2 "$(lineas)"
+
+  nuevo_caso
+  guion checks "[$(fila test fail),$(fila externo fail "$otro"),$(fila lint pass)]"
+  correr "rojo" 1
+  contiene "comando del log del fallido" out "gh run view 111 --log-failed"
+  check "un fallido que no es de Actions no trae comando" 4 "$(lineas)"
+
+  nuevo_caso
+  guion checks "[$(fila test cancel),$(fila lint pass)]"
+  correr "cancelado" 1
+
+  nuevo_caso
+  guion checks "[$(fila test pending)]" "[$(fila test pass)]"
+  correr "pendiente que termina en verde" 0
+  check "consultó hasta que terminó" 2 "$(llamadas checks)"
+
+  nuevo_caso
+  guion checks "[$(fila test fail),$(fila lint pending)]" \
+    "[$(fila test fail),$(fila lint pass)]"
+  correr "un fallido espera a los pendientes" 1
+  contiene "reporta el resultado final de todos" out "lint: pass"
+
+  nuevo_caso
+  guion checks "[$(fila test pending)]"
+  tope=2 correr "pendiente hasta el tope" 124
+  contiene "el tope imprime el pendiente" out "test: pending"
+
+  nuevo_caso
+  guion checks "[$(fila test fail),$(fila lint pending)]"
+  tope=2 correr "un fallido con pendientes en el tope" 1
+
+  nuevo_caso
+  guion checks "no checks reported on the 'x' branch"
+  gracia=2 correr "sin checks" 124
+  contiene "sin checks lo explica" err "no tiene ningún check"
+
+  nuevo_caso
+  guion checks "no checks reported on the 'x' branch" "[]" "[$(fila test pass)]"
+  correr "checks que tardan en registrarse" 0
+
+  nuevo_caso
+  guion checks "[$(fila test skipping),$(fila lint skipping)]"
+  correr "todos saltados" 124
+
+  nuevo_caso
+  guion view "$viejo" "$viejo" "$nuevo"
+  guion checks "[$(fila test pass)]"
+  correr "head que tarda en actualizarse" 0
+  check "no lee checks del commit anterior" 1 "$(llamadas checks)"
+
+  nuevo_caso
+  guion view "$viejo"
+  guion checks "[$(fila test pass)]"
+  gracia=2 correr "head que nunca llega" 124
+  check "nunca leyó los checks viejos" 0 "$(llamadas checks)"
+
+  nuevo_caso
+  guion view "ERROR: HTTP 502" "$nuevo"
+  guion checks "ERROR: HTTP 502" "[$(fila test pass)]"
+  correr "errores sueltos de gh no cortan la espera" 0
+
+  nuevo_caso
+  guion view "ERROR: sin red"
+  correr "gh caído" 2
+  contiene "gh caído deja su error en stderr" err "ERROR: sin red"
+  check "gh caído corta a la tercera" 3 "$(llamadas view)"
+
+  nuevo_caso
+  guion checks "ERROR: HTTP 500"
+  correr "solo pr checks caído" 2
+  check "pr checks caído corta a la tercera" 3 "$(llamadas checks)"
 
   rm -rf "$tmp"
   return $fail
@@ -133,7 +385,13 @@ if [ "${1:-}" = "--test" ]; then
   exit $?
 fi
 
+uso() {
+  echo "uso: ci-pr.sh hay [<rev>...] | ci-pr.sh esperar <PR> <sha>" >&2
+  exit 64
+}
+
 case "${1:-}" in
   hay) shift; hay "$@" ;;
-  *) echo "uso: ci-pr.sh hay [<rev>...]" >&2; exit 64 ;;
+  esperar) [ $# -eq 3 ] || uso; esperar "$2" "$3" ;;
+  *) uso ;;
 esac
