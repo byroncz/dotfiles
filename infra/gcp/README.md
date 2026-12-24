@@ -143,7 +143,8 @@ vuelve la cuenta a cero:
 - No hay conexiones SSH (puerto 22): sesión, `scp` o reenvío de puertos.
 - El proyecto configurado, y todo otro contenedor `dev` en marcha, responde `0`
   a `devkit-run --ocioso`: sin agentes, sin cards `En progreso` ni en `Revisión
-  automática`, y cola vacía.
+  automática`, y cola vacía. Una Épica `En progreso` no cuenta: cuentan sus
+  hijas.
 
 Si Notion o Docker no responden, el contenedor está caído o un proyecto tiene
 una versión sin `--ocioso`, la VM **no** se apaga. El motivo queda en el log:
