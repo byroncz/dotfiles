@@ -25,8 +25,10 @@
 #   64   uso incorrecto
 #   124  sin respuesta: siguen pendientes tras `DEVKIT_CI_TIMEOUT` (1200 s), el
 #        head no llegó a `<sha>` o no apareció ningún check tras
-#        `DEVKIT_CI_GRACIA` (180 s), o todos se saltaron
-# Consulta cada `DEVKIT_CI_INTERVALO` segundos (30). `gh` es `DEVKIT_GH_BIN`.
+#        `DEVKIT_CI_GRACIA` (180 s), todos se saltaron, o `gh` falló al vencer
+#        el tope sin haber leído ningún check
+# Consulta cada `DEVKIT_CI_INTERVALO` segundos (30); la última pausa se recorta
+# a lo que queda del tope. `gh` es `DEVKIT_GH_BIN`.
 set -u
 WS="${DEVKIT_WS:-/workspace}"
 GH="${DEVKIT_GH_BIN:-gh}"
@@ -108,6 +110,13 @@ imprimir_checks() {
   done < <(jq -r '.[] | [.name, .bucket, .link] | @tsv' <<<"$1")
 }
 
+# dormir <intervalo> <quedan>: pausa de un intervalo, recortada a lo que queda
+# del tope: la última consulta empieza en el tope y no después del corte externo
+# de task-submit.sh.
+dormir() {
+  if [ "$2" -gt 0 ] && [ "$2" -lt "$1" ]; then sleep "$2"; else sleep "$1"; fi
+}
+
 # esperar <PR> <sha>: ver la cabecera.
 esperar() {
   local pr=$1 sha=$2
@@ -115,6 +124,7 @@ esperar() {
   local timeout=${DEVKIT_CI_TIMEOUT:-1200}
   local gracia=${DEVKIT_CI_GRACIA:-180}
   local inicio=$SECONDS fallos=0 head checks total pendientes rotos pasados
+  local leidos="" # los últimos checks no vacíos del commit <sha>
   cd "$WS" || return 2 # gh deduce el repo del directorio actual
   errores=$(mktemp) || return 2 # sin `local`: el trap la lee al salir
   trap 'rm -f "$errores"' EXIT
@@ -129,7 +139,17 @@ esperar() {
         cat "$errores" >&2
         return 2
       fi
-      sleep "$intervalo"
+      if [ $((SECONDS - inicio)) -ge "$timeout" ]; then
+        # Sin más tiempo: vale lo último que se leyó.
+        if [ -n "$leidos" ]; then
+          checks=$leidos
+          break
+        fi
+        echo "ci-pr.sh: gh no respondió al vencer el tope de ${timeout}s sobre el PR $pr:" >&2
+        cat "$errores" >&2
+        return 124
+      fi
+      dormir "$intervalo" $((timeout - (SECONDS - inicio)))
       continue
     fi
     fallos=0
@@ -142,6 +162,7 @@ esperar() {
     else
       total=$(jq 'length' <<<"$checks")
       pendientes=$(jq '[.[] | select(.bucket == "pending")] | length' <<<"$checks")
+      [ "$total" -eq 0 ] || leidos=$checks
       if [ "$total" -eq 0 ]; then
         if [ $((SECONDS - inicio)) -ge "$gracia" ]; then
           echo "ci-pr.sh: el PR $pr no tiene ningún check tras ${gracia}s" >&2
@@ -151,10 +172,12 @@ esperar() {
         break
       fi
     fi
-    sleep "$intervalo"
+    dormir "$intervalo" $((timeout - (SECONDS - inicio)))
   done
 
   imprimir_checks "$checks"
+  # Se cuenta sobre `checks`: tras recuperar `leidos`, el conteo del bucle es viejo.
+  pendientes=$(jq '[.[] | select(.bucket == "pending")] | length' <<<"$checks")
   # Un bucket desconocido cuenta como fallo: nunca se da por verde.
   rotos=$(jq '[.[] | select(.bucket | IN("pass", "skipping", "pending") | not)] | length' <<<"$checks")
   pasados=$(jq '[.[] | select(.bucket == "pass")] | length' <<<"$checks")
@@ -244,7 +267,7 @@ run_tests() {
   # El doble de `gh` contesta la llamada n de `pr view` con `$gh_dir/view.<n>`
   # y la de `pr checks` con `$gh_dir/checks.<n>`; agotadas, repite la última.
   # Como el `gh` real, sale con 8 si hay pendientes y con 1 si algo falló.
-  local gh_dir="$tmp/gh" nuevo viejo actions otro tope="" gracia=""
+  local gh_dir="$tmp/gh" nuevo viejo actions otro tope="" gracia="" intervalo=""
   cat >"$tmp/gh-doble" <<'DOBLE'
 #!/usr/bin/env bash
 tipo=$2
@@ -284,10 +307,11 @@ DOBLE
     guion view "$nuevo"
   }
   # correr <nombre> <código esperado>: deja stdout en $tmp/out y stderr en
-  # $tmp/err. Los topes cortos se pasan en `tope` y `gracia`.
+  # $tmp/err. Los topes cortos se pasan en `tope` y `gracia`, y la pausa entre
+  # consultas (1 s) en `intervalo`.
   correr() {
     DEVKIT_WS="$repo" DEVKIT_GH_BIN="$tmp/gh-doble" GH_DIR="$gh_dir" \
-      DEVKIT_CI_INTERVALO=1 DEVKIT_CI_TIMEOUT="${tope:-30}" \
+      DEVKIT_CI_INTERVALO="${intervalo:-1}" DEVKIT_CI_TIMEOUT="${tope:-30}" \
       DEVKIT_CI_GRACIA="${gracia:-30}" \
       bash "$yo" esperar 7 bbbb >"$tmp/out" 2>"$tmp/err"
     check "$1" "$2" "$?"
@@ -334,6 +358,38 @@ DOBLE
   nuevo_caso
   guion checks "[$(fila test fail),$(fila lint pending)]"
   tope=2 correr "un fallido con pendientes en el tope" 1
+
+  # Intervalo mayor que el tope: la pausa se recorta.
+  local antes
+  nuevo_caso
+  guion checks "[$(fila test pending)]"
+  antes=$SECONDS
+  intervalo=20 tope=2 correr "intervalo mayor que el tope" 124
+  check "no duerme más allá del tope" si \
+    "$([ $((SECONDS - antes)) -lt 10 ] && echo si || echo no)"
+  check "consulta una última vez al vencer el tope" 2 "$(llamadas checks)"
+
+  nuevo_caso
+  guion checks "[$(fila test pending)]" "ERROR: HTTP 502"
+  antes=$SECONDS
+  intervalo=20 tope=2 correr "gh falla al vencer el tope" 124
+  check "tampoco tras un error duerme más allá del tope" si \
+    "$([ $((SECONDS - antes)) -lt 10 ] && echo si || echo no)"
+  contiene "imprime lo último que leyó" out "test: pending"
+  contiene "y dice que seguían pendientes" err "siguen 1 checks pendientes"
+
+  # Una lista vacía deja el conteo en cero: manda el de los checks recuperados.
+  nuevo_caso
+  guion checks "[$(fila test pass),$(fila lint pending)]" "[]" "ERROR: HTTP 502"
+  tope=2 correr "gh falla en el tope tras una lectura vacía" 124
+  check "llegó a la consulta que falla" 3 "$(llamadas checks)"
+  contiene "recupera el pendiente" out "lint: pending"
+  contiene "y lo cuenta" err "siguen 1 checks pendientes"
+
+  nuevo_caso
+  guion view "ERROR: sin red"
+  intervalo=20 tope=1 correr "gh no respondió en todo el tope" 124
+  contiene "lo explica" err "gh no respondió al vencer el tope"
 
   nuevo_caso
   guion checks "no checks reported on the 'x' branch"
