@@ -11701,11 +11701,16 @@ case "$1 $2" in
     cat "$FAKE_DIR/checks"
     if grep -q '"fail"' "$FAKE_DIR/checks"; then exit 1; else exit 0; fi ;;
   "pr ready")
+    # Como GitHub, el PR recuerda si quedó en borrador (DEVKIT-507).
+    case "$*" in *--undo*) borrador=true ;; *) borrador=false ;; esac
+    jq -c ".isDraft = $borrador" "$FAKE_DIR/pr-existe" >"$FAKE_DIR/pr-nuevo" &&
+      mv "$FAKE_DIR/pr-nuevo" "$FAKE_DIR/pr-existe"
     exit 0 ;;
   "pr create")
     cat >"$FAKE_DIR/cuerpo-create"
     echo "https://github.com/o/r/pull/42"
-    printf '{"url":"https://github.com/o/r/pull/42","number":42}' >"$FAKE_DIR/pr-existe"
+    case "$*" in *--draft*) borrador=true ;; *) borrador=false ;; esac
+    printf '{"url":"https://github.com/o/r/pull/42","number":42,"isDraft":%s}' "$borrador" >"$FAKE_DIR/pr-existe"
     exit 0 ;;
   "pr edit")
     cat >"$FAKE_DIR/cuerpo-edit"
@@ -12181,7 +12186,7 @@ FIN
   # PR que ya estaba listo (y bloqueado), con CI en rojo.
   printf '{"url":"https://github.com/o/r/pull/42","number":42,"isDraft":false,%s}' "$ts_bloqueo" >"$ts_dir/pr-existe"
   ts_ci "CI en rojo" fail
-  check "task-submit (CI rojo): sale con 1" 1 "$ts_rc"
+  check "task-submit (CI rojo): sale con 2" 2 "$ts_rc"
   check "task-submit (CI rojo): devuelve el PR a borrador antes de esperar" \
     "pr view,pr ready,pr edit,pr view,pr checks" "$(paste -sd, "$ts_dir/orden")"
   check "task-submit (CI rojo): el único ready es --undo" "pr ready 42 --undo" \
@@ -12201,6 +12206,32 @@ FIN
   check "task-submit (borrador existente): sin --undo, y devkit-resume después de ready" \
     "pr view,pr edit,pr view,pr checks,pr ready,pr comment,pr merge,notion set,notion comentar" \
     "$(paste -sd, "$ts_dir/orden")"
+
+  # Rojo y, tras corregir, verde sobre el mismo PR (DEVKIT-507): nace en
+  # borrador, sigue así en rojo y la reentrega no crea otro.
+  rm -f "$ts_dir/pr-existe"
+  ts_ci "rojo en un PR nuevo" fail
+  check "task-submit (rojo en PR nuevo): sale con 2" 2 "$ts_rc"
+  check "task-submit (rojo en PR nuevo): el PR queda en borrador" true \
+    "$(jq -r .isDraft "$ts_dir/pr-existe")"
+  check "task-submit (rojo en PR nuevo): card intacta" "0 0" \
+    "$([ -e "$ts_dir/set-llamadas" ] && echo 1 || echo 0) $([ -e "$ts_dir/comentar-llamadas" ] && echo 1 || echo 0)"
+  # ts_ci vacía llamadas-gh en cada entrega: se guardan las de la primera.
+  cp "$ts_dir/llamadas-gh" "$ts_dir/llamadas-gh-rojo"
+  ts_ci "corrección tras el rojo" pass
+  check "task-submit (verde tras rojo): sale con 0" 0 "$ts_rc"
+  check "task-submit (verde tras rojo): una sola llamada a gh pr create en las dos entregas" 1 \
+    "$(cat "$ts_dir/llamadas-gh-rojo" "$ts_dir/llamadas-gh" | grep -c '^pr create')"
+  check "task-submit (verde tras rojo): comitea la corrección y la sube" \
+    "feat(DEVKIT-9301): corrección tras el rojo $(git -C "$ts_dir/ws" rev-parse HEAD)" \
+    "$(git -C "$ts_dir/ws" log -1 --format=%s) $(git -C "$ts_dir/ws" ls-remote origin feat/DEVKIT-9301-probar-task-submit | cut -f1)"
+  check "task-submit (verde tras rojo): el PR queda listo y la card en Revisión automática" \
+    'false card-1 PR=https://github.com/o/r/pull/42 Estado=Revisión automática' \
+    "$(jq -r .isDraft "$ts_dir/pr-existe") $(cat "$ts_dir/set-llamadas")"
+
+  # Solo el rojo sale con 2: una espera sin respuesta sigue saliendo con 1.
+  ts_ci "CI sin respuesta" skipping
+  check "task-submit (espera sin respuesta): sale con 1, no con 2" 1 "$ts_rc"
   unset -f ts_ci
   rm -rf "$ts_dir"
 
