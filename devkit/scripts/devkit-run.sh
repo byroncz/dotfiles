@@ -11703,6 +11703,8 @@ case "$1 $2" in
     esac
     if [ -s "$FAKE_DIR/pr-existe" ]; then cat "$FAKE_DIR/pr-existe"; exit 0; else exit 1; fi ;;
   "pr checks")
+    # Un gh colgado: solo lo corta el `timeout` de task-submit.sh (DEVKIT-508).
+    [ -z "${FAKE_CHECKS_COLGADO:-}" ] || exec sleep 20
     cat "$FAKE_DIR/checks"
     if grep -q '"fail"' "$FAKE_DIR/checks"; then exit 1; else exit 0; fi ;;
   "pr ready")
@@ -12291,6 +12293,15 @@ FIN
   check "task-submit (tope acotado): usa lo que queda, no DEVKIT_CI_TIMEOUT" 1 \
     "$(printf '%s' "$ts_out" | grep -cE 'con un tope de [1-4] s')"
   ts_bloqueada "tope acotado" 'seguían pendientes los checks: pruebas'
+
+  # El corte externo mata la espera antes de que imprima nada: el motivo no
+  # puede afirmar que CI no corrió.
+  rm -f "$ts_dir/pr-existe"
+  ts_ci_env=("${ts_ci_previo[@]}" DEVKIT_CI_TIMEOUT=2 DEVKIT_SUBMIT_CORTE=1 FAKE_CHECKS_COLGADO=1)
+  ts_ci "corte externo" pass
+  ts_bloqueada "corte externo" 'se cortó sin respuesta de GitHub y no se sabe el estado de los checks'
+  check "task-submit (corte externo): no afirma que CI no corrió" 0 \
+    "$(grep -c 'CI no corrió' "$ts_dir/comentar-llamadas")"
 
   rm -f "$ts_dir/pr-existe"
   ts_ci_env=("${ts_ci_previo[@]}" DEVKIT_SUBMIT_PRESUPUESTO=60)

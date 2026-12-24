@@ -284,19 +284,16 @@ if [ "$con_ci" = 1 ]; then
     bloquear_sin_ci "no quedó tiempo para esperar a CI: la verificación local y los pasos previos gastaron $SECONDS s de los $presupuesto s de la llamada" \
       "revisa los checks del PR y acorta .devkit/verify.sh, que deja sin tiempo a la espera"
   fi
-  # `ci-pr.sh esperar` aplica la gracia y el intervalo aparte del tope: también
-  # se recortan.
+  # `ci-pr.sh esperar` aplica la gracia aparte del tope: también se recorta.
   gracia=${DEVKIT_CI_GRACIA:-180}
   [ "$tope" -ge "$gracia" ] || gracia=$tope
-  intervalo=${DEVKIT_CI_INTERVALO:-30}
-  [ "$tope" -ge "$intervalo" ] || intervalo=$tope
   echo "task-submit: espero los checks de CI con un tope de $tope s (quedan $restante s para esperar de los $presupuesto s de la llamada)"
   # La salida de la espera (un check por línea) pasa tal cual: es el motivo. El
   # `timeout` de afuera corta un `gh` colgado, que ci-pr.sh no puede medir.
   espera_err=$(mktemp)
   espera_out=$(DEVKIT_WS="$WS" DEVKIT_GH_BIN="$GH" DEVKIT_CI_TIMEOUT="$tope" \
-    DEVKIT_CI_GRACIA="$gracia" DEVKIT_CI_INTERVALO="$intervalo" \
-    timeout --kill-after=5 $((tope + 30)) \
+    DEVKIT_CI_GRACIA="$gracia" \
+    timeout --kill-after=5 $((tope + ${DEVKIT_SUBMIT_CORTE:-30})) \
     "$HERE/ci-pr.sh" esperar "$pr_url" "$(git -C "$WS" rev-parse HEAD)" 2>"$espera_err")
   espera_rc=$?
   [ -z "$espera_out" ] || printf '%s\n' "$espera_out"
@@ -310,8 +307,14 @@ if [ "$con_ci" = 1 ]; then
       bloquear_sin_ci "tras $tope s seguían pendientes los checks: $pendientes" \
         "revisa en el PR por qué no terminan (Actions lento o caído, o un job colgado)"
     fi
+    # Cortada por fuera o con `gh` sin responder, no se sabe si CI corrió.
+    case "$detalle" in
+      "" | "gh "*)
+        bloquear_sin_ci "la espera se cortó sin respuesta de GitHub y no se sabe el estado de los checks (${detalle:+$detalle; }tope de la espera: $tope s)" \
+          "revisa en el PR el estado de los checks y que GitHub responda" ;;
+    esac
     # Sin checks corta la gracia, antes que el tope: el detalle dice cuánto esperó.
-    bloquear_sin_ci "CI no corrió (${detalle:-GitHub no respondió}; tope de la espera: $tope s)" \
+    bloquear_sin_ci "CI no corrió ($detalle; tope de la espera: $tope s)" \
       "revisa por qué CI no corrió: un conflicto con main (GitHub no dispara pull_request si el PR no se puede mergear), Actions caído o el workflow deshabilitado"
   fi
   if [ "$espera_rc" -eq 1 ]; then
