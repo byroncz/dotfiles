@@ -37,7 +37,16 @@ esperar el merge.
 ## Retomar una card bloqueada con PR abierto
 
 Al bloquear, `task-block.sh` deja en el PR un comentario con el marcador
-`devkit-block`, y el bucle no toca ese PR hasta que alguien lo levante:
+`devkit-block`, y el bucle no toca ese PR hasta que alguien lo levante. El
+comentario dice cuál de estas dos vías aplica.
+
+Si el PR está en borrador (por ejemplo, porque CI no quedó en verde al
+entregar), el bucle no lee sus comentarios: escribe en la card qué hacer,
+muévela a En progreso y relanza con `dk task-start <Clave>`. Al volver a
+entregar, `task-submit` publica `devkit-resume` y, con CI en verde, marca el PR
+listo.
+
+Si el PR está listo para revisión:
 
 1. Mueve la card a Revisión automática y comenta en el PR qué hacer, en
    cualquier orden. El bucle lanza `task-fix` con tu comentario en el sondeo
@@ -224,6 +233,12 @@ agente sigue. La lista completa está en `perfil_de` (`devkit-run.sh`) más
 - Si el repo tiene un workflow de `pull_request`, `pr-review` espera a CI hasta
   `DEVKIT_REVIEW_CI_TIMEOUT` (1200 s). CI sin checks tras
   `DEVKIT_REVIEW_CI_GRACIA` (180 s), sin terminar o en rojo es `Falla`.
+- En ese repo, `task-submit` abre el PR en borrador y espera a CI hasta
+  `DEVKIT_CI_TIMEOUT` (1200 s): solo en verde lo marca listo para revisión.
+  Esa espera consume el tope de la skill (siguiente viñeta): con los máximos,
+  verificación (1800 s) más CI (1200 s) dejan 600 s para implementar. Un
+  proyecto con CI lento debe subir `DEVKIT_WATCH_SKILL_KILL` en su `devkit.env`
+  y correr `devkit recreate`.
 - Una skill entera se mata a los `DEVKIT_WATCH_SKILL_KILL` segundos (3600). Se
   reintenta una vez; si vuelve a morir, la card pasa a Bloqueada con el motivo.
 - Si el corte dejó cambios sin commit en la rama de la card, quedan en un

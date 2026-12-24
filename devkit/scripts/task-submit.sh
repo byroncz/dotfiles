@@ -32,25 +32,37 @@
 #      cada caso. Si no existe, no verifica nada del proyecto y lo dice en su
 #      salida. El script es código del proyecto: se revisa en el diff del PR y
 #      `dk --declarar` no lo toca.
-#   4. Comitea lo pendiente con `--mensaje` y hace push.
-#   5. Lee `.devkit/pr-body.md` (las secciones `## Qué cambia`, `## Cómo
+#   4. Comitea lo pendiente con `--mensaje`.
+#   5. Pregunta a `ci-pr.sh hay` si el repo tiene CI de pull request
+#      (DEVKIT-506). Si la tiene y la rama ya tenía un PR listo, lo devuelve a
+#      borrador (`gh pr ready --undo`) antes de subir, para que el bucle no
+#      revise un head que CI todavía no verificó.
+#   6. Sube la rama.
+#   7. Lee `.devkit/pr-body.md` (las secciones `## Qué cambia`, `## Cómo
 #      probarlo` y `## Cambios requeridos`, que escribió la skill), le agrega
 #      `## Card` con la URL de la card en Notion y la línea "Implementado con
 #      ..." (DEVKIT-58, de `DEVKIT_MODEL`/`DEVKIT_EFFORT`, las que exporta
 #      `devkit-run` al `claude -p` que lanzó esta sesión). Si el diff contra
 #      `origin/main` supera 300 líneas, agrega el aviso "Diff grande: N
 #      líneas" (DEVKIT-94): no bloquea, solo lo anota para quien revisa. Crea
-#      el PR si no existe uno para la rama, o actualiza su cuerpo si ya existe.
-#      Si ese PR tiene un marcador devkit-block, publica devkit-resume para
-#      levantarlo (DEVKIT-288).
-#   6. Activa auto-merge (`gh pr merge --auto --squash`). Si GitHub lo
-#      rechaza porque el repo no lo permite, comenta el motivo en la card y
-#      sigue: no es un fallo de este script.
-#   7. `PR` y `Estado=Revisión automática` en la card.
-#   8. Comenta en la card las dos primeras líneas de "Qué cambia".
-#   9. `touch /run/devkit/poke`, para que `watch.sh` no espere el resto del
+#      el PR si no existe uno para la rama (en borrador si hay CI), o actualiza
+#      su cuerpo si ya existe.
+#   8. Solo con CI: espera los checks del head recién subido con `ci-pr.sh
+#      esperar`, en esta misma llamada, y solo en verde marca el PR listo (`gh
+#      pr ready`). Si la espera no sale con 0, termina con salida 1: el PR
+#      sigue en borrador, la card sigue `En progreso` y `.devkit/pr-body.md` se
+#      conserva. Sin CI no hay borrador ni espera, y lo dice en su salida.
+#   9. Si el PR ya existía y tiene un marcador devkit-block, publica
+#      devkit-resume para levantarlo (DEVKIT-288).
+#  10. Activa auto-merge (`gh pr merge --auto --squash`). GitHub lo rechaza
+#      sobre un borrador, por eso va después del paso 8. Si lo rechaza porque
+#      el repo no lo permite, comenta el motivo en la card y sigue: no es un
+#      fallo de este script.
+#  11. `PR` y `Estado=Revisión automática` en la card.
+#  12. Comenta en la card las dos primeras líneas de "Qué cambia".
+#  13. `touch /run/devkit/poke`, para que `watch.sh` no espere el resto del
 #      intervalo antes de lanzar `pr-review`.
-#  10. Borra `.devkit/pr-body.md` (vive fuera de git, en `.gitignore`).
+#  14. Borra `.devkit/pr-body.md` (vive fuera de git, en `.gitignore`).
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS="${DEVKIT_WS:-/workspace}"
@@ -145,7 +157,7 @@ for encabezado in "## Qué cambia" "## Cómo probarlo" "## Cambios requeridos"; 
   }
 done
 
-# --- 4. Commit y push --------------------------------------------------------
+# --- 4. Commit ----------------------------------------------------------------
 if [ -n "$(git -C "$WS" status --porcelain 2>/dev/null)" ]; then
   # `git add -A -- . ':!.devkit/pr-body.md'` (la forma obvia de excluirlo)
   # falla con git 2.47: negar un pathspec que además está en .gitignore hace
@@ -157,6 +169,30 @@ if [ -n "$(git -C "$WS" status --porcelain 2>/dev/null)" ]; then
   git -C "$WS" reset -q -- .devkit/pr-body.md 2>/dev/null
   git -C "$WS" commit -q -m "$mensaje" || { err "git commit falló"; exit 1; }
 fi
+
+# --- 5. CI de pull request: el PR, en borrador antes de subir (DEVKIT-506) ----
+# Después del commit, para que `hay` vea un workflow que llega en esta entrega.
+DEVKIT_WS="$WS" "$HERE/ci-pr.sh" hay
+case $? in
+  0) con_ci=1 ;;
+  1) con_ci=0; echo "task-submit: el repo no tiene CI de pull request; entrego sin borrador ni espera" ;;
+  *) err "ci-pr.sh hay falló; no sé si el repo tiene CI de pull request"; exit 1 ;;
+esac
+
+pr_existente=$(cd "$WS" && "$GH" pr view "$rama" --json url,number,comments,isDraft 2>/dev/null)
+if [ -n "$pr_existente" ]; then
+  pr_url=$(jq -r .url <<<"$pr_existente")
+  pr_num=$(jq -r .number <<<"$pr_existente")
+  # Antes del push: con el PR listo, watch.sh vería el head nuevo sin verificar.
+  if [ "$con_ci" = 1 ] && [ "$(jq -r .isDraft <<<"$pr_existente")" != true ]; then
+    if ! (cd "$WS" && "$GH" pr ready "$pr_num" --undo) >/dev/null; then
+      err "gh pr ready --undo falló sobre $pr_url; no subo nada"
+      exit 1
+    fi
+  fi
+fi
+
+# --- 6. Push ------------------------------------------------------------------
 push_err=$(mktemp)
 if ! git -C "$WS" push -q origin "HEAD:$rama" 2>"$push_err"; then
   if grep -qi 'workflow.*scope' "$push_err"; then
@@ -176,7 +212,7 @@ if ! git -C "$WS" push -q origin "HEAD:$rama" 2>"$push_err"; then
 fi
 rm -f "$push_err"
 
-# --- 5. Cuerpo del PR y creación/actualización -------------------------------
+# --- 7. Cuerpo del PR y creación/actualización -------------------------------
 # Diff grande (DEVKIT-94): un aviso, no un bloqueo. `--numstat` da líneas
 # añadidas/borradas por archivo; un binario marca "-" en vez de un número,
 # se cuenta como 0 en vez de romper la suma con `awk`.
@@ -198,17 +234,41 @@ if [ "$diff_lineas" -gt 300 ] 2>/dev/null; then
 Diff grande: $diff_lineas líneas"
 fi
 
-pr_existente=$(cd "$WS" && "$GH" pr view "$rama" --json url,number,comments 2>/dev/null)
 if [ -n "$pr_existente" ]; then
-  pr_url=$(jq -r .url <<<"$pr_existente")
-  pr_num=$(jq -r .number <<<"$pr_existente")
   if ! printf '%s' "$cuerpo" | (cd "$WS" && "$GH" pr edit "$pr_num" --body-file -) >/dev/null; then
     err "gh pr edit falló sobre $pr_url"
     exit 1
   fi
-  # Entregar de nuevo levanta un bloqueo anterior (DEVKIT-288): sin este
-  # marcador, `decide` en watch.sh seguiría viendo el devkit-block y no
-  # revisaría el head nuevo hasta que alguien comentara en el PR.
+else
+  borrador=()
+  [ "$con_ci" = 1 ] && borrador=(--draft)
+  if ! pr_url=$(printf '%s' "$cuerpo" | (cd "$WS" && "$GH" pr create ${borrador[@]+"${borrador[@]}"} --base main --title "$clave $titulo" --head "$rama" --body-file -)); then
+    err "gh pr create falló"
+    exit 1
+  fi
+  pr_url=$(printf '%s' "$pr_url" | tail -1)
+fi
+
+# --- 8. Esperar CI y marcar listo ---------------------------------------------
+if [ "$con_ci" = 1 ]; then
+  # La salida de la espera (un check por línea) pasa tal cual: es el motivo.
+  DEVKIT_WS="$WS" DEVKIT_GH_BIN="$GH" "$HERE/ci-pr.sh" esperar "$pr_url" "$(git -C "$WS" rev-parse HEAD)"
+  espera_rc=$?
+  if [ "$espera_rc" -ne 0 ]; then
+    err "CI no quedó en verde (ci-pr.sh esperar salió con $espera_rc): $pr_url sigue en borrador, $clave sigue En progreso y .devkit/pr-body.md se conserva"
+    exit 1
+  fi
+  if ! (cd "$WS" && "$GH" pr ready "$pr_url") >/dev/null; then
+    err "CI en verde, pero gh pr ready falló sobre $pr_url. Repite el mismo comando"
+    exit 1
+  fi
+fi
+
+# --- 9. Levantar un bloqueo anterior ------------------------------------------
+# Entregar de nuevo levanta un bloqueo anterior (DEVKIT-288): sin este
+# marcador, `decide` en watch.sh seguiría viendo el devkit-block y no revisaría
+# el head nuevo hasta que alguien comentara en el PR.
+if [ -n "$pr_existente" ]; then
   bloqueado=$(jq -r '
     def ultimo($re): [ .comments[]? | select((.body // "") | test($re)) | .createdAt ] | max // "";
     ultimo("<!-- devkit-block sha=[0-9a-f]+ -->") > ultimo("<!-- devkit-resume sha=[0-9a-f]+ -->")
@@ -220,25 +280,19 @@ Entrega nueva de $clave sobre este PR: se levanta el bloqueo anterior y el ciclo
       exit 1
     fi
   fi
-else
-  if ! pr_url=$(printf '%s' "$cuerpo" | (cd "$WS" && "$GH" pr create --base main --title "$clave $titulo" --head "$rama" --body-file -)); then
-    err "gh pr create falló"
-    exit 1
-  fi
-  pr_url=$(printf '%s' "$pr_url" | tail -1)
 fi
 
-# --- 6. Auto-merge ------------------------------------------------------------
+# --- 10. Auto-merge -----------------------------------------------------------
 if ! (cd "$WS" && "$GH" pr merge --auto --squash "$pr_url") >/dev/null 2>&1; then
   "$NOTION" comentar "$id" "task-submit: no pude activar auto-merge en el PR; falta habilitar \"Allow auto-merge\" en el repositorio." \
     || err "no pude comentar en la card que falta Allow auto-merge"
 fi
 
-# --- 7. Card: PR y Estado -----------------------------------------------------
+# --- 11. Card: PR y Estado ----------------------------------------------------
 "$NOTION" set "$id" "PR=$pr_url" "Estado=Revisión automática" \
   || { err "no pude actualizar PR/Estado de $clave en Notion"; exit 1; }
 
-# --- 8. Comentario -------------------------------------------------------------
+# --- 12. Comentario -----------------------------------------------------------
 que_cambia=$(awk '
   $0 == "## Qué cambia" { activo=1; next }
   /^## / { activo=0 }
@@ -246,10 +300,10 @@ que_cambia=$(awk '
 ' "$PR_BODY_FILE" | head -2)
 "$NOTION" comentar "$id" "$que_cambia" || err "no pude comentar en $clave"
 
-# --- 9. Poke --------------------------------------------------------------------
+# --- 13. Poke -----------------------------------------------------------------
 touch "$RUN_DIR/poke" 2>/dev/null || true
 
-# --- 10. Limpieza ------------------------------------------------------------------
+# --- 14. Limpieza -------------------------------------------------------------
 rm -f "$PR_BODY_FILE"
 
 echo "task-submit: $clave entregada, PR $pr_url, Revisión automática"

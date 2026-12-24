@@ -68,6 +68,9 @@
 # bucle aunque falle Notion o la card no tenga la propiedad PR todavía (mismo
 # motivo que tenía `block_pr`). Sin `--pr`, se publica después de comprobar
 # que la card no esté ya Bloqueada ni Hecha, como antes de DEVKIT-246.
+#
+# Cómo retomar, según el texto del marcador, depende del PR (DEVKIT-506): en
+# borrador remite a la card y a `dk task-start`; listo, a comentar en el PR.
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS="${DEVKIT_WS:-/workspace}"
@@ -94,7 +97,7 @@ fi
 # propiedad PR de la card ya leída en $card (o, si esa variable no existe
 # todavía, la rama actual) en vez de la URL explícita.
 publicar_marcador_bloqueo() {
-  local motivo=$1 pr=${2:-} rama pr_json numero head repetido
+  local motivo=$1 pr=${2:-} rama pr_json numero head repetido retomar
   if [ -z "$pr" ] && [ -n "${card:-}" ]; then
     pr=$(jq -r '.pr // ""' <<<"$card")
   fi
@@ -105,7 +108,7 @@ publicar_marcador_bloqueo() {
     esac
   fi
   [ -n "$pr" ] || return 0
-  pr_json=$("$GH" pr view "$pr" --json number,headRefOid,comments,state 2>/dev/null) \
+  pr_json=$("$GH" pr view "$pr" --json number,headRefOid,comments,state,isDraft 2>/dev/null) \
     || { echo "task-block: no pude leer el PR $pr para el marcador devkit-block" >&2; return 0; }
   if [ "$(jq -r '.state // ""' <<<"$pr_json")" != OPEN ]; then
     echo "task-block: el PR $pr no está abierto; no se publica el marcador devkit-block"
@@ -129,9 +132,17 @@ publicar_marcador_bloqueo() {
     echo "task-block: el PR $pr ya tiene el marcador devkit-block para $head; no se repite"
     return 0
   fi
+  # DEVKIT-506: `procesar_pr` en watch.sh descarta un borrador antes de
+  # `decide`, así que un comentario en ese PR no lanza task-fix. La vía es
+  # task-start, que lee los comentarios de la card y no los del PR.
+  if [ "$(jq -r '.isDraft // false' <<<"$pr_json")" = true ]; then
+    retomar="Para retomar: este PR está en borrador y el bucle no lee sus comentarios. Escribe en la card qué hacer, muévela a En progreso y relanza con dk task-start $clave. Al volver a entregar se levanta el bloqueo y, con CI en verde, el PR queda listo."
+  else
+    retomar="Para retomar: mueve la card a Revisión automática y comenta aquí qué hacer. El bucle lanza task-fix con tu comentario y el conteo de ciclos vuelve a cero."
+  fi
   "$GH" pr comment "$numero" --body "<!-- devkit-block sha=$head -->
 $motivo. La card pasa a Bloqueada y el bucle no toca este PR hasta que decidas.
-Para retomar: mueve la card a Revisión automática y comenta aquí qué hacer. El bucle lanza task-fix con tu comentario y el conteo de ciclos vuelve a cero." >/dev/null 2>&1 \
+$retomar" >/dev/null 2>&1 \
     && echo "task-block: marcador devkit-block publicado en $pr" \
     || echo "task-block: no pude publicar el marcador devkit-block en $pr" >&2
 }

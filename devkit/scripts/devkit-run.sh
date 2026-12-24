@@ -11681,17 +11681,27 @@ FIN
 #!/usr/bin/env bash
 case "$1" in
   card) printf '{"id":"card-1","url":"https://notion.so/card1","estado":"En progreso","titulo":"Probar task-submit"}' ;;
-  set) shift; printf '%s\n' "$*" >>"$FAKE_DIR/set-llamadas" ;;
-  comentar) shift; printf '%s\n' "$*" >>"$FAKE_DIR/comentar-llamadas" ;;
+  set) shift; echo "notion set" >>"$FAKE_DIR/orden"; printf '%s\n' "$*" >>"$FAKE_DIR/set-llamadas" ;;
+  comentar) shift; echo "notion comentar" >>"$FAKE_DIR/orden"; printf '%s\n' "$*" >>"$FAKE_DIR/comentar-llamadas" ;;
 esac
 FIN
   chmod +x "$ts_dir/notion-doble"
   cat >"$ts_dir/gh-doble" <<'FIN'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE_DIR/llamadas-gh"
+echo "$1 $2" >>"$FAKE_DIR/orden"
 case "$1 $2" in
   "pr view")
+    # `ci-pr.sh esperar` pide el head: el doble ya lo da por actualizado.
+    case "$*" in *headRefOid*)
+      printf '{"headRefOid":"%s"}' "$(git -C "$DEVKIT_WS" rev-parse HEAD)"; exit 0 ;;
+    esac
     if [ -s "$FAKE_DIR/pr-existe" ]; then cat "$FAKE_DIR/pr-existe"; exit 0; else exit 1; fi ;;
+  "pr checks")
+    cat "$FAKE_DIR/checks"
+    if grep -q '"fail"' "$FAKE_DIR/checks"; then exit 1; else exit 0; fi ;;
+  "pr ready")
+    exit 0 ;;
   "pr create")
     cat >"$FAKE_DIR/cuerpo-create"
     echo "https://github.com/o/r/pull/42"
@@ -11747,6 +11757,11 @@ Segunda línea del cambio.' "$(cat "$ts_dir/comentar-llamadas")"
   check "task-submit (PR nuevo): toca /run/devkit/poke" 1 "$([ -e "$ts_dir/run/poke" ] && echo 1 || echo 0)"
   check "task-submit (PR nuevo): borra .devkit/pr-body.md" 1 \
     "$([ -e "$ts_dir/ws/.devkit/pr-body.md" ] && echo 0 || echo 1)"
+  # DEVKIT-506: este workspace no tiene workflows.
+  check "task-submit (sin CI): lo dice en su salida" 1 \
+    "$(printf '%s' "$ts_out" | grep -c 'no tiene CI de pull request')"
+  check "task-submit (sin CI): ni borrador ni espera" 0 \
+    "$(grep -cE -- '--draft|^pr ready|^pr checks' "$ts_dir/llamadas-gh")"
 
   # PR existente: no vuelve a crear, edita el mismo número.
   rm -f "$ts_dir/set-llamadas" "$ts_dir/comentar-llamadas"
@@ -12128,6 +12143,65 @@ FIN
     "$(printf '%s' "$ts_err" | grep -c 'falta .*pr-body.md')"
   check "task-submit (sin pr-body.md): no comitea" "$cabeza_previa" \
     "$(git -C "$ts_dir/ws" rev-parse HEAD)"
+
+  # Con CI de pull request (DEVKIT-506): borrador, espera y, solo en verde,
+  # PR listo. El workflow llega en la propia entrega.
+  mkdir -p "$ts_dir/ws/.github/workflows"
+  printf 'on: pull_request\n' >"$ts_dir/ws/.github/workflows/ci.yml"
+  local ts_ci_env=("${ts_env[@]}" DEVKIT_CI_INTERVALO=1 DEVKIT_CI_TIMEOUT=5 DEVKIT_CI_GRACIA=5)
+  local ts_enlace="https://github.com/o/r/actions/runs/111/job/5"
+  local ts_bloqueo='"comments":[{"body":"<!-- devkit-block sha=a1 -->","createdAt":"T01"}]'
+  # ts_ci <caso> <bucket del check>: una entrega nueva, con su salida completa
+  # en ts_out y su código en ts_rc.
+  ts_ci() {
+    rm -f "$ts_dir/set-llamadas" "$ts_dir/comentar-llamadas" "$ts_dir/run/poke"
+    : >"$ts_dir/llamadas-gh"
+    : >"$ts_dir/orden"
+    printf '[{"name":"pruebas","bucket":"%s","link":"%s"}]' "$2" "$ts_enlace" >"$ts_dir/checks"
+    cp "$ts_dir/pr-body-verify.md" "$ts_dir/ws/.devkit/pr-body.md"
+    echo "$1" >>"$ts_dir/ws/archivo.txt"
+    ts_out=$(env "${ts_ci_env[@]}" bash "$HERE/task-submit.sh" --mensaje "feat(DEVKIT-9301): $1" 2>&1)
+    ts_rc=$?
+  }
+
+  rm -f "$ts_dir/pr-existe"
+  ts_ci "CI en verde" pass
+  check "task-submit (CI verde): sale con 0" 0 "$ts_rc"
+  check "task-submit (CI verde): crea el PR en borrador" 1 \
+    "$(grep -c '^pr create --draft ' "$ts_dir/llamadas-gh")"
+  check "task-submit (CI verde): espera, marca listo y solo entonces entrega" \
+    "pr view,pr create,pr view,pr checks,pr ready,pr merge,notion set,notion comentar" \
+    "$(paste -sd, "$ts_dir/orden")"
+  check "task-submit (CI verde): deja PR y Estado=Revisión automática en la card" \
+    'card-1 PR=https://github.com/o/r/pull/42 Estado=Revisión automática' \
+    "$(cat "$ts_dir/set-llamadas")"
+  check "task-submit (CI verde): toca el poke y borra pr-body.md" "1 0" \
+    "$([ -e "$ts_dir/run/poke" ] && echo 1 || echo 0) $([ -e "$ts_dir/ws/.devkit/pr-body.md" ] && echo 1 || echo 0)"
+
+  # PR que ya estaba listo (y bloqueado), con CI en rojo.
+  printf '{"url":"https://github.com/o/r/pull/42","number":42,"isDraft":false,%s}' "$ts_bloqueo" >"$ts_dir/pr-existe"
+  ts_ci "CI en rojo" fail
+  check "task-submit (CI rojo): sale con 1" 1 "$ts_rc"
+  check "task-submit (CI rojo): devuelve el PR a borrador antes de esperar" \
+    "pr view,pr ready,pr edit,pr view,pr checks" "$(paste -sd, "$ts_dir/orden")"
+  check "task-submit (CI rojo): el único ready es --undo" "pr ready 42 --undo" \
+    "$(grep '^pr ready' "$ts_dir/llamadas-gh")"
+  check "task-submit (CI rojo): muestra la salida de la espera" 2 \
+    "$(printf '%s' "$ts_out" | grep -cE "^pruebas: fail $ts_enlace|gh run view 111 --log-failed")"
+  check "task-submit (CI rojo): no toca la card ni el poke" "0 0 0" \
+    "$([ -e "$ts_dir/set-llamadas" ] && echo 1 || echo 0) $([ -e "$ts_dir/comentar-llamadas" ] && echo 1 || echo 0) $([ -e "$ts_dir/run/poke" ] && echo 1 || echo 0)"
+  check "task-submit (CI rojo): conserva .devkit/pr-body.md" 1 \
+    "$([ -e "$ts_dir/ws/.devkit/pr-body.md" ] && echo 1 || echo 0)"
+
+  # Reentrega sobre ese borrador, ya en verde: no repite --undo y levanta el
+  # bloqueo después de marcarlo listo.
+  printf '{"url":"https://github.com/o/r/pull/42","number":42,"isDraft":true,%s}' "$ts_bloqueo" >"$ts_dir/pr-existe"
+  ts_ci "CI de nuevo en verde" pass
+  check "task-submit (borrador existente): sale con 0" 0 "$ts_rc"
+  check "task-submit (borrador existente): sin --undo, y devkit-resume después de ready" \
+    "pr view,pr edit,pr view,pr checks,pr ready,pr comment,pr merge,notion set,notion comentar" \
+    "$(paste -sd, "$ts_dir/orden")"
+  unset -f ts_ci
   rm -rf "$ts_dir"
 
   # --- hook-post-edit.sh (DEVKIT-91) -----------------------------------------
