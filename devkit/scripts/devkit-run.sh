@@ -92,7 +92,8 @@
 #     ¿Se puede apagar la máquina? (DEVKIT-459). Responde con el código de
 #     salida y una sola línea con el porqué:
 #       0  ocioso: sin agentes vivos, sin cards En progreso ni en Revisión
-#          automática, y cola vacía.
+#          automática, y cola vacía. Una Épica En progreso no cuenta: cuentan
+#          sus hijas (DEVKIT-511).
 #       1  hay trabajo: un agente vivo, una card en vuelo sin agente (atascada)
 #          o una card en cola.
 #       2  no se pudo saber (Notion o `ps` no respondieron).
@@ -11278,8 +11279,35 @@ FIN
   done
 
   oc_limpiar
-  echo '[{"clave":"DEVKIT-60","estado":"En progreso","nivel":"Épica"}]' >"$oc/activas.json"; oc_correr
-  check "--ocioso: una Épica En progreso tampoco deja apagar" 1 "$oc_rc"
+  echo '[{"clave":"DEVKIT-70","estado":"En progreso"}]' >"$oc/activas.json"; oc_correr
+  check "--ocioso: una card en vuelo sin Nivel tampoco deja apagar" 1 "$oc_rc"
+
+  # DEVKIT-511, el caso medido: la Épica sigue En progreso, unas hijas esperan
+  # el merge y las demás dependen de ellas. Nadie trabaja.
+  local oc_en_curso='{"clave":"DEVKIT-60","estado":"En progreso","nivel":"Épica"}'
+  local oc_por_mergear='{"id":"card-91","clave":"DEVKIT-91","estado":"Lista para merge","nivel":"Tarea","agente":"claude","depende":[]}'
+  local oc_retenida='{"id":"card-92","clave":"DEVKIT-92","estado":"Lista","nivel":"Tarea","agente":"claude","depende":["card-91"]}'
+  oc_con_hijas() {  # oc_con_hijas <hija>...; la Épica En progreso y sus hijas
+    local IFS=,
+    oc_limpiar
+    echo "[$oc_en_curso,$*]" >"$oc/activas.json"
+    echo "[$*]" >"$oc/hijas.json"
+    echo '{"id":"epica-60","clave":"DEVKIT-60","estado":"En progreso","nivel":"Épica"}' >"$oc/card.json"
+    echo "$oc_por_mergear" >"$oc/pagina.json"
+  }
+  oc_con_hijas "$oc_por_mergear" "$oc_retenida"; oc_correr
+  check "--ocioso: Épica En progreso con hijas por mergear y retenidas sale 0" \
+    "0 $oc_nada" "$oc_rc $oc_salida"
+  # Sin la dependencia la misma hija es trabajo: el caso de arriba no sale 0
+  # porque las hijas no se lean.
+  oc_con_hijas "$oc_por_mergear" "${oc_retenida/'["card-91"]'/'[]'}"; oc_correr
+  check "--ocioso: Épica En progreso con una hija ejecutable en Lista sale 1" \
+    "1 hay trabajo: en cola DEVKIT-92 (Lista)" "$oc_rc $oc_salida"
+  for oc_estado in "En progreso" "Revisión automática"; do
+    oc_con_hijas "${oc_por_mergear/Lista para merge/$oc_estado}" "$oc_retenida"; oc_correr
+    check "--ocioso: Épica con una hija en $oc_estado nombra la hija, no la Épica" \
+      "1 hay trabajo atascado, sin agente vivo: DEVKIT-91 está en $oc_estado" "$oc_rc $oc_salida"
+  done
 
   oc_limpiar
   echo '[{"clave":"DEVKIT-61","estado":"Lista para merge","nivel":"Tarea"},

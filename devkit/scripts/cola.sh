@@ -15,9 +15,9 @@
 #                    qué trabajo hay, sin mover ninguna card (lo usa
 #                    `devkit-run --ocioso`, DEVKIT-459). Una línea por card:
 #                    `vuelo<TAB>Clave<TAB>Estado` por cada una En progreso o en
-#                    Revisión automática; sin ninguna, `cola<TAB>Clave<TAB>
-#                    Estado` de la siguiente; sin nada, `nada`. Sale con 1 si
-#                    no pudo consultar Notion
+#                    Revisión automática, salvo las Épicas (DEVKIT-511); sin
+#                    ninguna, `cola<TAB>Clave<TAB>Estado` de la siguiente; sin
+#                    nada, `nada`. Sale con 1 si no pudo consultar Notion
 #   cola.sh --test   autoprueba con fixtures, sin red
 #
 # Orden fijo, hasta cuatro grupos (DEVKIT-128: Backlog se drena siempre que
@@ -544,12 +544,15 @@ modo_siguiente() {
 
 # La pregunta de `devkit-run --ocioso` (DEVKIT-459): ¿queda trabajo? A
 # diferencia de `modo_siguiente` no muta nada -una card de Backlog se informa,
-# no se toma- y cuenta como trabajo cualquier card En progreso o en Revisión
-# automática, sea cual sea su Nivel: ahí puede haber una card varada, con su
-# agente muerto. Con la cola vacía todavía cuentan las hijas en Backlog de una
-# Épica en Lista: ningún grupo las toma, pero `arrastrar_hijas` de watch.sh las
-# pasa a Lista en su siguiente pasada. Un fallo de lectura que dejó una card
-# fuera de la cola nunca responde `nada`.
+# no se toma- y cuenta como trabajo toda card En progreso o en Revisión
+# automática que no sea Épica: ahí puede haber una card varada, con su agente
+# muerto. Una Épica sigue En progreso hasta que cierra su última hija, aunque
+# nadie trabaje (DEVKIT-511); su trabajo real es una hija, que cuenta sola. Una
+# card sin Nivel sí cuenta: ante la duda no se apaga. Con la cola vacía todavía
+# cuentan las hijas en Backlog de una Épica en Lista o En progreso: ningún
+# grupo las toma, pero `arrastrar_hijas` de watch.sh las pasa a Lista en su
+# siguiente pasada. Un fallo de lectura que dejó una card fuera de la cola
+# nunca responde `nada`.
 modo_pendiente() {
   local codigo activas vuelo cola ilegibles item rc
   iniciar_cache
@@ -557,7 +560,7 @@ modo_pendiente() {
   [ -n "$codigo" ] || { err "no encuentro \"project\" en $WS/.devkit/devkit.toml"; exit 1; }
   activas=$("$NOTION" activas "$codigo" 2>&1) || { err "no pude leer Notion: $activas"; exit 1; }
   vuelo=$(jq -er 'if type != "array" then error("no es una lista") else
-      [.[] | select(.estado == "En progreso" or .estado == "Revisión automática")
+      [.[] | select((.estado == "En progreso" or .estado == "Revisión automática") and .nivel != "Épica")
        | "vuelo\t\(.clave)\t\(.estado)"] | join("\n") end' <<<"$activas" 2>/dev/null) ||
     { err "respuesta de Notion ilegible (activas): $activas"; exit 1; }
   if [ -n "$vuelo" ]; then printf '%s\n' "$vuelo"; return 0; fi
