@@ -66,7 +66,8 @@ comprobar "apagado: instala el script tal cual" cmp "$aqui/apagado.sh" "$raiz/us
 comprobar "apagado: el script queda ejecutable" test -x "$raiz/usr/local/sbin/devkit-apagado"
 comprobar "apagado: el servicio lleva el proyecto" \
   grep -qx 'Environment=DEVKIT_PROJECT=p' "$raiz/etc/systemd/system/devkit-apagado.service"
-comprobar "apagado: nace con 2 lecturas" grep -qx 'DEVKIT_APAGADO_LECTURAS=2' "$conf"
+sin_valores() { ! grep -q '^DEVKIT_' "$conf"; }
+comprobar "apagado: nace sin fijar valores" sin_valores
 comprobar "apagado: cada 5 minutos por defecto" grep -qx 'OnUnitActiveSec=5min' "$timer"
 comprobar "apagado: activa el temporizador" grep -qx 'restart devkit-apagado.timer' "$tmp/systemctl"
 
@@ -74,6 +75,62 @@ printf 'DEVKIT_APAGADO=off\nDEVKIT_APAGADO_MINUTOS=12\n' > "$conf"
 caso "con configuración propia: arranca igual" "" 0 "devkit up p"
 comprobar "apagado: no pisa la configuración" grep -qx 'DEVKIT_APAGADO=off' "$conf"
 comprobar "apagado: respeta el intervalo" grep -qx 'OnUnitActiveSec=12min' "$timer"
+
+# VM ya desplegada (DEVKIT-514). Para saber cuántas lecturas pide se corre el
+# apagado instalado, con un devkit ocioso y sin apagar nada.
+mkdir -p "$tmp/ocioso"
+printf '#!/bin/sh\n[ "$1" != exec ] || echo "ocioso: sin trabajo"\n' > "$tmp/ocioso/docker"
+printf '#!/bin/sh\nshift\nexec "$@"\n' > "$tmp/ocioso/timeout"
+printf '#!/bin/sh\nexit 0\n' > "$tmp/ocioso/shutdown"
+chmod +x "$tmp/ocioso/"*
+usa_lecturas() {  # usa_lecturas <n>: la primera lectura ociosa dice "1 de <n>"
+  rm -f "$tmp/lecturas"
+  PATH="$tmp/ocioso:$PATH" DEVKIT_APAGADO_CONF="$conf" DEVKIT_APAGADO_ESTADO="$tmp/lecturas" \
+    bash "$raiz/usr/local/sbin/devkit-apagado" | grep -q "lectura 1 de $1\$"
+}
+# El archivo de DEVKIT-460, tal cual (git show b3005fa:infra/gcp/startup.sh).
+cat > "$tmp/conf-460" <<'FIN'
+# Apagado automático de la VM de devkit (ver infra/gcp/README.md).
+# on apaga la VM cuando no hay trabajo; cualquier otro valor lo desactiva.
+DEVKIT_APAGADO=on
+# Lecturas ociosas seguidas antes de apagar (mínimo 2).
+DEVKIT_APAGADO_LECTURAS=3
+# Minutos entre lecturas. Para aplicar un cambio:
+# sudo google_metadata_script_runner startup
+DEVKIT_APAGADO_MINUTOS=5
+FIN
+desplegada() {  # desplegada <expresión sed>: VM aún sin revisar, con ese archivo
+  rm -f "$raiz/var/lib/devkit-apagado.conf-revisada"
+  sed "$1" "$tmp/conf-460" > "$conf"
+  cp "$conf" "$tmp/antes"
+}
+
+desplegada ''
+comprobar "desplegada: antes usa 3 lecturas" usa_lecturas 3
+caso "desplegada sin editar: arranca" "" 0 "devkit up p"
+comprobar "desplegada sin editar: pasa a 2 lecturas" usa_lecturas 2
+comprobar "desplegada sin editar: ya no fija valores" sin_valores
+
+for ajuste in 's/^DEVKIT_APAGADO=on/DEVKIT_APAGADO=off/' 's/LECTURAS=3/LECTURAS=4/' \
+  's/LECTURAS=3/LECTURAS=2/' 's/MINUTOS=5/MINUTOS=10/'; do
+  desplegada "$ajuste"
+  caso "ajuste $ajuste: arranca" "" 0 "devkit up p"
+  comprobar "ajuste $ajuste: el archivo queda igual" cmp "$tmp/antes" "$conf"
+done
+
+# Volver a 3 después de la actualización: editando el archivo nuevo o reponiendo
+# entero el viejo.
+desplegada ''
+caso "actualizada: arranca" "" 0 "devkit up p"
+sed 's/^#DEVKIT_APAGADO_LECTURAS=2$/DEVKIT_APAGADO_LECTURAS=3/' "$conf" > "$tmp/antes"
+cp "$tmp/antes" "$conf"
+caso "vuelve a 3: arranca" "" 0 "devkit up p"
+caso "vuelve a 3: segundo arranque" "" 0 "devkit up p"
+comprobar "vuelve a 3: el archivo queda igual" cmp "$tmp/antes" "$conf"
+comprobar "vuelve a 3: usa 3 lecturas" usa_lecturas 3
+cp "$tmp/conf-460" "$conf"
+caso "repone el archivo viejo: arranca" "" 0 "devkit up p"
+comprobar "repone el archivo viejo: queda igual" cmp "$tmp/conf-460" "$conf"
 
 printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/systemctl"
 caso "systemctl falla: devkit arranca igual" "" 0 "devkit up p"

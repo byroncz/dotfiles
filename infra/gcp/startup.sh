@@ -9,6 +9,21 @@ fallar() {
   exit 1
 }
 
+# Cierto si el archivo sigue byte a byte como lo escribió DEVKIT-460, con sus 3
+# lecturas. No edites este texto: es la huella de esa versión.
+conf_de_devkit_460() {
+  cmp -s "$1" - <<'FIN'
+# Apagado automático de la VM de devkit (ver infra/gcp/README.md).
+# on apaga la VM cuando no hay trabajo; cualquier otro valor lo desactiva.
+DEVKIT_APAGADO=on
+# Lecturas ociosas seguidas antes de apagar (mínimo 2).
+DEVKIT_APAGADO_LECTURAS=3
+# Minutos entre lecturas. Para aplicar un cambio:
+# sudo google_metadata_script_runner startup
+DEVKIT_APAGADO_MINUTOS=5
+FIN
+}
+
 # Apagado automático (DEVKIT-460): instala apagado.sh y su temporizador. Va
 # antes que todo para que exista aunque devkit no levante; sin contenedor,
 # apagado.sh no apaga. DEVKIT_RAIZ solo la usan las pruebas.
@@ -17,23 +32,32 @@ instalar_apagado() {
   local bin="$raiz/usr/local/sbin/devkit-apagado"
   local conf="$raiz/etc/default/devkit-apagado"
   local unidades="$raiz/etc/systemd/system"
+  local revisada="$raiz/var/lib/devkit-apagado.conf-revisada"
   local minutos
 
-  mkdir -p "${bin%/*}" "${conf%/*}" "$unidades" &&
+  mkdir -p "${bin%/*}" "${conf%/*}" "${revisada%/*}" "$unidades" &&
     echo "$DEVKIT_APAGADO_B64" | base64 -d > "$bin" &&
     chmod 755 "$bin" || return 1
 
-  # Solo se crea si falta: lo que cambie el humano se conserva.
-  [ -f "$conf" ] || cat > "$conf" <<'FIN' || return 1
+  # La configuración se escribe si falta. Una que ya existe solo se reemplaza si
+  # nadie la tocó desde DEVKIT-460: es la regla de dpkg para sus archivos de
+  # configuración (DEVKIT-514). Se compara una sola vez, y la marca lo recuerda:
+  # después, lo que escriba el humano se conserva aunque repita el archivo viejo.
+  # El archivo no fija valores, así el próximo cambio de fábrica llega solo.
+  if [ ! -f "$conf" ] || { [ ! -f "$revisada" ] && conf_de_devkit_460 "$conf"; }; then
+    cat > "$conf" <<'FIN' || return 1
 # Apagado automático de la VM de devkit (ver infra/gcp/README.md).
+# Para fijar un valor, quita el # de su línea. Con el #, rige el de fábrica.
 # on apaga la VM cuando no hay trabajo; cualquier otro valor lo desactiva.
-DEVKIT_APAGADO=on
+#DEVKIT_APAGADO=on
 # Lecturas ociosas seguidas antes de apagar (mínimo 2).
-DEVKIT_APAGADO_LECTURAS=2
+#DEVKIT_APAGADO_LECTURAS=2
 # Minutos entre lecturas. Para aplicar un cambio:
 # sudo google_metadata_script_runner startup
-DEVKIT_APAGADO_MINUTOS=5
+#DEVKIT_APAGADO_MINUTOS=5
 FIN
+  fi
+  : > "$revisada" || return 1
 
   minutos="$(. "$conf" >/dev/null 2>&1; echo "${DEVKIT_APAGADO_MINUTOS:-5}")"
   [[ "$minutos" =~ ^[1-9][0-9]*$ ]] || minutos=5

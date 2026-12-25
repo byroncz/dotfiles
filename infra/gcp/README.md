@@ -163,7 +163,9 @@ encenderla](#ciclo-de-ahorro-apagar-y-encender).
 ### Configurarlo o desactivarlo
 
 Se configura en la VM, sin tocar Terraform, en `/etc/default/devkit-apagado`.
-Se crea en el primer arranque y no se vuelve a sobrescribir.
+El primer arranque lo crea sin fijar valores: trae los de fábrica comentados, así
+un cambio de fábrica llega solo. Para fijar uno, quita el `#` de su línea; los
+arranques lo conservan.
 
 | Variable | Por defecto | Qué hace |
 |---|---|---|
@@ -173,15 +175,41 @@ Se crea en el primer arranque y no se vuelve a sobrescribir.
 
 ```sh
 # Desactivar. Vale desde la siguiente lectura.
-sudo sed -i 's/^DEVKIT_APAGADO=.*/DEVKIT_APAGADO=off/' /etc/default/devkit-apagado
+sudo sed -i 's/^#\?DEVKIT_APAGADO=.*/DEVKIT_APAGADO=off/' /etc/default/devkit-apagado
 ```
 
 `DEVKIT_APAGADO` y `DEVKIT_APAGADO_LECTURAS` valen desde la siguiente lectura.
 Un cambio de `DEVKIT_APAGADO_MINUTOS` se aplica con `sudo
 google_metadata_script_runner startup` o en el siguiente arranque.
 
-En una VM que ya existe, el temporizador llega con `terraform apply` y, dentro de
-la VM, `sudo google_metadata_script_runner startup`.
+### En una VM ya desplegada
+
+El temporizador y los cambios de sus valores de fábrica llegan con dos pasos:
+
+1. En Cloud Shell, desde `infra/gcp/`, con un clon al día:
+   `terraform apply -var="project_id=devkit-dcz"`.
+2. Un arranque de la VM: reiníciala o, dentro de ella, corre
+   `sudo google_metadata_script_runner startup`.
+
+Ese arranque pone al día `/etc/default/devkit-apagado` **solo si está byte a byte
+como lo escribió la versión que fijaba 3 lecturas**: lo reemplaza por el archivo
+sin valores fijos y pasan a regir 2 lecturas. Lo compara una sola vez (la marca
+es `/var/lib/devkit-apagado.conf-revisada`); después no vuelve a tocarlo, aunque
+vuelvas a poner 3.
+
+Si lo habías editado, queda igual. Para que las lecturas vuelvan a seguir el
+valor de fábrica, comenta esa línea (vale desde la siguiente lectura):
+
+```sh
+sudo sed -i 's/^DEVKIT_APAGADO_LECTURAS=/#&/' /etc/default/devkit-apagado
+```
+
+Límite: si querías 3 lecturas y nunca editaste el archivo, recibes 2, porque no
+hay forma de distinguirlo. Para fijar 3, escríbelo:
+
+```sh
+echo DEVKIT_APAGADO_LECTURAS=3 | sudo tee -a /etc/default/devkit-apagado
+```
 
 ### Quién la vuelve a encender
 
