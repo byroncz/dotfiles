@@ -29,7 +29,7 @@ instalar_apagado() {
 # on apaga la VM cuando no hay trabajo; cualquier otro valor lo desactiva.
 DEVKIT_APAGADO=on
 # Lecturas ociosas seguidas antes de apagar (mínimo 2).
-DEVKIT_APAGADO_LECTURAS=3
+DEVKIT_APAGADO_LECTURAS=2
 # Minutos entre lecturas. Para aplicar un cambio:
 # sudo google_metadata_script_runner startup
 DEVKIT_APAGADO_MINUTOS=5

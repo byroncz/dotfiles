@@ -20,7 +20,7 @@ no_apagar() {
 }
 
 DEVKIT_APAGADO=on
-DEVKIT_APAGADO_LECTURAS=3
+DEVKIT_APAGADO_LECTURAS=2
 if [ -f "$conf" ]; then
   # shellcheck disable=SC1090
   . "$conf" || no_apagar "no pude leer $conf"

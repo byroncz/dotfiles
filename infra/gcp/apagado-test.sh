@@ -51,27 +51,31 @@ espera() {  # espera <nombre> <apagados esperados> <texto en el log>
 }
 
 nuevo
-lectura; espera "primera lectura ociosa: no apaga" "" "lectura 1 de 3"
-lectura; espera "segunda: tampoco" "" "lectura 2 de 3"
-lectura; espera "tercera: apaga con shutdown -h now" "-h now" "apago la VM"
+lectura; espera "primera lectura ociosa: no apaga" "" "ocioso, lectura 1 de 2"
+lectura; espera "segunda: apaga con shutdown -h now" "-h now" "apago la VM"
+
+nuevo; echo DEVKIT_APAGADO_LECTURAS=3 > "$tmp/conf"
+lectura; espera "con LECTURAS=3, primera: no apaga" "" "lectura 1 de 3"
+lectura; espera "con LECTURAS=3, segunda: tampoco" "" "lectura 2 de 3"
+lectura; espera "con LECTURAS=3, tercera: apaga" "-h now" "apago la VM"
 
 # Una sesión SSH, o un `ss` que falla, no cambia nada (DEVKIT-512).
 con_ssh() {  # con_ssh <nombre> VAR=valor...
   local nombre="$1"; shift
   nuevo
-  lectura "$@"; espera "$nombre: la lectura cuenta" "" "ocioso, lectura 1 de 3"
-  lectura "$@"; lectura "$@"; espera "$nombre: apaga al umbral" "-h now" "apago la VM"
+  lectura "$@"; espera "$nombre: la lectura cuenta" "" "ocioso, lectura 1 de 2"
+  lectura "$@"; espera "$nombre: apaga al umbral" "-h now" "apago la VM"
   if [ ! -e "$tmp/ss" ]; then ok "$nombre: no llama a ss"; else falla "$nombre: no llama a ss"; fi
 }
 con_ssh "SSH abierto" SSH_ABIERTO=1
 con_ssh "ss falla" SS_RC=1
 
-# Cada motivo para no apagar, tras dos lecturas ociosas, reinicia la cuenta.
+# Cada motivo para no apagar, tras una lectura ociosa, reinicia la cuenta.
 reinicia() {  # reinicia <nombre> <texto en el log> VAR=valor...
   local nombre="$1" texto="$2"; shift 2
-  nuevo; lectura; lectura
+  nuevo; lectura
   lectura "$@"; espera "$nombre: no apaga" "" "$texto"
-  lectura; espera "$nombre: vuelve a contar" "" "lectura 1 de 3"
+  lectura; espera "$nombre: vuelve a contar" "" "lectura 1 de 2"
 }
 reinicia "hay trabajo" "hay trabajo: en cola DEVKIT-9" \
   RC_devkit_p=1 SALIDA_devkit_p="hay trabajo: en cola DEVKIT-9 (Lista)"
