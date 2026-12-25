@@ -132,10 +132,10 @@ enciende cuando llega más.
 ### Cómo se apaga
 
 El script de arranque instala en el host el temporizador
-`devkit-apagado.timer`, que cada 5 minutos corre `apagado.sh`. Con 3 lecturas
+`devkit-apagado.timer`, que cada 5 minutos corre `apagado.sh`. Con 2 lecturas
 ociosas seguidas, la VM ejecuta `shutdown -h now` y queda en `TERMINATED`, igual
-que con `instances stop`. No necesita credenciales de GCP. El plazo es de 10 a
-20 minutos desde que se acaba el trabajo o desde que la VM enciende.
+que con `instances stop`. No necesita credenciales de GCP. El plazo es de 5 a
+10 minutos desde que se acaba el trabajo, y de unos 10 desde que la VM enciende.
 
 Una lectura es ociosa solo si se cumple todo esto. Cualquier otro resultado
 vuelve la cuenta a cero:
@@ -168,7 +168,7 @@ Se crea en el primer arranque y no se vuelve a sobrescribir.
 | Variable | Por defecto | Qué hace |
 |---|---|---|
 | `DEVKIT_APAGADO` | `on` | Cualquier otro valor (`off`) lo desactiva. |
-| `DEVKIT_APAGADO_LECTURAS` | `3` | Lecturas ociosas seguidas antes de apagar (mínimo 2). |
+| `DEVKIT_APAGADO_LECTURAS` | `2` | Lecturas ociosas seguidas antes de apagar (mínimo 2). |
 | `DEVKIT_APAGADO_MINUTOS` | `5` | Minutos entre lecturas. |
 
 ```sh

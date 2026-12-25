@@ -66,6 +66,7 @@ comprobar "apagado: instala el script tal cual" cmp "$aqui/apagado.sh" "$raiz/us
 comprobar "apagado: el script queda ejecutable" test -x "$raiz/usr/local/sbin/devkit-apagado"
 comprobar "apagado: el servicio lleva el proyecto" \
   grep -qx 'Environment=DEVKIT_PROJECT=p' "$raiz/etc/systemd/system/devkit-apagado.service"
+comprobar "apagado: nace con 2 lecturas" grep -qx 'DEVKIT_APAGADO_LECTURAS=2' "$conf"
 comprobar "apagado: cada 5 minutos por defecto" grep -qx 'OnUnitActiveSec=5min' "$timer"
 comprobar "apagado: activa el temporizador" grep -qx 'restart devkit-apagado.timer' "$tmp/systemctl"
 
