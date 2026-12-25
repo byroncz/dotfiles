@@ -154,7 +154,7 @@ sudo journalctl -u devkit-apagado.service
 
 Las conexiones SSH (sesión, `scp` o reenvío de puertos) no cuentan: **la VM
 puede apagarse con alguien conectado**. Es deliberado, porque una terminal
-olvidada la mantendría encendida y cobrando. Lo que dejes corriendo sin SSH
+olvidada la mantendría encendida y cobrando. Lo que corras a mano en la VM
 (`tmux`, `nohup`, un `claude` interactivo) no cuenta como trabajo, ni siquiera
 con la sesión abierta. Si necesitas la VM encendida, [desactiva antes el
 apagado](#configurarlo-o-desactivarlo) o, si ya se apagó, [vuelve a
