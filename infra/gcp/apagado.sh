@@ -2,8 +2,9 @@
 # Apagado automático de la VM de devkit (DEVKIT-460). Lo corre como root el
 # temporizador `devkit-apagado.timer` del host; startup.sh instala los dos.
 # Cada corrida es una lectura: con varias lecturas ociosas seguidas, apaga.
-# Ante cualquier duda (SSH abierto, trabajo, fallo al consultar) no apaga y
-# vuelve a contar desde cero. El motivo queda en el journal.
+# Ante cualquier duda (trabajo, fallo al consultar) no apaga y vuelve a contar
+# desde cero. El motivo queda en el journal. Las sesiones SSH no cuentan: la VM
+# se apaga aunque haya alguien conectado (DEVKIT-512).
 set -u
 
 conf="${DEVKIT_APAGADO_CONF:-/etc/default/devkit-apagado}"
@@ -32,15 +33,6 @@ lecturas=$((10#$DEVKIT_APAGADO_LECTURAS))
 # Nunca con una sola: entre una card y la siguiente hay un hueco sin trabajo.
 [ "$lecturas" -ge 2 ] || lecturas=2
 
-# Una conexión SSH establecida es trabajo: cubre la sesión interactiva, scp y
-# los reenvíos de puertos. `who` no sirve: Debian 13 ya no lleva utmp.
-sin_ssh() {
-  local conexiones
-  conexiones="$(ss -Htn state established '( sport = :22 )')" ||
-    no_apagar "no pude listar las conexiones SSH"
-  [ -z "$conexiones" ] || no_apagar "hay una conexión SSH abierta"
-}
-
 # Solo un 0 con su línea `ocioso:` cuenta como ocioso (DEVKIT-459).
 preguntar() {
   local contenedor="$1" salida rc
@@ -57,8 +49,6 @@ preguntar() {
     *) no_apagar "no pude preguntar a $contenedor (rc=$rc): $salida" ;;
   esac
 }
-
-sin_ssh
 
 # El proyecto configurado se pregunta siempre (caído es "no sé", no "ocioso"), y
 # además todo otro `dev` en marcha: apagar la VM también lo apagaría a él.
@@ -80,8 +70,6 @@ if [ "$n" -lt "$lecturas" ]; then
   exit 0
 fi
 
-# Preguntar tarda: alguien pudo entrar mientras tanto.
-sin_ssh
 rm -f "$estado"
 decir "ocioso en $n lecturas seguidas: apago la VM"
 shutdown -h now

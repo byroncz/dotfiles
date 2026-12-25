@@ -140,7 +140,6 @@ que con `instances stop`. No necesita credenciales de GCP. El plazo es de 10 a
 Una lectura es ociosa solo si se cumple todo esto. Cualquier otro resultado
 vuelve la cuenta a cero:
 
-- No hay conexiones SSH (puerto 22): sesión, `scp` o reenvío de puertos.
 - El proyecto configurado, y todo otro contenedor `dev` en marcha, responde `0`
   a `devkit-run --ocioso`: sin agentes, sin cards `En progreso` ni en `Revisión
   automática`, y cola vacía. Una Épica `En progreso` no cuenta: cuentan sus
@@ -153,11 +152,13 @@ una versión sin `--ocioso`, la VM **no** se apaga. El motivo queda en el log:
 sudo journalctl -u devkit-apagado.service
 ```
 
-Dos casos que conviene conocer:
-
-- Una terminal SSH olvidada mantiene la VM encendida, y cobrando.
-- Lo que dejes corriendo sin SSH (`tmux`, `nohup`, un `claude` interactivo) no
-  cuenta como trabajo: desactiva antes el apagado.
+Las conexiones SSH (sesión, `scp` o reenvío de puertos) no cuentan: **la VM
+puede apagarse con alguien conectado**. Es deliberado, porque una terminal
+olvidada la mantendría encendida y cobrando. Lo que dejes corriendo sin SSH
+(`tmux`, `nohup`, un `claude` interactivo) no cuenta como trabajo, ni siquiera
+con la sesión abierta. Si necesitas la VM encendida, [desactiva antes el
+apagado](#configurarlo-o-desactivarlo) o, si ya se apagó, [vuelve a
+encenderla](#ciclo-de-ahorro-apagar-y-encender).
 
 ### Configurarlo o desactivarlo
 
