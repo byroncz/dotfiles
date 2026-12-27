@@ -1,6 +1,6 @@
 ---
 name: epic-plan
-description: Descompone una Épica aprobada (en Lista) en Tareas hijas ordenadas, las deja en Lista, publica el desglose como comentario y arranca la primera. Si el diseño da más de ocho hijas, parte la Épica: la original sigue y lo que sobra va a una Épica nueva en Por refinar; si no se puede partir limpio, bloquea. Úsala cuando el humano mueva una Épica a Lista o pida planificarla. Argumento: la Clave de la Épica, por ejemplo DEVKIT-1.
+description: Descompone una Épica aprobada (en Lista) en Tareas hijas ordenadas (de dos a ocho, sin relleno), las deja en Lista, publica el desglose como comentario y arranca la primera. Si el diseño da un solo cambio, no crea hijas: convierte la Épica en Tarea, la deja en Lista y lo explica en un comentario. Si da más de ocho hijas, parte la Épica: la original sigue y lo que sobra va a una Épica nueva en Por refinar; si no se puede partir limpio, bloquea. Úsala cuando el humano mueva una Épica a Lista o pida planificarla. Argumento: la Clave de la Épica, por ejemplo DEVKIT-1.
 ---
 
 # epic-plan
@@ -10,8 +10,10 @@ Argumento: Clave de la Épica (`CÓDIGO-n`).
 ## Pasos
 
 1. Localiza la Épica en Tareas (por `ID` y `Proyecto`, como dice el
-   `README.md` de skills). Verifica que `Nivel` es Épica y `Estado` es
-   `Lista`. Si `Estado` es `En progreso`, compara los Criterios de aceptación
+   `README.md` de skills). Si `Nivel` es Tarea (por ejemplo, ya se convirtió),
+   no toques nada: di en una línea que ya es una Tarea y que no hay nada que
+   planificar, y termina sin error. Verifica que `Nivel` es Épica y `Estado`
+   es `Lista`. Si `Estado` es `En progreso`, compara los Criterios de aceptación
    vigentes -los del cuerpo tal cual están ahora, el humano pudo haberlos
    editado ahí en vez de comentar- contra el último comentario de desglose:
    si traen algo nuevo (DEVKIT-94: relanzamiento sobre una Épica ya
@@ -36,8 +38,15 @@ Argumento: Clave de la Épica (`CÓDIGO-n`).
      cambio, dispara el costo.
    - El conjunto cubre todos los criterios de la Épica y nada más. Lo que
      exceda el alcance va a una Épica nueva en Por refinar vía `task-create`.
-   - Entre tres y ocho hijas. Si el diseño da más, la Épica es demasiado
-     grande: sigue con la partición del paso 4 antes de crear nada.
+   - Cuántas hijas (DEVKIT-500): las que den las reglas de arriba. No hay
+     mínimo: nunca inventes hijas de relleno ni bloquees una Épica por
+     pequeña. Decide sin preguntar:
+     - Una sola, es decir, toda la Épica cumple el tamaño de una hija: no
+       crees ninguna y sigue en "Conversión en Tarea". Solo vale si la Épica
+       tiene cero hijas; si ya tiene alguna, sigue estos pasos.
+     - De dos a ocho: crea exactamente esas.
+     - Más de ocho: la Épica es demasiado grande; sigue con la partición del
+       paso 4 antes de crear nada.
    - Dependencias. Para cada par de hijas, anota qué archivos va a tocar
      cada una. **Si tocan los mismos archivos, dependen**: la de mayor
      `Orden` lleva a la otra en `Depende de` y espera a que esté `Hecha`
@@ -112,6 +121,26 @@ Argumento: Clave de la Épica (`CÓDIGO-n`).
    con el rol `revisión` de `epic-plan` (modelo fuerte, esfuerzo alto) en vez
    del rol `implementación` que le toca, que es lo que resuelve `devkit-run`
    (DEVKIT-50).
+
+## Conversión en Tarea
+
+Solo llegas aquí desde el paso 3, cuando el diseño da una sola hija
+(DEVKIT-500). Una Épica con una sola hija es una capa de más: se ejecuta la
+propia card.
+
+1. Consulta en Tareas las cards con `Padre` = la Épica, en cualquier `Estado`.
+   Si hay alguna, no conviertas (quedarían huérfanas): vuelve al paso 5.
+2. Publica en la card un comentario, antes de cambiar nada: "Convertida de
+   Épica a Tarea por epic-plan: <el cambio, en una frase>. Es un solo cambio
+   observable y una Épica con una sola hija es una capa de más. Corre como card
+   suelta." Si ya está de un intento anterior, no lo repitas.
+3. En una sola actualización de la card: `Nivel` = Tarea y `Estado` = `Lista`.
+   Si `Prioridad` está vacía, pon `media`; si `Agente` está vacío, el agente en
+   curso (`claude` o `codex`): sin ellos la cola no la ordena bien. No toques
+   el resto: el cuerpo (con sus Criterios de aceptación), `Tipo` y `Depende de`
+   quedan como estaban.
+4. Termina aquí. No crees hijas, no la pases a `En progreso` y no lances
+   `task-start`: el bucle la toma de `Lista` como card suelta.
 
 ## Reglas
 
