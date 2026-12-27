@@ -1694,8 +1694,13 @@ planificar_epica() {  # planificar_epica <n>
   if [ -n "$motivo" ]; then
     avisar_espera_cola "$n" "$motivo"
     # Si lo sucio es de la rama de la Tarea que sigue, solo ella puede limpiar
-    # el workspace (DEVKIT-380): cortar aquí detendría la cola entera.
-    tarea=$("$COLA_BIN" 2>/dev/null) && [ -n "$tarea" ] && [ -z "$(motivo_de_espera "$tarea")" ] && return 1
+    # el workspace (DEVKIT-380): cortar aquí detendría la cola entera. En
+    # cualquier otra espera no se consulta `cola.sh`: puede mover cards de
+    # Backlog a Lista y nada se lanzaría.
+    if [[ $motivo == "workspace sucio: "* ]] \
+       && [[ $(git -C "$WS" branch --show-current 2>/dev/null) =~ ^(feat|fix|chore)/[A-Z][A-Z0-9]*-[0-9]+(-|$) ]]; then
+      tarea=$("$COLA_BIN" 2>/dev/null) && [ -n "$tarea" ] && [ -z "$(motivo_de_espera "$tarea")" ] && return 1
+    fi
     return 0
   fi
   mark "planificar:$epica"

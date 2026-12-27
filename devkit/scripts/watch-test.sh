@@ -1668,6 +1668,7 @@ if [ "\${1:-}" = --planificar ]; then
   [ ! -f "$PLAN/plan-falla" ] || { echo "no pude leer Notion" >&2; exit 1; }
   cat "$PLAN/plan" 2>/dev/null
 else
+  echo tarea >>"$PLAN/consultas"
   cat "$PLAN/tarea" 2>/dev/null
 fi
 FIN
@@ -1682,7 +1683,8 @@ FIN
 chmod +x "$PLAN/cola" "$PLAN/devkit-run"
 plan_limpiar() {
   rm -rf "$PLAN/run"
-  rm -f "$PLAN/lanzamientos" "$PLAN/plan-falla" "$PLAN/ocupado" "$PLAN/watch.log" "$PLAN/ws/sin-commit.txt"
+  rm -f "$PLAN/lanzamientos" "$PLAN/consultas" "$PLAN/plan-falla" "$PLAN/ocupado" "$PLAN/watch.log" \
+    "$PLAN/ws/sin-commit.txt"
   git -C "$PLAN/ws" symbolic-ref HEAD refs/heads/main
   printf 'planificar\tDEVKIT-400\n' >"$PLAN/plan"
   printf 'DEVKIT-90\n' >"$PLAN/tarea"
@@ -1720,6 +1722,8 @@ touch "$PLAN/ws/sin-commit.txt"
 plan_pasada 1
 check_igual "planificar con workspace sucio: no lanza nada" "" "$(plan_lanzado)"
 check_log "planificar con workspace sucio: deja cola-<n> espera" 'cola-1 espera: workspace sucio'
+check_igual "planificar con workspace sucio en main: no consulta la cola de Tareas" no \
+  "$([ -f "$PLAN/consultas" ] && echo si || echo no)"
 rm -f "$PLAN/ws/sin-commit.txt"
 plan_pasada 2
 check_igual "planificar: al limpiarse el workspace, lanza epic-plan" \
@@ -1730,6 +1734,8 @@ touch "$PLAN/ocupado"
 plan_pasada 1
 check_igual "planificar con otro agente vivo: no lanza nada" "" "$(plan_lanzado)"
 check_log "planificar con otro agente vivo: deja cola-<n> espera" 'cola-1 espera: otro agente: 4242'
+check_igual "planificar con otro agente vivo: no consulta la cola de Tareas" no \
+  "$([ -f "$PLAN/consultas" ] && echo si || echo no)"
 
 plan_limpiar
 git -C "$PLAN/ws" symbolic-ref HEAD refs/heads/feat/DEVKIT-90-a-medias
