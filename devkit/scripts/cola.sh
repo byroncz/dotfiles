@@ -18,6 +18,16 @@
 #                    Revisión automática, salvo las Épicas (DEVKIT-511); sin
 #                    ninguna, `cola<TAB>Clave<TAB>Estado` de la siguiente; sin
 #                    nada, `nada`. Sale con 1 si no pudo consultar Notion
+#   cola.sh --planificar
+#                    qué Épica necesita planificación (DEVKIT-516), sin mover
+#                    ninguna card. Mira las Épicas en `Lista` sin hijas, por
+#                    `Prioridad` y `Creado`: `planificar<TAB>Clave` de la
+#                    primera con Criterios de aceptación definidos, y
+#                    `sin-criterios<TAB>Clave` por cada una sin ellos. No
+#                    imprime las de `Agente` = `humano` ni las que esperan una
+#                    dependencia. Nada si hay una Tarea en curso, un
+#                    `task-start` vivo o un `epic-plan` vivo. Sale con 1 si no
+#                    pudo consultar Notion
 #   cola.sh --test   autoprueba con fixtures, sin red
 #
 # Orden fijo, hasta cuatro grupos (DEVKIT-128: Backlog se drena siempre que
@@ -115,12 +125,14 @@ join_coma() {  # join_coma <elemento>...
 # por buena al moverla ahí-, Backlog es la reserva donde puede seguir sin
 # terminar.
 # Si Notion falla, la card no se ofrece y queda la marca `criterios-fallidos`:
-# `--pendiente` la necesita para no confundir ese fallo con una cola vacía.
+# `--pendiente` la necesita para no confundir ese fallo con una cola vacía. Ese
+# fallo devuelve 2 y no 1: `clasificar_epica` no puede leerlo como "sin
+# Criterios".
 criterios_definidos() {  # criterios_definidos <page_id>
   local id=$1 criterios
   if ! criterios=$("$NOTION" criterios "$id" 2>&1); then
     [ -z "$CACHE" ] || : >"$CACHE/criterios-fallidos"
-    criterios=""
+    return 2
   fi
   [ -n "$criterios" ] && ! printf '%s' "$criterios" | grep -qiE 'pendientes? de definir'
 }
@@ -448,18 +460,54 @@ armar_cola() {  # armar_cola <activas JSON>
   fi
 }
 
-# Un task-start vivo para una card en Lista: lanzado, pero esperando
-# skill.lock o sin haber cambiado aún el Estado. Idéntico a la comprobación
-# de task-next.sh, pero sobre todas las claves en Lista del proyecto, no solo
-# las hermanas de una Épica.
-task_start_vivo() {  # task_start_vivo <activas JSON>
-  local activas=$1 procesos clave
+# Una skill viva sobre una card en Lista: lanzada, pero esperando skill.lock o
+# sin haber cambiado aún el Estado. Misma comprobación que task-next.sh, pero
+# sobre todas las claves en Lista del proyecto, no solo las hermanas de una
+# Épica.
+skill_viva() {  # skill_viva <skill> <activas JSON>
+  local skill=$1 activas=$2 procesos clave
   procesos=$("$PS_BIN" -eo args= 2>/dev/null)
   while IFS= read -r clave; do
     [ -n "$clave" ] || continue
-    grep -qE -- "(--sync|--worker|claude -p) /task-start $clave( |$)" <<<"$procesos" && return 0
+    grep -qE -- "(--sync|--worker|claude -p) /$skill $clave( |$)" <<<"$procesos" && return 0
   done < <(jq -r '.[] | select(.estado == "Lista") | .clave' <<<"$activas")
   return 1
+}
+
+# Un trabajo a la vez: una Tarea En progreso o en Revisión automática, o un
+# task-start vivo.
+trabajo_en_curso() {  # trabajo_en_curso <activas JSON>
+  local en_curso
+  en_curso=$(jq -r '[.[] | select(.nivel == "Tarea" and (.estado == "En progreso" or .estado == "Revisión automática"))] | length' <<<"$1")
+  [ "$en_curso" -eq 0 ] || return 0
+  skill_viva task-start "$1"
+}
+
+# Qué le pasa a una Épica respecto de planificarla (DEVKIT-516). Imprime una
+# palabra: `con-hijas` (ya está planificada, cualquiera sea el Estado de ellas),
+# `humano`, `retenida` (dependencia sin `Hecha` o ilegible), `sin-criterios` o
+# `planificable`. Devuelve 1 si Notion no responde: un fallo al leer las hijas
+# no es "cero hijas", o se volvería a planificar una Épica ya planificada.
+clasificar_epica() {  # clasificar_epica <card JSON>
+  local item=$1 id hijas rc
+  id=$(jq -r '.id' <<<"$item")
+  if ! hijas=$("$NOTION" hijas "$id" 2>&1) || ! es_tipo array "$hijas"; then
+    err "no pude leer Notion (hijas $id): $hijas"
+    return 1
+  fi
+  if [ "$(jq 'length' <<<"$hijas")" -gt 0 ]; then echo con-hijas; return 0; fi
+  if [ "$(jq -r '.agente // empty' <<<"$item")" = humano ]; then echo humano; return 0; fi
+  dependencias_hechas "$item"; rc=$?
+  case $rc in
+    1) echo retenida; return 0 ;;
+    2) return 1 ;;
+  esac
+  criterios_definidos "$id"; rc=$?
+  case $rc in
+    0) echo planificable ;;
+    1) echo sin-criterios ;;
+    *) err "no pude leer Notion (criterios $id)"; return 1 ;;
+  esac
 }
 
 # Al elegir como siguiente una card del grupo 3 o 4 (Backlog, DEVKIT-122), la
@@ -525,14 +573,12 @@ tomar_de_backlog() {  # tomar_de_backlog <elegido JSON> <cola JSON>
 }
 
 modo_siguiente() {
-  local codigo activas en_curso cola elegido clave origen
+  local codigo activas cola elegido clave origen
   iniciar_cache
   codigo=$(project_code)
   [ -n "$codigo" ] || { err "no encuentro \"project\" en $WS/.devkit/devkit.toml"; exit 1; }
   activas=$("$NOTION" activas "$codigo" 2>&1) || { err "no pude leer Notion: $activas"; exit 1; }
-  en_curso=$(jq -r '[.[] | select(.nivel == "Tarea" and (.estado == "En progreso" or .estado == "Revisión automática"))] | length' <<<"$activas")
-  [ "$en_curso" -eq 0 ] || exit 0
-  task_start_vivo "$activas" && exit 0
+  trabajo_en_curso "$activas" && exit 0
   cola=$(armar_cola "$activas") || exit 1
   elegido=$(jq -c '.[0] // empty' <<<"$cola")
   [ -n "$elegido" ] || exit 0
@@ -583,6 +629,40 @@ modo_pendiente() {
   [ -z "$ilegibles" ] ||
     { err "no pude leer de Notion una dependencia o los Criterios de una card"; exit 1; }
   echo nada
+}
+
+# La pregunta del bucle para lanzar `epic-plan` (DEVKIT-516). Solo lee. Las
+# líneas salen juntas al final: si Notion falla a mitad, no queda un
+# `planificar` impreso junto a un código de error.
+modo_planificar() {
+  local codigo activas epicas item clase clave elegida="" lineas=()
+  iniciar_cache
+  codigo=$(project_code)
+  [ -n "$codigo" ] || { err "no encuentro \"project\" en $WS/.devkit/devkit.toml"; exit 1; }
+  if ! activas=$("$NOTION" activas "$codigo" 2>&1) || ! es_tipo array "$activas"; then
+    err "no pude leer Notion (activas): $activas"
+    exit 1
+  fi
+  trabajo_en_curso "$activas" && exit 0
+  skill_viva epic-plan "$activas" && exit 0
+  if ! epicas=$("$NOTION" epicas-abiertas "$codigo" 2>&1) || ! es_tipo array "$epicas"; then
+    err "no pude leer Notion (epicas-abiertas): $epicas"
+    exit 1
+  fi
+  while IFS= read -r item; do
+    [ -n "$item" ] || continue
+    clase=$(clasificar_epica "$item") || exit 1
+    clave=$(jq -r '.clave' <<<"$item")
+    case "$clase" in
+      planificable)
+        [ -z "$elegida" ] || continue
+        elegida=$clave
+        lineas+=("planificar"$'\t'"$clave") ;;
+      sin-criterios) lineas+=("sin-criterios"$'\t'"$clave") ;;
+    esac
+  done < <(jq -c "$PRIO_DEF"'
+    map(select(.estado == "Lista")) | sort_by([(.prioridad | prio), (.creado // "")])[]' <<<"$epicas")
+  [ "${#lineas[@]}" -eq 0 ] || printf '%s\n' "${lineas[@]}"
 }
 
 modo_lista() {
@@ -1322,6 +1402,107 @@ FIN
   check "dependencia compartida: la pasada siguiente la vuelve a leer" 2 \
     "$(grep -c '^pagina card-30$' "$llamadas_cache")"
 
+  # DEVKIT-516: --planificar. FAKE_EPICAS son las filas de epicas-abiertas; el
+  # id de cada Épica decide qué responde el doble. FAKE_FALLA hace fallar esa
+  # operación de notion.sh.
+  local llamadas_plan="$tmp/llamadas-plan"
+  local notion_plan="$tmp/notion-plan"
+  cat >"$notion_plan" <<'FIN'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE_LLAMADAS"
+[ "$1" != "${FAKE_FALLA:-}" ] || { echo "HTTP 000" >&2; exit 1; }
+case "$1 $2" in
+  "activas DEVKIT") echo "${FAKE_ACTIVAS:-[]}" ;;
+  "epicas-abiertas DEVKIT") echo "$FAKE_EPICAS" ;;
+  "hijas con-hijas") echo '[{"id":"h1","estado":"Hecha"},{"id":"h2","estado":"Bloqueada"}]' ;;
+  "criterios sin-criterios"*) echo "Pendientes de definir" ;;
+  "criterios vacia") ;;
+  "criterios "*) echo "criterio definido" ;;
+  "pagina abierta") echo '{"clave":"DEVKIT-40","estado":"En progreso"}' ;;
+  "pagina hecha") echo '{"clave":"DEVKIT-41","estado":"Hecha"}' ;;
+  *) echo '[]' ;;
+esac
+FIN
+  chmod +x "$notion_plan"
+  epica() {  # epica <id> <número> [estado] [prioridad] [día] [agente] [depende]
+    jq -nc --arg id "$1" --arg n "$2" --arg e "${3:-Lista}" --arg p "${4:-media}" \
+      --arg d "${5:-01}" --arg a "${6:-claude}" --arg dep "${7:-}" \
+      '{id: $id, clave: "DEVKIT-\($n)", nivel: "Épica", estado: $e, prioridad: $p,
+        creado: "2026-01-\($d)T00:00:00.000Z", agente: $a,
+        depende: (if $dep == "" then [] else [$dep] end)}'
+  }
+  local ps_plan="$ps_libre"
+  planificar() {  # planificar <épica JSON>...
+    env FAKE_LLAMADAS="$llamadas_plan" FAKE_EPICAS="$(printf '%s\n' "$@" | jq -s -c .)" \
+      DEVKIT_NOTION_BIN="$notion_plan" DEVKIT_WS="$ws" DEVKIT_PS_BIN="$ps_plan" \
+      bash "$HERE/cola.sh" --planificar 2>/dev/null
+  }
+  local libre
+  libre=$(epica libre 400)
+
+  # Los cuatro casos de la Épica.
+  check "--planificar: Épica en Lista sin hijas y con Criterios" \
+    "$(printf 'planificar\tDEVKIT-400')" "$(planificar "$libre")"
+  check "--planificar: una Épica con hijas, en cualquier Estado, no sale" "" \
+    "$(planificar "$(epica con-hijas 401)")"
+  check "--planificar: sin Criterios (pendientes de definir)" \
+    "$(printf 'sin-criterios\tDEVKIT-402')" "$(planificar "$(epica sin-criterios 402)")"
+  check "--planificar: una Épica en Backlog no sale" "" \
+    "$(planificar "$(epica libre 404 Backlog)")"
+
+  check "--planificar: sin Criterios (sección vacía)" \
+    "$(printf 'sin-criterios\tDEVKIT-403')" "$(planificar "$(epica vacia 403)")"
+  check "--planificar: una Épica En progreso no sale" "" \
+    "$(planificar "$(epica libre 405 "En progreso")")"
+  check "--planificar: Agente = humano no sale" "" \
+    "$(planificar "$(epica libre 406 Lista media 01 humano)")"
+  check "--planificar: con una dependencia sin Hecha no sale" "" \
+    "$(planificar "$(epica libre 407 Lista media 01 claude abierta)")"
+  check "--planificar: con la dependencia Hecha sí sale" \
+    "$(printf 'planificar\tDEVKIT-408')" "$(planificar "$(epica libre 408 Lista media 01 claude hecha)")"
+  check "--planificar: varias, sale la de mayor Prioridad" \
+    "$(printf 'planificar\tDEVKIT-411')" \
+    "$(planificar "$(epica a 410 Lista media 01)" "$(epica b 411 Lista alta 03)")"
+  check "--planificar: a igual Prioridad, la más antigua" \
+    "$(printf 'planificar\tDEVKIT-413')" \
+    "$(planificar "$(epica a 412 Lista media 02)" "$(epica b 413 Lista media 01)")"
+  check "--planificar: avisa cada Épica sin Criterios y planifica una sola" \
+    "$(printf 'sin-criterios\tDEVKIT-420\nplanificar\tDEVKIT-421\nsin-criterios\tDEVKIT-423')" \
+    "$(planificar "$(epica sin-criterios 420 Lista alta)" "$(epica a 421 Lista media 01)" \
+      "$(epica b 422 Lista media 02)" "$(epica sin-criterios-2 423 Lista baja)")"
+
+  local estado
+  for estado in "En progreso" "Revisión automática"; do
+    check "--planificar: nada con una Tarea en $estado" "" \
+      "$(FAKE_ACTIVAS="[{\"clave\":\"DEVKIT-93\",\"estado\":\"$estado\",\"nivel\":\"Tarea\"}]" planificar "$libre")"
+  done
+  check "--planificar: una Épica En progreso no cuenta como trabajo en curso" \
+    "$(printf 'planificar\tDEVKIT-400')" \
+    "$(FAKE_ACTIVAS='[{"clave":"DEVKIT-93","estado":"En progreso","nivel":"Épica"}]' planificar "$libre")"
+  ps_plan="$ps_ocupado"
+  check "--planificar: nada con un task-start vivo" "" \
+    "$(FAKE_ACTIVAS='[{"clave":"DEVKIT-51","estado":"Lista","nivel":"Tarea"}]' planificar "$libre")"
+  ps_plan="$tmp/ps-epica"
+  printf '#!/usr/bin/env bash\necho "claude -p /epic-plan DEVKIT-400 --model x"\n' >"$ps_plan"
+  chmod +x "$ps_plan"
+  check "--planificar: nada con un epic-plan vivo sobre una Épica en Lista" "" \
+    "$(FAKE_ACTIVAS='[{"clave":"DEVKIT-400","estado":"Lista","nivel":"Épica"}]' planificar "$libre")"
+  ps_plan="$ps_libre"
+
+  # Con una Épica sin Criterios delante: el fallo tampoco deja su línea suelta.
+  local op rc_plan
+  for op in activas epicas-abiertas hijas criterios pagina; do
+    got=$(FAKE_FALLA="$op" planificar "$(epica sin-criterios 430 Lista alta)" \
+      "$(epica libre 431 Lista media 01 claude hecha)")
+    rc_plan=$?
+    check "--planificar: Notion falla en $op: sin salida y exit 1" "1:" "$rc_plan:$got"
+  done
+
+  : >"$llamadas_plan"
+  planificar "$libre" "$(epica sin-criterios 402)" >/dev/null
+  check "--planificar: solo lee, no escribe en Notion" 0 \
+    "$(grep -cE '^(set|comentar) ' "$llamadas_plan")"
+
   return $fail
 }
 
@@ -1329,10 +1510,11 @@ case "${1:-}" in
   --lista) modo_lista ;;
   --espera) modo_espera ;;
   --pendiente) modo_pendiente ;;
+  --planificar) modo_planificar ;;
   --test) run_tests ;;
   '') modo_siguiente ;;
   *)
-    err "uso: cola.sh [--lista|--espera|--pendiente|--test]"
+    err "uso: cola.sh [--lista|--espera|--pendiente|--planificar|--test]"
     exit 64
     ;;
 esac
