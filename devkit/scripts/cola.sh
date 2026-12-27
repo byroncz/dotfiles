@@ -6,8 +6,9 @@
 #
 # Uso:
 #   cola.sh          la Clave de la siguiente card, o nada
-#   cola.sh --lista  las primeras diez en ese orden (Clave, grupo y título), y
-#                    las cards en Lista que no corren, con el motivo
+#   cola.sh --lista  las primeras diez en ese orden (Clave, grupo y título), las
+#                    Épicas en Lista por planificar, y las cards en Lista que no
+#                    corren, con el motivo
 #   cola.sh --espera cuántas cards en Lista son ejecutables, retenidas y
 #                    excluidas, y la card sin mergear que detiene la cola (o
 #                    `-`), separadas por tabulador (lo usa `--estado`)
@@ -45,8 +46,10 @@
 # Una card con algo en `Depende de` que no está `Hecha`, o `Agente` =
 # `humano`, no entra en ninguno de los cuatro grupos. `--lista` igual la
 # muestra si está en `Lista` (DEVKIT-467): toda card en Lista cae en
-# exactamente uno de tres casos -ejecutable, "Retenidas por dependencia" o
-# "Excluidas de la cola", con el dato que le falta-. Los grupos 3 y 4 no
+# exactamente uno de cuatro casos -ejecutable, "Por planificar", "Retenidas por
+# dependencia" o "Excluidas de la cola", con el dato que le falta-. "Por
+# planificar" es solo para una Épica sin hijas que pasa `clasificar_epica`
+# (DEVKIT-518). Los grupos 3 y 4 no
 # necesitan excluir `Por refinar` aparte: ese Estado nunca es `Backlog`, así
 # que el filtro por Estado ya lo deja fuera. Además, a diferencia de los
 # grupos 1 y 2 -que solo leen `Lista`, donde esa definición ya se dio por
@@ -277,6 +280,7 @@ ciclos_de_dependencias() {
 # los pasa. Espeja los de los grupos 1 y 2 de `armar_cola`: Nivel Tarea,
 # Agente distinto de humano y, si tiene Padre, que sea una Épica en Lista o En
 # progreso (<abiertas>, sus ids). Una Épica nunca se ejecuta: corren sus hijas.
+# `--lista` solo deja este motivo a la Épica que ya las tiene.
 motivos_exclusion() {  # motivos_exclusion <card JSON> <abiertas JSON>
   local item=$1 abiertas=$2 nivel padre pagina rc motivo motivos=()
   nivel=$(jq -r '.nivel // empty' <<<"$item")
@@ -309,8 +313,11 @@ motivos_exclusion() {  # motivos_exclusion <card JSON> <abiertas JSON>
 # Todas las cards en Lista del proyecto, cada una con `clase` (ejecutable,
 # retenida o excluida) y `detalle`. Un filtro sin cumplir gana sobre una
 # dependencia pendiente: esa card no corre aunque la dependencia se cierre.
-clasificar_lista() {  # clasificar_lista <código>
-  local codigo=$1 en_lista abiertas item clase detalle items=()
+# Con `con-epicas`, cada Épica pasa además por `clasificar_epica` (DEVKIT-518) y
+# puede salir `por-planificar` o `retenida`. Sin ese argumento -`--espera`- queda
+# `excluida`: no suma en ninguna cuenta ni hace nombrar la card que espera merge.
+clasificar_lista() {  # clasificar_lista <código> [con-epicas]
+  local codigo=$1 con_epicas=${2:-} en_lista abiertas item clase detalle epica items=()
   if ! en_lista=$("$NOTION" en-lista "$codigo" 2>&1); then
     err "no pude leer Notion (en-lista): $en_lista"
     return 1
@@ -328,6 +335,16 @@ clasificar_lista() {  # clasificar_lista <código>
     if [ -z "$detalle" ]; then
       detalle=$(dependencias_pendientes "$item") || return 1
       if [ -n "$detalle" ]; then clase=retenida; else clase=ejecutable; fi
+    fi
+    if [ -n "$con_epicas" ] && [ "$(jq -r '.nivel // empty' <<<"$item")" = Épica ]; then
+      epica=$(clasificar_epica "$item") || return 1
+      case "$epica" in
+        con-hijas) ;;
+        humano) detalle="Agente = humano" ;;
+        retenida) clase=retenida; detalle=$(dependencias_pendientes "$item") || return 1 ;;
+        sin-criterios) detalle="sin Criterios de aceptación: el bucle no la planifica" ;;
+        planificable) clase=por-planificar; detalle=$(jq -r '.titulo // "" | .[:60]' <<<"$item") ;;
+      esac
     fi
     items+=("$(jq -c --arg c "$clase" --arg d "$detalle" '. + {clase: $c, detalle: $d}' <<<"$item")")
   done < <(jq -c 'sort_by(.numero)[]' <<<"$en_lista")
@@ -676,7 +693,7 @@ modo_lista() {
   [ -n "$codigo" ] || { err "no encuentro \"project\" en $WS/.devkit/devkit.toml"; exit 1; }
   activas=$("$NOTION" activas "$codigo" 2>&1) || { err "no pude leer Notion: $activas"; exit 1; }
   cola=$(armar_cola "$activas") || exit 1
-  clasificadas=$(clasificar_lista "$codigo") || exit 1
+  clasificadas=$(clasificar_lista "$codigo" con-epicas) || exit 1
   ciclos=$(ciclos_de_dependencias) || exit 1
   # Diez filas, pero nunca se recorta una card en Lista: quedaría sin
   # aparecer en ningún grupo (DEVKIT-467). Las de Lista van antes que las de
@@ -698,6 +715,7 @@ modo_lista() {
           | if .clase == "ejecutable"
             then .clase = "excluida" | .detalle = "no entró a la cola en esta consulta; vuelve a correr dk --cola"
             else . end)' <<<"$clasificadas")
+  seccion_lista "$resto" por-planificar "Por planificar:"
   seccion_lista "$resto" retenida "Retenidas por dependencia:"
   seccion_lista "$resto" excluida "Excluidas de la cola:"
   [ -z "$ciclos" ] || printf '\nCiclos de dependencias (corrige "Depende de" en Notion):\n%s\n' "$ciclos"
@@ -1429,7 +1447,8 @@ echo "$*" >>"$FAKE_LLAMADAS"
 [ "$1" != "${FAKE_FALLA:-}" ] || { echo "HTTP 000" >&2; exit 1; }
 case "$1 $2" in
   "activas DEVKIT") echo "${FAKE_ACTIVAS:-[]}" ;;
-  "epicas-abiertas DEVKIT") echo "$FAKE_EPICAS" ;;
+  "epicas-abiertas DEVKIT") echo "${FAKE_EPICAS:-[]}" ;;
+  "en-lista DEVKIT") echo "${FAKE_EN_LISTA:-[]}" ;;
   "hijas con-hijas") echo '[{"id":"h1","estado":"Hecha"},{"id":"h2","estado":"Bloqueada"}]' ;;
   "criterios sin-criterios"*) echo "Pendientes de definir" ;;
   "criterios vacia") ;;
@@ -1518,6 +1537,51 @@ FIN
   planificar "$libre" "$(epica sin-criterios 402)" >/dev/null
   check "--planificar: solo lee, no escribe en Notion" 0 \
     "$(grep -cE '^(set|comentar) ' "$llamadas_plan")"
+
+  # DEVKIT-518: --lista y --espera con Épicas en Lista. Mismo doble que
+  # --planificar: FAKE_EN_LISTA son las filas de en-lista.
+  en_lista() {  # en_lista <modo> <card JSON>...
+    local modo=$1
+    shift
+    env FAKE_LLAMADAS="$llamadas_plan" FAKE_EN_LISTA="$(printf '%s\n' "$@" | jq -s -c .)" \
+      DEVKIT_NOTION_BIN="$notion_plan" DEVKIT_WS="$ws" DEVKIT_PS_BIN="$ps_libre" \
+      bash "$HERE/cola.sh" "$modo"
+  }
+  # Una card de --lista con el encabezado de la sección en la que sale.
+  fila() {  # fila <salida> <Clave>
+    awk -v c="$2" '/:$/ { s = $0 } $1 == c { sub(/ +/, " "); print s " " $0 }' <<<"$1"
+  }
+  local epicas_lista=(
+    "$(epica libre 440 | jq -c '. + {numero: 440, titulo: "épica nueva"}')"
+    "$(epica sin-criterios 441 | jq -c '. + {numero: 441}')"
+    "$(epica libre 442 Lista media 01 claude abierta | jq -c '. + {numero: 442}')"
+    "$(epica libre 443 Lista media 01 humano | jq -c '. + {numero: 443}')"
+    "$(epica con-hijas 444 | jq -c '. + {numero: 444}')"
+    "$(epica libre 445 Lista media 01 claude hecha | jq -c '. + {numero: 445}')"
+  )
+  got=$(en_lista --lista "${epicas_lista[@]}")
+  check "--lista: Épica planificable sale en Por planificar" \
+    "Por planificar: DEVKIT-440 épica nueva" "$(fila "$got" DEVKIT-440)"
+  check "--lista: la planificable no sale en otra sección" 1 \
+    "$(grep -c '^DEVKIT-440 ' <<<"$got")"
+  check "--lista: Épica sin Criterios sale en Excluidas" \
+    "Excluidas de la cola: DEVKIT-441 sin Criterios de aceptación: el bucle no la planifica" \
+    "$(fila "$got" DEVKIT-441)"
+  check "--lista: Épica con dependencia abierta sale en Retenidas" \
+    "Retenidas por dependencia: DEVKIT-442 depende de DEVKIT-40 (En progreso)" \
+    "$(fila "$got" DEVKIT-442)"
+  check "--lista: Épica con Agente = humano sale en Excluidas" \
+    "Excluidas de la cola: DEVKIT-443 Agente = humano" "$(fila "$got" DEVKIT-443)"
+  check "--lista: Épica con hijas conserva el motivo" \
+    "Excluidas de la cola: DEVKIT-444 Nivel = Épica: la cola ejecuta sus hijas, no la Épica" \
+    "$(fila "$got" DEVKIT-444)"
+  check "--lista: Épica con la dependencia Hecha, Por planificar" 1 \
+    "$(fila "$got" DEVKIT-445 | grep -c '^Por planificar: ')"
+  check "--espera: ninguna Épica suma en las tres cuentas" \
+    "$(printf '0\t0\t0\t-')" "$(en_lista --espera "${epicas_lista[@]}")"
+  got=$(FAKE_FALLA=hijas en_lista --lista "${epicas_lista[@]}" 2>/dev/null)
+  rc_plan=$?
+  check "--lista: Notion falla en hijas: sin salida y exit 1" "1:" "$rc_plan:$got"
 
   return $fail
 }
