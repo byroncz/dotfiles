@@ -83,7 +83,10 @@
 # `cola.sh` (sin argumento) no imprime nada si hay una Tarea `En progreso` o
 # `Revisión automática` en el proyecto, o un `task-start` vivo para una card en
 # `Lista` (misma detección de `ps` que task-next.sh): una sola card en
-# desarrollo a la vez. Una card en `Lista para merge` no corta (DEVKIT-474):
+# desarrollo a la vez. Tampoco con un `epic-plan` vivo sobre una Épica en
+# `Lista` (DEVKIT-517): sus hijas aún no existen, y elegir ahora sacaría de
+# Backlog una card que va después de ellas. Una card en `Lista para merge` no
+# corta (DEVKIT-474):
 # solo retiene a las que la declaran en `Depende de`, porque no está `Hecha`.
 # Varias ramas pueden quedar abiertas sobre el mismo `main`; un choque que se
 # conozca de antemano se evita declarando la dependencia. Una Épica En progreso
@@ -579,6 +582,7 @@ modo_siguiente() {
   [ -n "$codigo" ] || { err "no encuentro \"project\" en $WS/.devkit/devkit.toml"; exit 1; }
   activas=$("$NOTION" activas "$codigo" 2>&1) || { err "no pude leer Notion: $activas"; exit 1; }
   trabajo_en_curso "$activas" && exit 0
+  skill_viva epic-plan "$activas" && exit 0
   cola=$(armar_cola "$activas") || exit 1
   elegido=$(jq -c '.[0] // empty' <<<"$cola")
   [ -n "$elegido" ] || exit 0
@@ -1020,7 +1024,7 @@ FIN
 echo "\$*" >>"$llamadas_backlog"
 case "\$1 \$2" in
   "activas DEVKIT")
-    echo '[]' ;;
+    echo "\${FAKE_ACTIVAS:-[]}" ;;
   "epicas-backlog DEVKIT")
     echo '[{"id":"epica-300","clave":"DEVKIT-300","prioridad":"alta","creado":"2026-01-01T00:00:00.000Z"}]' ;;
   "hijas epica-300")
@@ -1056,6 +1060,18 @@ case "\$1 \$2" in
 esac
 FIN
   chmod +x "$notion_backlog"
+
+  # DEVKIT-517: mientras se planifica una Épica, Backlog no se toca.
+  local ps_planificando="$tmp/ps-planificando"
+  printf '#!/usr/bin/env bash\necho "claude -p /epic-plan DEVKIT-400 --model x"\n' >"$ps_planificando"
+  chmod +x "$ps_planificando"
+  : >"$llamadas_backlog"
+  got=$(env FAKE_ACTIVAS='[{"clave":"DEVKIT-400","estado":"Lista","nivel":"Épica"}]' \
+    DEVKIT_NOTION_BIN="$notion_backlog" DEVKIT_WS="$ws" DEVKIT_PS_BIN="$ps_planificando" bash "$HERE/cola.sh")
+  check "Backlog: con un epic-plan vivo no ofrece ninguna card" "" "$got"
+  check "Backlog: con un epic-plan vivo no escribe en Notion" 0 \
+    "$(grep -cE '^(set|comentar) ' "$llamadas_backlog")"
+  : >"$llamadas_backlog"
 
   got=$(env DEVKIT_NOTION_BIN="$notion_backlog" DEVKIT_WS="$ws" DEVKIT_PS_BIN="$ps_libre" bash "$HERE/cola.sh")
   check "Backlog: Lista vacía, toma primero la hija de la Épica en Backlog" "DEVKIT-301" "$got"

@@ -11,6 +11,7 @@
 #   último marcador OK para el head                         -> cola.sh
 #   3 ciclos respondidos y CAMBIOS otra vez en el head      -> task-block.sh
 #   PR mergeado, sin marcador devkit-closed                 -> task-close.sh
+#   sin PR: Épica en Lista sin hijas (cola.sh --planificar) -> epic-plan
 #
 # PR marcado draft en GitHub                                -> nada (DEVKIT-250)
 # mergeable=CONFLICTING en GitHub (con main)                -> task-fix "mezcla origin/main..."
@@ -48,6 +49,14 @@
 # abajo, es el punto del bucle que lo hace. Es idempotente (la guarda de "algo en curso"
 # vive dentro de cola.sh), así que repetirlo tras un rebuild, o dos pasadas
 # seguidas, no lanza nada dos veces.
+#
+# En ese mismo punto, antes de pedir una Tarea, se pregunta a
+# `cola.sh --planificar` qué Épica en Lista no tiene hijas y se lanza
+# `epic-plan` sobre ella (DEVKIT-517): sus hijas van primero en la cola, así que
+# tomar antes una Tarea gastaría la reserva de Backlog. Se lanza una sola vez por
+# Épica en cada vida del contenedor, salvo que `devkit-run` corte antes de
+# correrlo; las que no tienen Criterios de aceptación solo dejan un aviso en
+# watch.log. Ver `planificar_epica`.
 #
 # Antes de eso, cada pasada también corre `arrastrar_hijas` (DEVKIT-121): una
 # Épica en Lista o En progreso con hijas en Backlog -creadas a mano, o antes
@@ -1614,8 +1623,106 @@ LANZAR_COLA_ULTIMO_MOTIVO=""
 # (`motivo_espera_cola`); sin ella, el "cola-<n> espera: ..." quedaría pegado
 # en DETALLE aunque la cola ya se hubiera vaciado. Sin motivo pendiente no
 # escribe nada: una cola vacía de por sí no deja rastro en watch.log.
+
+# Por qué no se puede lanzar ahora, o nada si el workspace está libre. Mismo
+# chequeo que task-begin.sh antes de tocar el workspace (DEVKIT-120, H1): sin
+# él, un archivo sin commit o un `claude -p` ajeno hacía fallar `task-start` en
+# cada pasada, y `task_begin_fallo` bloqueaba la cola entera card por card,
+# minuto a minuto. Excepción (DEVKIT-380): con <Clave>, los cambios sin commit
+# sobre la rama de esa card, sin conflictos, no detienen nada: task-begin.sh los
+# adopta. Una Épica no tiene rama, así que se llama sin Clave.
+motivo_de_espera() {  # motivo_de_espera [Clave de la Tarea]
+  local clave=${1:-} sucio otros
+  sucio=$(git -C "$WS" status --porcelain --untracked-files=all 2>/dev/null)
+  if [ -n "$sucio" ] && [ -n "$clave" ] \
+     && [[ $(git -C "$WS" branch --show-current 2>/dev/null) =~ ^(feat|fix|chore)/"$clave"(-|$) ]] \
+     && [ -z "$(git -C "$WS" ls-files --unmerged 2>/dev/null)" ]; then
+    sucio=""
+  fi
+  if [ -n "$sucio" ]; then
+    printf 'workspace sucio: %s' "$(printf '%s' "$sucio" | tr '\n' ' ')"
+  elif ! otros=$("$DEVKIT_RUN" --otros-agentes 2>&1); then
+    printf 'otro agente: %s' "$(printf '%s' "$otros" | tr '\n' ' ')"
+  fi
+}
+
+avisar_espera_cola() {  # avisar_espera_cola <n> <motivo>
+  [ "$2" != "$LANZAR_COLA_ULTIMO_MOTIVO" ] || return 0
+  log "cola-$1 espera: $2"
+  LANZAR_COLA_ULTIMO_MOTIVO=$2
+}
+
+lanzar_de_cola() {  # lanzar_de_cola <n> <skill> <Clave> <qué se lanzó>
+  local n=$1 skill=$2 clave=$3 que=$4 out rc estado
+  LANZAR_COLA_ULTIMO_MOTIVO=""
+  # `7>&-`: el worker sobrevive a esta función y no debe heredar `$COLA_LOCK`.
+  out=$(DEVKIT_ORIGEN=bucle "$DEVKIT_RUN" "$skill" "$clave" 2>&1 7>&-)
+  rc=$?
+  printf '%s\n' "$out" >"$RUN_DIR/cola-$n.log"
+  estado=terminado
+  [ "$rc" -eq 0 ] || estado="falló (rc=$rc)"
+  log "cola-$n $estado: bash, $que: $skill $clave :: $(printf '%s' "$out" | tail -1 | cut -c1-160)"
+  [ "$rc" -eq 0 ] || log "ALARMA: cola-$n terminó con error (rc=$rc); ver $RUN_DIR/cola-$n.log"
+  return "$rc"
+}
+
+# La Épica en Lista sin hijas, antes que la siguiente Tarea (DEVKIT-517). Sale
+# con 0 si la pasada termina aquí y con 1 si debe seguir con la cola de Tareas.
+# Toda línea que no sea `planificar` o `sin-criterios` se ignora.
+#
+# La marca `planificar:<Clave>` se pone antes de lanzar y no se quita: un
+# `epic-plan` que no crea hijas deja la Épica igual, y sin la marca el bucle lo
+# relanzaría en cada pasada con el modelo más caro. Solo se quita si `devkit-run`
+# cortó antes de correrlo -65 sin modelo, 69 arranque sin terminar, 71 no lanzó
+# o sesión caducada-: ahí no hubo gasto y la pasada siguiente lo reintenta. Con
+# cualquier otro error la marca queda y el log dice cómo lanzarla a mano: el 70
+# mezcla cortes sin gasto (sin Notion) con un `claude -p` muerto tras arrancar.
+planificar_epica() {  # planificar_epica <n>
+  local n=$1 plan rc tipo clave epica="" motivo tarea
+  plan=$("$COLA_BIN" --planificar 2>&1)
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    log "ALARMA: cola-$n no pudo leer qué Épica planificar (rc=$rc): $(printf '%s' "$plan" | tail -1 | cut -c1-160)"
+    return 0
+  fi
+  while IFS=$'\t' read -r tipo clave; do
+    case "$tipo" in
+      planificar) epica=$clave ;;
+      sin-criterios)
+        launched "sin-criterios:$clave" && continue
+        mark "sin-criterios:$clave"
+        log "cola-$n: $clave sin Criterios de aceptación; no se planifica hasta que los tenga" ;;
+    esac
+  done <<<"$plan"
+  [ -n "$epica" ] || return 1
+  launched "planificar:$epica" && return 1
+  motivo=$(motivo_de_espera)
+  if [ -n "$motivo" ]; then
+    avisar_espera_cola "$n" "$motivo"
+    # Si lo sucio es de la rama de la Tarea que sigue, solo ella puede limpiar
+    # el workspace (DEVKIT-380): cortar aquí detendría la cola entera. En
+    # cualquier otra espera no se consulta `cola.sh`: puede mover cards de
+    # Backlog a Lista y nada se lanzaría.
+    if [[ $motivo == "workspace sucio: "* ]] \
+       && [[ $(git -C "$WS" branch --show-current 2>/dev/null) =~ ^(feat|fix|chore)/[A-Z][A-Z0-9]*-[0-9]+(-|$) ]]; then
+      tarea=$("$COLA_BIN" 2>/dev/null) && [ -n "$tarea" ] && [ -z "$(motivo_de_espera "$tarea")" ] && return 1
+    fi
+    return 0
+  fi
+  mark "planificar:$epica"
+  lanzar_de_cola "$n" epic-plan "$epica" "lanzada la planificación de la Épica"
+  rc=$?
+  case $rc in
+    0) ;;
+    65|69|71) unmark "planificar:$epica" ;;
+    *) log "ALARMA: cola-$n: el bucle no reintentará planificar $epica mientras viva el contenedor; para lanzarla a mano: devkit-run epic-plan $epica" ;;
+  esac
+  return 0
+}
+
 elegir_y_lanzar() {  # elegir_y_lanzar <n>; solo desde `lanzar_cola`
-  local n=$1 siguiente out rc estado sucio otros motivo
+  local n=$1 siguiente rc motivo
+  planificar_epica "$n" && return
   siguiente=$("$COLA_BIN" 2>&1)
   rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -1629,39 +1736,12 @@ elegir_y_lanzar() {  # elegir_y_lanzar <n>; solo desde `lanzar_cola`
     fi
     return 0
   fi
-  # Mismo chequeo que task-begin.sh antes de tocar el workspace (DEVKIT-120,
-  # H1): sin él, un archivo sin commit o un `claude -p` ajeno hacía fallar
-  # `task-start` en cada pasada, y `task_begin_fallo` bloqueaba la cola
-  # entera card por card, minuto a minuto.
-  # Excepción (DEVKIT-380): cambios sin commit sobre la rama de la propia card
-  # elegida, sin conflictos, no detienen nada: task-begin.sh los adopta.
-  sucio=$(git -C "$WS" status --porcelain --untracked-files=all 2>/dev/null)
-  if [ -n "$sucio" ] \
-     && [[ $(git -C "$WS" branch --show-current 2>/dev/null) =~ ^(feat|fix|chore)/"$siguiente"(-|$) ]] \
-     && [ -z "$(git -C "$WS" ls-files --unmerged 2>/dev/null)" ]; then
-    sucio=""
-  fi
-  if [ -n "$sucio" ]; then
-    motivo="workspace sucio: $(printf '%s' "$sucio" | tr '\n' ' ')"
-  elif ! otros=$("$DEVKIT_RUN" --otros-agentes 2>&1); then
-    motivo="otro agente: $(printf '%s' "$otros" | tr '\n' ' ')"
-  fi
-  if [ -n "${motivo:-}" ]; then
-    if [ "$motivo" != "$LANZAR_COLA_ULTIMO_MOTIVO" ]; then
-      log "cola-$n espera: $motivo"
-      LANZAR_COLA_ULTIMO_MOTIVO=$motivo
-    fi
+  motivo=$(motivo_de_espera "$siguiente")
+  if [ -n "$motivo" ]; then
+    avisar_espera_cola "$n" "$motivo"
     return 0
   fi
-  LANZAR_COLA_ULTIMO_MOTIVO=""
-  # `7>&-`: el worker sobrevive a esta función y no debe heredar `$COLA_LOCK`.
-  out=$(DEVKIT_ORIGEN=bucle "$DEVKIT_RUN" task-start "$siguiente" 2>&1 7>&-)
-  rc=$?
-  printf '%s\n' "$out" >"$RUN_DIR/cola-$n.log"
-  estado=terminado
-  [ "$rc" -eq 0 ] || estado="falló (rc=$rc)"
-  log "cola-$n $estado: bash, lanzada la siguiente card: task-start $siguiente :: $(printf '%s' "$out" | tail -1 | cut -c1-160)"
-  [ "$rc" -eq 0 ] || log "ALARMA: cola-$n terminó con error (rc=$rc); ver $RUN_DIR/cola-$n.log"
+  lanzar_de_cola "$n" task-start "$siguiente" "lanzada la siguiente card"
 }
 
 # Entre que cola.sh mira si hay un `task-start` vivo y que el worker nuevo
