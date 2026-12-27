@@ -90,6 +90,38 @@ FIN
 }
 instalar_apagado || echo "devkit-startup: no se pudo instalar el apagado automático" >&2
 
+# Recolector y tope de la caché de build (DEVKIT-525): sin tope crece sin límite.
+# Va antes de esperar a Docker para que una VM nueva lo tenga al instalarlo.
+# Un archivo con otro contenido es del humano y no se pisa (como DEVKIT-514).
+configurar_docker() {
+  local conf="${DEVKIT_RAIZ:-}/etc/docker/daemon.json"
+  local json='{
+  "builder": {
+    "gc": {
+      "enabled": true,
+      "defaultKeepStorage": "512MB"
+    }
+  }
+}'
+
+  if [ -e "$conf" ]; then
+    # Con el tope ya puesto, sea nuestro o del humano, no hay nada que avisar.
+    grep -q defaultKeepStorage "$conf" && return 0
+    echo "devkit-startup: $conf tiene otro contenido y no se modifica; debe incluir este bloque:" >&2
+    printf '%s\n' "$json" >&2
+    return 0
+  fi
+
+  # Se escribe aparte y se renombra: un archivo a medias pasaría por ajeno.
+  mkdir -p "${conf%/*}" && printf '%s\n' "$json" > "$conf.tmp" &&
+    mv "$conf.tmp" "$conf" || return 1
+
+  # Con Docker ya instalado, systemd pudo levantarlo antes y sin el archivo.
+  command -v docker >/dev/null 2>&1 || return 0
+  systemctl restart docker
+}
+configurar_docker || echo "devkit-startup: no se pudo configurar la caché de build de Docker" >&2
+
 home="$(getent passwd "$DEVKIT_USER" | cut -d: -f6)"
 [ -n "$home" ] || fallar "no existe el usuario $DEVKIT_USER"
 devkit="$home/.devkit/bin/devkit"

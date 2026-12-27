@@ -22,8 +22,10 @@ FIN
 printf '#!/bin/sh\necho "dev:x:1000:1000::%s:/bin/sh"\n' "$tmp/home" > "$tmp/bin/getent"
 printf '#!/bin/sh\nshift 3\nexec "$@"\n' > "$tmp/bin/runuser"
 printf '#!/bin/sh\necho "devkit $*" >> "$LLAMADAS"\n' > "$tmp/home/.devkit/bin/devkit"
-# `systemctl` se anota aparte: no es parte de levantar los contenedores.
-printf '#!/bin/sh\necho "$*" >> "%s"\n' "$tmp/systemctl" > "$tmp/bin/systemctl"
+# `systemctl` se anota aparte: no es parte de levantar los contenedores. El
+# reinicio de Docker se anota además con ellos, para probar que va antes.
+printf '#!/bin/sh\necho "$*" >> "%s"\n[ "$*" != "restart docker" ] || echo "systemctl $*" >> "$LLAMADAS"\n' \
+  "$tmp/systemctl" > "$tmp/bin/systemctl"
 chmod +x "$tmp/bin/"* "$tmp/home/.devkit/bin/devkit"
 apagado_b64="$(base64 < "$aqui/apagado.sh" | tr -d '\n')"
 
@@ -43,9 +45,37 @@ caso() {  # caso <nombre> <contenedores que existen> <net_open> <llamadas espera
 }
 
 recrear_proxy="docker compose --project-directory $tmp/home/.devkit/p up -d --no-deps --force-recreate proxy"
+comprobar() {  # comprobar <nombre> <comando>...
+  local nombre="$1"; shift
+  if "$@" >/dev/null 2>&1; then echo "ok    $nombre"; else echo "FALLA $nombre"; fallos=1; fi
+}
+daemon="$tmp/raiz/etc/docker/daemon.json"
+cat > "$tmp/daemon-esperado" <<'FIN'
+{
+  "builder": {
+    "gc": {
+      "enabled": true,
+      "defaultKeepStorage": "512MB"
+    }
+  }
+}
+FIN
+
+# El primer arranque escribe daemon.json (DEVKIT-525); el segundo no lo toca.
+caso "primer arranque: reinicia Docker antes de docker start" "devkit-p devkit-p-proxy" 0 \
+  "systemctl restart docker
+docker start devkit-p-proxy
+docker start devkit-p"
+comprobar "caché: crea daemon.json" cmp "$tmp/daemon-esperado" "$daemon"
+touch -t 200001010000 "$daemon"
+touch -t 200001020000 "$tmp/ref"
 caso "los dos existen: solo docker start" "devkit-p devkit-p-proxy" 0 \
   "docker start devkit-p-proxy
 docker start devkit-p"
+sin_reescribir() { [ ! "$daemon" -nt "$tmp/ref" ]; }
+comprobar "caché: el segundo arranque no reescribe daemon.json" sin_reescribir
+un_reinicio() { [ "$(grep -cx 'restart docker' "$tmp/systemctl")" = 1 ]; }
+comprobar "caché: reinicia Docker una sola vez" un_reinicio
 caso "no existen: devkit up" "" 0 "devkit up p"
 caso "solo el proxy: devkit up" "devkit-p-proxy" 0 "devkit up p"
 caso "falta el proxy: se recrea solo el proxy" "devkit-p" 0 \
@@ -55,10 +85,6 @@ caso "proxy en net-open: se recrea cerrado" "devkit-p devkit-p-proxy" 1 \
   "$recrear_proxy
 docker start devkit-p"
 
-comprobar() {  # comprobar <nombre> <comando>...
-  local nombre="$1"; shift
-  if "$@" >/dev/null 2>&1; then echo "ok    $nombre"; else echo "FALLA $nombre"; fallos=1; fi
-}
 raiz="$tmp/raiz"
 timer="$raiz/etc/systemd/system/devkit-apagado.timer"
 conf="$raiz/etc/default/devkit-apagado"
@@ -132,6 +158,71 @@ cp "$tmp/conf-460" "$conf"
 caso "repone el archivo viejo: arranca" "" 0 "devkit up p"
 comprobar "repone el archivo viejo: queda igual" cmp "$tmp/conf-460" "$conf"
 
+# Un daemon.json ajeno no se toca. Si ya trae el tope, tampoco se avisa.
+sin_reinicio() { ! grep -qx 'restart docker' "$tmp/systemctl"; }
+printf '{"data-root": "/datos", "builder": {"gc": {"defaultKeepStorage": "2GB"}}}\n' > "$daemon"
+cp "$daemon" "$tmp/antes"
+: > "$tmp/systemctl"
+caso "daemon.json ajeno con el tope: arranca" "" 0 "devkit up p"
+comprobar "daemon.json ajeno con el tope: queda igual" cmp "$tmp/antes" "$daemon"
+sin_aviso() { ! grep -q 'debe incluir este bloque' "$tmp/salida"; }
+comprobar "daemon.json ajeno con el tope: no avisa" sin_aviso
+comprobar "daemon.json ajeno con el tope: no reinicia Docker" sin_reinicio
+
+printf '{"data-root": "/datos"}\n' > "$daemon"
+cp "$daemon" "$tmp/antes"
+: > "$tmp/systemctl"
+caso "daemon.json ajeno: arranca" "" 0 "devkit up p"
+comprobar "daemon.json ajeno: queda igual" cmp "$tmp/antes" "$daemon"
+comprobar "daemon.json ajeno: avisa qué bloque falta" \
+  grep -q '"defaultKeepStorage": "512MB"' "$tmp/salida"
+comprobar "daemon.json ajeno: el aviso sale en el log" \
+  grep -q '^devkit-startup: .*debe incluir este bloque' "$tmp/salida"
+comprobar "daemon.json ajeno: no reinicia Docker" sin_reinicio
+
+# Sin poder escribirlo: /etc/docker es un archivo.
+rm -rf "$raiz/etc/docker"
+: > "$raiz/etc/docker"
+caso "no puede escribir daemon.json: arranca igual" "" 0 "devkit up p"
+comprobar "no puede escribir daemon.json: avisa" \
+  grep -q 'no se pudo configurar la caché' "$tmp/salida"
+rm -f "$raiz/etc/docker"
+
+# daemon.json se escribe aunque el arranque falle después. Cada caso parte de
+# una VM sin él.
+falla_con_daemon() {  # falla_con_daemon <nombre> <PATH> <mensaje del fallo>
+  rm -rf "$raiz/etc/docker"
+  : > "$tmp/systemctl"
+  : > "$tmp/llamadas"
+  if PATH="$2" LLAMADAS="$tmp/llamadas" EXISTEN="" DEVKIT_DOCKER_WAIT=0 \
+       DEVKIT_USER=dev DEVKIT_PROJECT=p DEVKIT_RAIZ="$raiz" \
+       DEVKIT_APAGADO_B64="$apagado_b64" "$BASH" "$aqui/startup.sh" >"$tmp/salida" 2>&1; then
+    echo "FALLA $1: debía salir con error"; fallos=1; return
+  fi
+  comprobar "$1: falla por lo esperado" grep -q "$3" "$tmp/salida"
+  comprobar "$1: daemon.json queda escrito" cmp "$tmp/daemon-esperado" "$daemon"
+}
+
+mkdir -p "$tmp/sin-usuario"
+printf '#!/bin/sh\nexit 2\n' > "$tmp/sin-usuario/getent"
+chmod +x "$tmp/sin-usuario/getent"
+falla_con_daemon "sin usuario" "$tmp/sin-usuario:$tmp/bin:$PATH" 'no existe el usuario'
+
+mv "$tmp/home/.devkit/bin/devkit" "$tmp/devkit"
+falla_con_daemon "sin proyecto" "$tmp/bin:$PATH" 'instala el proyecto'
+mv "$tmp/devkit" "$tmp/home/.devkit/bin/devkit"
+
+# Sin Docker instalado: un PATH con solo lo que startup.sh usa. Llega hasta la
+# espera de Docker, así que prueba también que escribe antes de ella.
+mkdir -p "$tmp/sin-docker"
+for c in base64 cat chmod cmp cut mkdir mv sleep; do
+  ln -s "$(command -v "$c")" "$tmp/sin-docker/$c"
+done
+cp "$tmp/bin/getent" "$tmp/bin/systemctl" "$tmp/sin-docker/"
+falla_con_daemon "sin Docker" "$tmp/sin-docker" 'Docker no respondió'
+comprobar "sin Docker: no reinicia nada" sin_reinicio
+
+rm -rf "$raiz/etc/docker"
 printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/systemctl"
 caso "systemctl falla: devkit arranca igual" "" 0 "devkit up p"
 exit "$fallos"
