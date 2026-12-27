@@ -8,52 +8,59 @@ este repo, y las tareas se gestionan en Notion.
 ## Instalación en el host
 
 El host necesita bash y Docker Compose. macOS y Linux corren tal cual; en
-Windows, con WSL. `devkit awake` solo funciona en macOS (usa `caffeinate`);
-`devkit code` abre el navegador con `open` y, donde no existe, imprime la
-URL para pegarla a mano.
+Windows, con WSL. `devkit awake` solo funciona en macOS (usa `caffeinate`).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/byroncz/dotfiles/main/new-project.sh | sh -s -- <proyecto> --version X.Y.Z
 devkit up <proyecto>
-devkit code <proyecto>
+devkit shell <proyecto>
 ```
 
 El primer comando instala `~/.devkit/bin/devkit` y deja el proyecto listo en
 `~/.devkit/<proyecto>/`. El segundo levanta los contenedores y construye la
-imagen la primera vez. El tercero abre el editor en el navegador, ya
-autenticado con un token por proyecto.
+imagen la primera vez. El tercero abre una shell dentro del contenedor.
 
-Si el editor responde `403 Forbidden` en vez de abrir, no es que el token se
-haya perdido ni que el contenedor falle: la cookie de sesión de
-openvscode-server vence a los 7 días sin una carga real de la página (una
-pestaña ya abierta no cuenta, sigue por websocket). `devkit code <proyecto>`
-vuelve a inyectar el token y renueva la cookie por otros 7 días.
+Cada proyecto recibe su propio puerto de host para el retorno OAuth, asignado
+por `new-project.sh` al instalarlo: para verlo, `cat ~/.devkit/<proyecto>/.env`.
 
-Cada proyecto recibe su propio par de puertos de host (editor y retorno
-OAuth), asignado por `new-project.sh` al instalarlo: para verlos, `cat
-~/.devkit/<proyecto>/.env`.
+Para sumar un paquete de sistema, corre dentro del contenedor `dk --declarar
+apt jq`: abre un PR con auto-merge que lo suma a `apt` de
+`.devkit/devkit.toml`, sin card ni revisión de agentes. Tras aprobarlo y
+mergearlo, corre `devkit recreate <proyecto>` en el host: reconstruye con caché
+desde la capa de paquetes, `rebuild` no hace falta. `domains` (`dk --declarar
+domains pypi.org`) es la excepción: el PR sale sin auto-merge y espera a que un
+humano lo apruebe y lo mergee, porque la lista blanca es lo que contiene al
+agente y no puede ampliarla él mismo. Si una card quedó bloqueada por ese
+dominio, `devkit proxy <proyecto> --ref <rama>` en el host lo aplica ya, sin
+esperar el merge.
 
-El editor VS Code no guarda su sesión (la de GitHub Pull Requests, entre
-otras) del lado del servidor: no hay volumen para eso. El shim del proxy le
-agrega al editor la clave que necesita para cifrar su almacén de secretos en
-el navegador, así que la sesión sobrevive a `devkit recreate` mientras uses
-el mismo navegador y el mismo puerto de host; cambiar cualquiera de los dos
-la pierde. Tampoco guarda las extensiones: esas vienen en la imagen. La
-vista de Extensiones no tiene tienda en vivo: el build baja las extensiones
-con la red del host, pero el proxy en vivo del contenedor solo deja pasar lo
-que está en `allowlist.base` más `domains` de `.devkit/devkit.toml`, así que
-buscar ahí solo muestra el aviso nativo de que no hay galería configurada,
-sin botón "Instalar". Para sumar una, corre dentro del contenedor `dk
---declarar extensions ms-python.python`: abre un PR con auto-merge que la
-suma a `extensions` de `.devkit/devkit.toml` (se suma a las del template),
-sin card ni revisión de agentes. Tras aprobarlo y mergearlo, corre `devkit
-recreate <proyecto>` en el host: reconstruye con caché solo la capa de
-extensiones, `rebuild` no hace falta. `apt` sigue el mismo camino (`dk
---declarar apt jq`). `domains` (`dk --declarar domains pypi.org`) es la
-excepción: el PR sale sin auto-merge y espera a que un humano lo apruebe y lo
-mergee, porque la lista blanca es lo que contiene al agente y no puede
-ampliarla él mismo. Si una card quedó bloqueada por ese dominio, `devkit proxy
-<proyecto> --ref <rama>` en el host lo aplica ya, sin esperar el merge.
+## Retomar una card bloqueada con PR abierto
+
+Al bloquear, `task-block.sh` deja en el PR un comentario con el marcador
+`devkit-block`, y el bucle no toca ese PR hasta que alguien lo levante. El
+comentario dice cuál de estas dos vías aplica.
+
+Si el PR está en borrador (por ejemplo, porque CI no quedó en verde al
+entregar), el bucle no lee sus comentarios: escribe en la card qué hacer,
+muévela a En progreso y relanza con `dk task-start <Clave>`. Al volver a
+entregar, `task-submit` publica `devkit-resume` y, con CI en verde, marca el PR
+listo.
+
+Si el PR está listo para revisión:
+
+1. Mueve la card a Revisión automática y comenta en el PR qué hacer, en
+   cualquier orden. El bucle lanza `task-fix` con tu comentario en el sondeo
+   siguiente (cada 2 min) y después sigue el ciclo. Vale también si la card se
+   bloqueó antes del primer informe de `pr-review`; si solo quieres que se
+   revise, escríbelo así.
+2. Lo que levanta el bloqueo es el comentario, no mover la card. Si la mueves y
+   no comentas, `dk --estado` muestra "esperando comentario en el PR".
+3. Comenta en la conversación del PR: el bucle no lee los comentarios de línea
+   sobre el diff.
+
+Si el bloqueo te pide mover la card a En progreso y relanzar `dk task-start`
+(por ejemplo, un dominio nuevo), no hace falta comentar: al volver a entregar,
+`task-submit` publica `devkit-resume` y el PR vuelve al ciclo.
 
 ## Verificación local: `.devkit/verify.sh`
 
@@ -75,7 +82,7 @@ script en el repo del proyecto: `.devkit/verify.sh`.
   proyecto que ya existía no lo recibe solo; debe escribirlo antes de pasar a
   2.0.0.
 - Es código del proyecto: se revisa en el diff del PR como cualquier otro.
-  `dk --declarar` no lo acepta (solo suma a `extensions`, `domains` y `apt`),
+  `dk --declarar` no lo acepta (solo suma a `domains` y `apt`),
   así que no se puede colar por un PR `<CÓDIGO>-0` sin revisión.
 - Va en una ruta fija y no en una clave de `devkit.toml`, para no depender de
   si ese archivo se lee del checkout vivo o de `origin/<rama>`.
@@ -197,8 +204,6 @@ uv sync
 | Docker + Compose | Única dependencia del host. Dos contenedores por proyecto: `dev` (trabajo, sin salida directa) y `proxy` (única salida, con lista blanca). | — |
 | Debian | Imagen base sin lenguaje. Usuario `dev` sin `sudo`. | debian:trixie-slim |
 | tinyproxy | Proxy de salida con lista blanca de dominios (`allowlist.base` más `domains` de `.devkit/devkit.toml`). | alpine 3.22 |
-| openvscode-server | Único editor del devkit: `devkit code <proyecto>` abre la URL con token. Extensiones del template más `extensions` de `.devkit/devkit.toml`; sin tienda en vivo, la vista de Extensiones solo lista lo instalado. | 1.109.5 |
-| devkit: enlaces del monitor | Extensión local del editor (sin Open VSX): un `TerminalLinkProvider` que abre el PR de la columna PR de `dk --estado`/`dk --tablero` en el webview de GitHub Pull Requests, sin pestaña nueva, en la terminal integrada. | 0.1.0 |
 | zsh + starship | Shell y prompt de una sola línea: proyecto, rama, cambios, agentes vivos y alarmas. | starship 1.24.2 |
 | Claude Code | Agente principal. Lee `AGENTS.md`, ejecuta las skills, abre PRs y actualiza Notion. | — |
 | Codex | Segundo agente, preparado pero no instalado: mismo `AGENTS.md` y skills. | — |
@@ -206,12 +211,7 @@ uv sync
 | Git | Una rama por card, Conventional Commits con la Clave como ámbito. | — |
 | Notion | Centro de tareas: bases Proyectos, Tareas y Documentación. | — |
 | Bitwarden Secrets Manager | Único lugar de los secretos del proyecto. | bws 2.1.0 |
-| rclone + Dropbox | Respaldo continuo de `sandbox.local/`, cada minuto. | rclone 1.75.1 |
 | Terminal del host | cualquier terminal con bash; ahí corre el comando `devkit`. | — |
-
-Generada por `gen-readme.sh` (verificado con `--check`), no a mano:
-
-Extensiones del editor, versionadas en `devkit/vscode/extensions.toml`: Anthropic.claude-code latest, GitHub.vscode-pull-request-github 0.128.0.
 
 ## Comandos
 
@@ -219,14 +219,14 @@ Extensiones del editor, versionadas en `devkit/vscode/extensions.toml`: Anthropi
 
 | Comando | Qué hace |
 |---|---|
-| `devkit up <proyecto>` | Levanta los contenedores (construye la imagen si falta). Antes de actuar dice de dónde sale `.devkit/devkit.toml` tras un recrear y la lista de `domains`/`apt` que ya hay en `.env` y va a usar compose (no la sincroniza: eso solo lo hace recrear). |
-| `devkit shell <proyecto>` | Espera el arranque, hasta 10 min mostrando el avance, y abre una shell dentro del contenedor. Úsalo para depurar o correr un comando suelto sin abrir el editor. |
-| `devkit code <proyecto>` | Espera el arranque, hasta 10 min mostrando el avance, y abre el editor en el navegador; sin `open`, imprime la URL para pegarla a mano (macOS la abre sola). Úsalo para el trabajo del día a día. Si ves `403 Forbidden`, la cookie del token venció (7 días, valor fijo de openvscode-server): repite el comando para renovarla. |
+| `devkit up <proyecto>` | Levanta los contenedores (construye la imagen si falta). Antes de actuar muestra la lista de `domains`/`apt` que ya hay en `.env` y va a usar compose (no la sincroniza: eso solo lo hace recrear) y dice de qué `origin/<rama>` saldrían al recrear. `/workspace` es un volumen y se conserva. |
+| `devkit shell <proyecto>` | Espera el arranque, hasta 10 min mostrando el avance, y abre una shell dentro del contenedor. Úsalo para el trabajo del día a día, depurar o correr un comando suelto. |
 | `devkit stop <proyecto>` | Detiene sin perder nada. |
-| `devkit down <proyecto>` | Destruye el contenedor; lo no commiteado se pierde. |
-| `devkit recreate <proyecto>` | Recrea los contenedores, reconstruyendo solo las capas que cambiaron. Úsalo tras tocar `.devkit/devkit.toml` o, en modo dev, el propio `devkit/`. Se niega si hay un agente en curso; `--force` salta la guarda. `/workspace` no es un volumen: se vuelve a clonar desde `origin/<rama>`, así que antes de confirmar dice de dónde sale ese `.devkit/devkit.toml` y avisa si el que hay ahora en el contenedor difiere (cambios sin commit o una rama de card): eso se pierde. |
-| `devkit rebuild <proyecto>` | Reconstruye las imágenes desde cero y recrea. Úsalo cuando cambies el Dockerfile o sospeches que la imagen quedó corrupta; `recreate` no alcanza. Sumar una extensión, un dominio o un paquete apt no lo necesita: se declara con `dk --declarar` y basta `recreate`. Misma guarda de agentes en curso y mismo aviso de `.devkit/devkit.toml` que `recreate`. |
+| `devkit down <proyecto>` | Destruye el contenedor. `/workspace` es un volumen y se conserva, con lo no commiteado incluido. |
+| `devkit recreate <proyecto>` | Recrea los contenedores, reconstruyendo solo las capas que cambiaron. Úsalo tras tocar `.devkit/devkit.toml` o, en modo dev, el propio `devkit/`. Se niega si hay un agente en curso; `--force` salta la guarda. `/workspace` es un volumen por proyecto y sobrevive, así que no trae lo último de `origin`: en modo dev, haz `git pull` antes. `domains` y `apt` salen de `origin/<rama>`, y avisa si el `.devkit/devkit.toml` del contenedor difiere. Si el contenedor aún no monta el volumen (primer recrear tras actualizar `compose.yaml`), lo no commiteado se pierde y lo dice antes de confirmar. |
+| `devkit rebuild <proyecto>` | Reconstruye las imágenes desde cero y recrea. Úsalo cuando cambies el Dockerfile o sospeches que la imagen quedó corrupta; `recreate` no alcanza. Sumar un dominio o un paquete apt no lo necesita: se declara con `dk --declarar` y basta `recreate`. Misma guarda de agentes en curso y mismo aviso de `.devkit/devkit.toml` que `recreate`. |
 | `devkit update <proyecto>` | Sube a la versión de template que pide `.devkit/devkit.toml`. También recrea el contenedor (mismo aviso que `recreate` si el toml vivo difiere del de `origin/<rama>`) y, si quedó desincronizado, refresca el propio comando `devkit` del host a esa versión. |
+| `devkit reset-workspace <proyecto>` | Vacía el volumen de `/workspace` y el arranque vuelve a clonar desde `origin/<rama>`. Úsalo cuando el workspace quedó roto (rama equivocada, merge a medias, basura). Destructivo: lista lo que se pierde y pide "si". Se niega si hay un agente vivo o una card En progreso; `--force` solo salta lo que no se pueda comprobar (contenedor apagado o workspace roto). |
 | `devkit logs <proyecto>` | Arranque y bucles del contenedor. |
 | `devkit net-open <proyecto>` | Red abierta en esta sesión, solo para depurar. |
 | `devkit proxy <proyecto> [--ref <rama>]` | Aplica al proxy los `domains` de una rama (o del checkout actual, sin `--ref`) unidos con los de `main`, sin esperar el merge; recrea solo el proxy. Úsalo cuando una card bloqueada pida un dominio nuevo. |
@@ -245,11 +245,13 @@ Extensiones del editor, versionadas en `devkit/vscode/extensions.toml`: Anthropi
 | `ll` | Alias de `ls -lah`. |
 | `c` | Alias de `clear`. |
 | `dk <skill> <Clave>` | Lanza una skill en segundo plano y se queda mostrando su avance hasta que termina. Úsalo para lanzar cualquier skill a mano, fuera del ciclo automático del bucle. Alias largo: `devkit-run`, mismo script y mismos argumentos; los agentes lo invocan así. |
-| `dk --estado [--foto]` | En una terminal se refresca cada 3 s hasta Ctrl-C (`--seguir` sigue aceptado como sinónimo); `--foto` (o sin tty, por ejemplo en un pipe) imprime una sola vez. Muestra todos los agentes del contenedor; Ctrl-C cierra solo el monitor. La columna PR muestra `#<número>`: en una terminal que soporte hipervínculos se abre con Ctrl/Cmd+clic, y en la terminal integrada del editor lo abre en su propio webview de GitHub Pull Requests, sin pestaña nueva. ESTADO se colorea: en curso y Lista para merge en verde y negrita, terminó en verde, Mergeado en morado y negrita, la bloqueada de un veredicto de pr-review en rojo y negrita, error/bloqueada genérica en rojo, no arrancó/no lanzó en gris y el resto en ámbar. La fila "(en espera)" dice en DETALLE por qué el bucle no toma la siguiente card: "workspace sucio: ..." u "otro agente: ..." (leído de watch.log, donde `watch.sh` lo avisa una sola vez, hasta que la cola lanza una card o el bucle reinicia), "modo pausa: ..." o "modo alto: ..." (leído del modo actual) en vez de "cola vacía"; si el bucle está parado dice "bucle parado". |
+| `dk --estado [--foto]` | En una terminal se refresca cada 3 s hasta Ctrl-C (`--seguir` sigue aceptado como sinónimo); `--foto` (o sin tty, por ejemplo en un pipe) imprime una sola vez. Muestra todos los agentes del contenedor; Ctrl-C cierra solo el monitor. La columna PR muestra `#<número>`: en una terminal que soporte hipervínculos se abre con Ctrl/Cmd+clic. ESTADO se colorea: en curso y Lista para merge en verde y negrita, terminó en verde, Mergeado en morado y negrita, la bloqueada de un veredicto de pr-review en rojo y negrita, error/bloqueada genérica en rojo, no arrancó/no lanzó en gris y el resto en ámbar. La fila "(en espera)" dice en DETALLE por qué el bucle no toma la siguiente card: "workspace sucio: ..." u "otro agente: ..." (leído de watch.log, donde `watch.sh` lo avisa una sola vez, hasta que la cola lanza una card o el bucle reinicia), "modo pausa: ..." o "modo alto: ..." (leído del modo actual) en vez de "cola vacía"; si no hay nada que tomar y lo que falta es el merge de una card en Lista para merge, dice "cola detenida: esperando aprobación de <Clave>"; si nada en Lista es ejecutable dice cuántas hay retenidas por dependencia o excluidas por filtro ("cola vacía: 2 retenidas por dependencia (ver dk --cola)"); si el bucle está parado dice "bucle parado". |
 | `dk --tablero [--foto]` | En una terminal se refresca cada 30 s hasta Ctrl-C (`--seguir` sigue aceptado como sinónimo); `--foto` (o sin tty) imprime una sola vez. Muestra las cards activas del proyecto en una tabla. Úsalo para ver de un vistazo qué card está en progreso o bloqueada. En progreso y Revisión automática se pintan del mismo verde y negrita que "en curso" en `dk --estado`; la columna PR abre el PR igual que ahí. |
-| `dk --cola` | Muestra las primeras diez cards de la cola, en el orden en que el bucle las va a tomar. Úsalo para ver qué sigue antes de que arranque. |
-| `dk --declarar <clave> <valor>...` | Formas: `dk --declarar extensions ms-python.python`, `dk --declarar domains pypi.org files.pythonhosted.org`, `dk --declarar apt jq`. Abre el PR `<CÓDIGO>-0`, sin card ni agentes, que suma el valor a `.devkit/devkit.toml`; `extensions` y `apt` llevan auto-merge, `domains` no: espera a que un humano lo apruebe y lo mergee. Tras el merge, `devkit recreate <proyecto>` en el host; si una card quedó bloqueada por el dominio, `devkit proxy <proyecto> --ref <rama>` lo aplica sin esperar. |
+| `dk --cola` | Muestra las primeras diez cards de la cola, en el orden en que el bucle las va a tomar. Úsalo para ver qué sigue antes de que arranque. Muestra la cola aunque esté detenida esperando una aprobación. Debajo lista las cards en Lista que no corren: las retenidas por dependencia, con la Clave y el Estado de cada una que falta, y las excluidas, con el dato que les falta (Nivel, Agente o Padre). |
+| `dk --declarar <clave> <valor>...` | Formas: `dk --declarar domains pypi.org files.pythonhosted.org`, `dk --declarar apt jq`. Abre el PR `<CÓDIGO>-0`, sin card ni agentes, que suma el valor a `.devkit/devkit.toml`; `apt` lleva auto-merge, `domains` no: espera a que un humano lo apruebe y lo mergee. Tras el merge, `devkit recreate <proyecto>` en el host; si una card quedó bloqueada por el dominio, `devkit proxy <proyecto> --ref <rama>` lo aplica sin esperar. |
+| `dk --restaurar-claude` | Sobrescribe las credenciales de Claude del volumen con el último respaldo de GCS, previa confirmación; las anteriores quedan con sufijo `.antes-de-restaurar`. Úsalo para recuperar una sesión rota: en un volumen nuevo el arranque ya restaura solo. Cierra antes las sesiones de Claude abiertas. |
 | `dk --agentes-vivos` | Lista PID, Clave y paso de cada agente en curso en el contenedor, o dice que no hay ninguno. Úsalo antes de un `devkit recreate`/`devkit rebuild` a mano. |
+| `dk --ocioso` | Dice en una línea si la máquina se puede apagar. Sale con 0 si está ociosa (sin agentes vivos, sin cards en vuelo y cola vacía), 1 si hay trabajo y 2 si no lo pudo saber; solo un 0 autoriza apagar. No mueve ninguna card. |
 | `dk --pausa` | Pone el interruptor en pausa: el bucle deja de tomar cards nuevas de la cola cuando la obedezca; un lanzamiento manual sigue permitido. |
 | `dk --alto` | Pone el interruptor en alto: el bucle se detiene del todo cuando la obedezca y un lanzamiento manual se rechaza. Úsalo antes de una intervención que no debe cruzarse con ningún agente. |
 | `dk --reanudar` | Vuelve el interruptor al modo trabajo. |
@@ -263,20 +265,19 @@ Extensiones del editor, versionadas en `devkit/vscode/extensions.toml`: Anthropi
 
 | Comando | Qué hace |
 |---|---|
-| `gen-stack.sh` | Genera la tabla Stack y la línea de extensiones del README. |
+| `gen-stack.sh` | Genera la tabla Stack del README. |
 | `gen-readme.sh` | Genera y verifica `README.md` completo desde la plantilla. |
-| `gen-cheatsheet.sh` | Genera y verifica `cheatsheet.html` y los SVG `cheatsheet-light.svg`/`cheatsheet-dark.svg`, la chuleta de comandos del editor (panel a pedido y marca de agua del editor vacío). |
 | `devkit-run.sh` | Único punto de lanzamiento de una skill (ver `devkit-run` más arriba). |
 | `watch.sh` | Bucle que revisa PRs abiertos y cierra los mergeados, lanzando la skill que toca. |
 | `watch-test.sh` | Prueba `watch.sh` sin GitHub y sin gastar cuota. |
 | `notion.sh` | Cliente de la API de Notion para bash: leer y escribir cards y Documentación. |
+| `doc-repair.sh [--seco] <código>...` | Repara las entradas de Documentación que quedaron con el Markdown literal (antes de DEVKIT-403): formato en línea y tablas. Una segunda pasada no cambia nada. Trae autoprueba con `--test`. |
 | `task-close.sh <Clave> [PR]` | Cierra una card mergeada: `Estado` a `Hecha` y marcador en el PR. Úsalo tras mergear a mano, cuando el bucle no la alcanzó a cerrar solo. |
 | `task-block.sh <Clave> <motivo>` | Bloquea una card y anota el motivo. Úsalo cuando falte algo del humano y no puedas seguir sin preguntar. |
-| `declarar.sh <clave> <valor>...` | Abre el PR `<CÓDIGO>-0` que suma valores a `extensions`, `domains` o `apt` (lo que invoca `dk --declarar`); trae su propia autoprueba con `--test`. |
-| `cola.sh [--lista]` | Imprime la Clave de la siguiente card de la cola, o con `--lista`, las primeras diez. |
+| `claude-respaldo.sh <subir o restaurar>` | Respalda en GCS las credenciales de Claude (`subir`, lo hace `task-close.sh`) o repone las que falten en el volumen (`restaurar`, lo hace el arranque). Fuera de la VM de GCP avisa y sale sin tocar nada. Trae autoprueba con `--test`. |
+| `declarar.sh <clave> <valor>...` | Abre el PR `<CÓDIGO>-0` que suma valores a `domains` o `apt` (lo que invoca `dk --declarar`); trae su propia autoprueba con `--test`. |
+| `cola.sh [--lista]` | Imprime la Clave de la siguiente card de la cola (nada si hay una en desarrollo o en revisión; una en Lista para merge frena solo a las que dependen de ella), o con `--lista`, las primeras diez. |
 | `prompt-status.sh` | Arma la línea dinámica del prompt de starship. |
-| `dropbox-setup.sh` | Autoriza Dropbox una vez y genera el secreto `rclone_conf_b64`. |
-| `sync-sandbox.sh` | Respalda `sandbox.local/` en Dropbox cada minuto. |
 | `slugify.sh` | Convierte un texto libre en el slug de una rama. |
 | `image-drift.sh` | Lista qué del template solo entra por imagen y ya no coincide con ella. |
 | `agents-sync.sh` | Funde el `AGENTS.md` de un proyecto con la plantilla destino. |
@@ -287,11 +288,11 @@ Extensiones del editor, versionadas en `devkit/vscode/extensions.toml`: Anthropi
 | Skill | Qué hace |
 |---|---|
 | `/project-init` | Registra un proyecto nuevo en Notion: fila en Proyectos y vistas filtradas de Tareas y Documentación en su página. Úsala una vez, al instanciar un proyecto con new-project.sh. Argumentos: código corto y URL del repo; el nombre se toma de AGENTS.md. |
-| `/epic-plan` | Descompone una Épica aprobada (en Lista) en Tareas hijas ordenadas, las deja en Lista, publica el desglose como comentario y arranca la primera. Si el diseño da más de ocho hijas, parte la Épica: la original sigue y lo que sobra va a una Épica nueva en Por refinar; si no se puede partir limpio, bloquea. Úsala cuando el humano mueva una Épica a Lista o pida planificarla. Argumento: la Clave de la Épica, por ejemplo DEVKIT-1. |
+| `/epic-plan` | Descompone una Épica aprobada (en Lista) en Tareas hijas ordenadas (de dos a ocho, sin relleno), las deja en Lista, publica el desglose como comentario y arranca la primera. Si el diseño da un solo cambio, no crea hijas: convierte la Épica en Tarea, la deja en Lista y lo explica en un comentario. Si da más de ocho hijas, parte la Épica: la original sigue y lo que sobra va a una Épica nueva en Por refinar; si no se puede partir limpio, bloquea. Úsala cuando el humano mueva una Épica a Lista o pida planificarla. Argumento: la Clave de la Épica, por ejemplo DEVKIT-1. |
 | `/task-create` | Crea una o varias cards en Notion en estado Por refinar para el proyecto actual, con la plantilla de objetivo, criterios de aceptación y notas. Úsala cuando el humano pida registrar trabajo pendiente o cuando descubras una necesidad fuera del alcance de la card activa. |
 | `/task-start` | Toma una card en Lista, la pasa a En progreso, crea su rama desde main y registra la URL de la rama y un comentario con el plan. Úsala para empezar a trabajar una card. Argumento opcional: la Clave; sin argumento toma la siguiente hija libre del proyecto. |
 | `/task-submit` | Entrega para revisión el trabajo de una card en progreso: verifica, sube la rama, abre el PR con auto-merge, registra la URL del PR y pasa la card a Revisión automática. No emite veredicto; quien revisa es pr-review, en otro proceso. Si la rama no tiene commits ni cambios, sale sin correr nada y remite a task-start para reanudarla. Úsala cuando los criterios de aceptación se cumplan o cuando el humano pida abrir el PR. Argumento opcional: la Clave; por defecto la card de la rama actual. |
-| `/pr-review` | Revisa un PR como revisor independiente del autor. Comprueba cada criterio de aceptación de la card ejecutando algo, lee el diff de forma adversarial, publica el informe en el PR con el marcador devkit-review y, según el veredicto, mueve la card a Lista para merge y pide review al humano, o la deja en Revisión automática. La lanza el bucle del contenedor en modo headless, o el humano. Argumento: número de PR. |
+| `/pr-review` | Revisa un PR como revisor independiente del autor. Comprueba cada criterio de aceptación de la card ejecutando algo, lee el diff de forma adversarial, publica el informe en el PR con el marcador devkit-review y, según el veredicto, mueve la card a Lista para merge y pide review al humano, o la deja en Revisión automática, o en Bloqueada si un criterio quedó sin verificar por permisos. La lanza el bucle del contenedor en modo headless, o el humano. Argumento: número de PR. |
 | `/task-fix` | Corrige un PR dentro del ciclo automático. Lee el bloque devkit-findings del último informe de pr-review con veredicto CAMBIOS, o el comentario del humano sobre una card en Lista para merge, aplica los cambios en la rama de la card, hace push, responde en el PR con una línea por hallazgo y deja la card en Revisión automática. La lanza el bucle del contenedor en modo headless, o el humano. Argumento: la Clave; opcionalmente el texto de un comentario humano. |
 | `/task-document` | Escribe la entrada de Documentación en los dos casos que necesitan criterio: una entrada "decisión" (la card cambió una decisión de diseño, marcada con "Tipo: decisión" en el cuerpo del PR) o la entrada consolidada de una Épica. La entrada "cambio" de una card ordinaria la escribe devkit/scripts/task-document.sh, sin agente (DEVKIT-92). watch.sh te lanza solo si el PR trae esa marca; task-close.sh, solo para una Épica. Argumentos: la Clave; opcionalmente el número de PR. |
 | `/project-status` | Reconcilia Notion con GitHub y resume el estado del proyecto: cierra cards en Revisión automática o Lista para merge cuyo PR ya se mergeó, señala cards huérfanas o inactivas y dice cuál es la siguiente card libre. Úsala al abrir la sesión en el proyecto o en cualquier momento en que el humano pregunte "en qué vamos". |
@@ -300,6 +301,39 @@ Extensiones del editor, versionadas en `devkit/vscode/extensions.toml`: Anthropi
 
 Detalle y convenciones de cada transición:
 [`devkit/agents/skills/README.md`](devkit/agents/skills/README.md).
+
+## Permisos de las skills headless
+
+El bucle y `dk` corren cada skill con `claude -p`: nadie puede aprobar un
+permiso, así que un comando fuera del perfil se rechaza al instante y el
+agente sigue. La lista completa está en `perfil_de` (`devkit-run.sh`) más
+`devkit/agents/settings.json`.
+
+| Skill | Qué tiene preaprobado |
+|---|---|
+| `pr-review` | Leer y buscar archivos, Notion, `gh pr`, `gh api`, `gh run list`, `gh run view`, `git diff`/`log`/`show`, `review-prep.sh`, `review-publish.sh`, `notion.sh` y, sobre el worktree del PR, `git -C`, `bash -n` y `--check`. `ruff` y `pytest` vienen de `settings.json`. No ejecuta autopruebas: lee el resultado de CI. Sin `Edit`, `Write`, `commit` ni `push` |
+| `task-document` | Lo mismo que `pr-review`, sin `gh run` ni el worktree |
+| `task-start`, `task-fix`, `task-submit`, `epic-plan` | `Bash`, `Read`, `Edit`, `Write` y Notion, menos lo que niegan `settings.json` (`deny`) y `pr-guard.sh` |
+
+## Tope de tiempo
+
+- Cada comprobación mecánica de `pr-review` (`ruff`, `pytest`) corre bajo
+  `DEVKIT_REVIEW_CHECK_TIMEOUT` (900 s). La que lo vence queda
+  `No verificado (humano)` en el informe.
+- Si el repo tiene un workflow de `pull_request`, `pr-review` espera a CI hasta
+  `DEVKIT_REVIEW_CI_TIMEOUT` (1200 s). CI sin checks tras
+  `DEVKIT_REVIEW_CI_GRACIA` (180 s), sin terminar o en rojo es `Falla`.
+- En ese repo, `task-submit` abre el PR en borrador y espera a CI hasta
+  `DEVKIT_CI_TIMEOUT` (1200 s): solo en verde lo marca listo para revisión.
+  Esa espera consume el tope de la skill (siguiente viñeta): con los máximos,
+  verificación (1800 s) más CI (1200 s) dejan 600 s para implementar. Un
+  proyecto con CI lento debe subir `DEVKIT_WATCH_SKILL_KILL` en su `devkit.env`
+  y correr `devkit recreate`.
+- Una skill entera se mata a los `DEVKIT_WATCH_SKILL_KILL` segundos (3600). Se
+  reintenta una vez; si vuelve a morir, la card pasa a Bloqueada con el motivo.
+- Si el corte dejó cambios sin commit en la rama de la card, quedan en un
+  commit `wip(<Clave>): ...`. Lo crea el siguiente `task-start` de esa card o,
+  si el cortado fue un `task-fix`, se crea antes de reintentarlo.
 
 ## Integraciones
 
@@ -319,18 +353,6 @@ Detalle y convenciones de cada transición:
 - **Bitwarden Secrets Manager**: único lugar de los secretos del proyecto. Un
   token en `~/.devkit/bws-token` del host los trae al arrancar a un `tmpfs`
   que muere con el contenedor.
-- **Dropbox**: respaldo continuo de `sandbox.local/`, vía `rclone`. Se
-  autoriza una vez con `dropbox-setup.sh`, que genera el secreto
-  `rclone_conf_b64`.
-- **Open VSX**: registro de extensiones del editor. El template las declara
-  en `devkit/vscode/extensions.toml`; un proyecto suma las suyas con
-  `extensions` en `.devkit/devkit.toml`, que se declara con `dk --declarar
-  extensions <ns.ext[@versión]>` (sin versión resuelve a la más reciente), y
-  si un id se repite gana la del proyecto. Todas se resuelven contra Open
-  VSX al construir la imagen, nunca desde el editor en vivo: `product.json`
-  no trae `extensionsGallery`, así que la vista de Extensiones no ofrece una
-  tienda que el proxy no dejaría usar.
-
 ## Documentación
 
 Diseño, decisiones y la entrada de cada card: base
