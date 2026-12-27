@@ -158,7 +158,17 @@ cp "$tmp/conf-460" "$conf"
 caso "repone el archivo viejo: arranca" "" 0 "devkit up p"
 comprobar "repone el archivo viejo: queda igual" cmp "$tmp/conf-460" "$conf"
 
-# Un daemon.json ajeno no se toca.
+# Un daemon.json ajeno no se toca. Si ya trae el tope, tampoco se avisa.
+sin_reinicio() { ! grep -qx 'restart docker' "$tmp/systemctl"; }
+printf '{"data-root": "/datos", "builder": {"gc": {"defaultKeepStorage": "2GB"}}}\n' > "$daemon"
+cp "$daemon" "$tmp/antes"
+: > "$tmp/systemctl"
+caso "daemon.json ajeno con el tope: arranca" "" 0 "devkit up p"
+comprobar "daemon.json ajeno con el tope: queda igual" cmp "$tmp/antes" "$daemon"
+sin_aviso() { ! grep -q 'debe incluir este bloque' "$tmp/salida"; }
+comprobar "daemon.json ajeno con el tope: no avisa" sin_aviso
+comprobar "daemon.json ajeno con el tope: no reinicia Docker" sin_reinicio
+
 printf '{"data-root": "/datos"}\n' > "$daemon"
 cp "$daemon" "$tmp/antes"
 : > "$tmp/systemctl"
@@ -166,7 +176,6 @@ caso "daemon.json ajeno: arranca" "" 0 "devkit up p"
 comprobar "daemon.json ajeno: queda igual" cmp "$tmp/antes" "$daemon"
 comprobar "daemon.json ajeno: avisa qué bloque falta" \
   grep -q '"defaultKeepStorage": "512MB"' "$tmp/salida"
-sin_reinicio() { ! grep -qx 'restart docker' "$tmp/systemctl"; }
 comprobar "daemon.json ajeno: no reinicia Docker" sin_reinicio
 
 # Sin poder escribirlo: /etc/docker es un archivo.

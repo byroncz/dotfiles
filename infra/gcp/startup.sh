@@ -104,8 +104,9 @@ configurar_docker() {
 }'
 
   if [ -e "$conf" ]; then
-    printf '%s\n' "$json" | cmp -s - "$conf" && return 0
-    echo "devkit-startup: $conf tiene otro contenido y no se modifica; debe incluir este bloque:" >&2
+    # Con el tope ya puesto, sea nuestro o del humano, no hay nada que avisar.
+    grep -q defaultKeepStorage "$conf" && return 0
+    echo"devkit-startup: $conf tiene otro contenido y no se modifica; debe incluir este bloque:" >&2
     printf '%s\n' "$json" >&2
     return 0
   fi
