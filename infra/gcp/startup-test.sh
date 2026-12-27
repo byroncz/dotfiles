@@ -176,6 +176,8 @@ caso "daemon.json ajeno: arranca" "" 0 "devkit up p"
 comprobar "daemon.json ajeno: queda igual" cmp "$tmp/antes" "$daemon"
 comprobar "daemon.json ajeno: avisa qué bloque falta" \
   grep -q '"defaultKeepStorage": "512MB"' "$tmp/salida"
+comprobar "daemon.json ajeno: el aviso sale en el log" \
+  grep -q '^devkit-startup: .*debe incluir este bloque' "$tmp/salida"
 comprobar "daemon.json ajeno: no reinicia Docker" sin_reinicio
 
 # Sin poder escribirlo: /etc/docker es un archivo.
