@@ -133,8 +133,10 @@
 # por cada PR abierto con algo que hacer (la acción de `decide`, salvo `nada` y
 # `bloqueado`); sin nada de eso, `nada`. Sale con 1, sin imprimir nada en
 # stdout, si Notion o GitHub no responden o no se sabe el login de la cuenta
-# máquina (DEVKIT_WATCH_BOT o `gh api user`). No mira el modo, la sesión ni
-# `launched`: dice qué hay pendiente, no si el bucle puede atenderlo ahora.
+# máquina (DEVKIT_WATCH_BOT o `gh api user`); también si, con Notion en `nada`,
+# no puede mirar los PRs porque falta GH_TOKEN o el workspace no tiene el
+# directorio `.git`. No mira el modo, la sesión ni `launched`: dice qué hay
+# pendiente, no si el bucle puede atenderlo ahora.
 #
 # Monitoreo mínimo sin modelo (DEVKIT-46): cinco alarmas en bash, todas como
 # líneas "ALARMA: ..." en watch.log, sin costo de tokens. Las cuatro primeras
@@ -2192,38 +2194,39 @@ modo_pendiente() {
     return 0
   fi
   cd "$WS" || return 1
-  if hay_github; then
-    bot="${DEVKIT_WATCH_BOT:-}"
-    # Si `gh api user` falla puede imprimir el cuerpo del error: no es un login.
-    [ -n "$bot" ] || bot=$(gh api user --jq .login) || bot=""
-    [ -n "$bot" ] || { echo "watch.sh: sin login de la cuenta máquina" >&2; return 1; }
-    code=$(project_code)
-    mergeados=$(listar_prs_mergeados) || return 1
-    abiertos=$(listar_prs_abiertos) || return 1
+  # El bucle sin GitHub sigue con lo demás; aquí, `nada` sin mirar los PRs
+  # sería falso.
+  hay_github || { echo "watch.sh: sin GH_TOKEN o sin .git en $WS: no puedo mirar los PRs" >&2; return 1; }
+  bot="${DEVKIT_WATCH_BOT:-}"
+  # Si `gh api user` falla puede imprimir el cuerpo del error: no es un login.
+  [ -n "$bot" ] || bot=$(gh api user --jq .login) || bot=""
+  [ -n "$bot" ] || { echo "watch.sh: sin login de la cuenta máquina" >&2; return 1; }
+  code=$(project_code)
+  mergeados=$(listar_prs_mergeados) || return 1
+  abiertos=$(listar_prs_abiertos) || return 1
 
-    while IFS=$'\t' read -r -u 3 num url merged_at title; do
-      key=$(key_of "$title" "$code") || continue
-      pr=$(gh pr view "$num" --json comments) || return 1
-      accion=$(decide_merged <<<"$pr" | cut -f1)
-      case "$accion" in
-        cerrada) ;;
-        cerrar) lineas+=("pr"$'\t'"$key"$'\t'"$accion #$num") ;;
-        *) echo "watch.sh: PR #$num sin decisión" >&2; return 1 ;;
-      esac
-    done 3<<<"$mergeados"
+  while IFS=$'\t' read -r -u 3 num url merged_at title; do
+    key=$(key_of "$title" "$code") || continue
+    pr=$(gh pr view "$num" --json comments) || return 1
+    accion=$(decide_merged <<<"$pr" | cut -f1)
+    case "$accion" in
+      cerrada) ;;
+      cerrar) lineas+=("pr"$'\t'"$key"$'\t'"$accion #$num") ;;
+      *) echo "watch.sh: PR #$num sin decisión" >&2; return 1 ;;
+    esac
+  done 3<<<"$mergeados"
 
-    while IFS=$'\t' read -r -u 3 num url title draft; do
-      key=$(key_of "$title" "$code") || continue
-      [ "$draft" != true ] || continue
-      pr=$(gh pr view "$num" --json headRefOid,reviews,comments,mergeable) || return 1
-      accion=$(decide "$bot" <<<"$pr" | cut -f1)
-      case "$accion" in
-        nada|bloqueado) ;;
-        ?*) lineas+=("pr"$'\t'"$key"$'\t'"$accion #$num") ;;
-        *) echo "watch.sh: PR #$num sin decisión" >&2; return 1 ;;
-      esac
-    done 3<<<"$abiertos"
-  fi
+  while IFS=$'\t' read -r -u 3 num url title draft; do
+    key=$(key_of "$title" "$code") || continue
+    [ "$draft" != true ] || continue
+    pr=$(gh pr view "$num" --json headRefOid,reviews,comments,mergeable) || return 1
+    accion=$(decide "$bot" <<<"$pr" | cut -f1)
+    case "$accion" in
+      nada|bloqueado) ;;
+      ?*) lineas+=("pr"$'\t'"$key"$'\t'"$accion #$num") ;;
+      *) echo "watch.sh: PR #$num sin decisión" >&2; return 1 ;;
+    esac
+  done 3<<<"$abiertos"
 
   if [ "${#lineas[@]}" -eq 0 ]; then
     echo nada

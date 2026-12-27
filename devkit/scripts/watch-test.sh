@@ -3492,14 +3492,14 @@ pend_reset
 pend
 check_igual "pendiente: Notion no responde, rc 1 sin salida" "1:" "$PEND_RC:$PEND_OUT"
 
-# Misma guarda que `pasada`.
+# Sin forma de mirar los PRs no hay `nada`, aunque el doble de `gh` respondería.
 pend_reset
 pend GH_TOKEN=
-check_igual "pendiente: sin GH_TOKEN no consulta GitHub" "0:nada:" \
+check_igual "pendiente: sin GH_TOKEN, rc 1 sin salida" "1::" \
   "$PEND_RC:$PEND_OUT:$(cat "$PEND/gh-llamadas")"
 rmdir "$PEND/ws/.git"
 pend
-check_igual "pendiente: sin .git no consulta GitHub" "0:nada:" \
+check_igual "pendiente: sin .git, rc 1 sin salida" "1::" \
   "$PEND_RC:$PEND_OUT:$(cat "$PEND/gh-llamadas")"
 
 # --- Un solo epic-plan por Épica, con procesos reales (DEVKIT-521) -----------
