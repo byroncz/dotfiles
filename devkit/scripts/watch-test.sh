@@ -3350,6 +3350,158 @@ printf '{"is_error":false,"result":"El endpoint respondió 401 por OAuth"}\n' >"
 ses_run --fallo-sesion "/pr-review 9" "$SES/otro.log"
 check_igual "sesión: otro api_error y un resultado que habla de 401 no cuentan" "1 1" "$ses_rc $?"
 
+# --- Trabajo pendiente sin ejecutar nada: --pendiente (DEVKIT-532) ----------
+# `cola.sh` real con un doble de Notion, y un `gh` de mentira que aplica el
+# `--jq` de watch.sh sobre JSON, así los filtros que se prueban son los reales.
+PEND="$TMP/pendiente"
+mkdir -p "$PEND/bin" "$PEND/gh" "$PEND/ws/.devkit" "$PEND/ws/.git"
+printf '[devkit]\nproject = "DEVKIT"\n' >"$PEND/ws/.devkit/devkit.toml"
+cat >"$PEND/notion" <<'FIN'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >>"$PEND_DIR/notion-llamadas"
+[ ! -f "$PEND_DIR/notion-falla" ] || exit 1
+case "$1" in
+  activas) cat "$PEND_DIR/activas" ;;
+  epicas-abiertas|epicas-backlog|sueltas|sueltas-backlog) echo '[]' ;;
+  *) exit 64 ;;
+esac
+FIN
+# `gh api user` con un token sin usuario (el de Actions) imprime el cuerpo del
+# error en stdout además de fallar.
+cat >"$PEND/bin/gh" <<'FIN'
+#!/usr/bin/env bash
+d=$PEND_DIR/gh
+printf '%s %s\n' "$1" "$2" >>"$PEND_DIR/gh-llamadas"
+[ "$(cat "$d/falla" 2>/dev/null)" != "$1 $2" ] || { echo '{"message":"Forbidden"}'; exit 1; }
+case "$1 $2" in
+  "api user") echo bot ;;
+  "pr list") case "$*" in
+      *"--state merged"*) jq -r "${@: -1}" "$d/mergeados.json" ;;
+      *) jq -r "${@: -1}" "$d/abiertos.json" ;;
+    esac ;;
+  "pr view") cat "$d/pr-$3.json" ;;
+  *) exit 1 ;;
+esac
+FIN
+chmod +x "$PEND/notion" "$PEND/bin/gh"
+
+pend_reset() {
+  echo '[]' >"$PEND/activas"
+  echo '[]' >"$PEND/gh/mergeados.json"
+  echo '[]' >"$PEND/gh/abiertos.json"
+  rm -f "$PEND/notion-falla" "$PEND/gh/falla" "$PEND"/gh/pr-*.json
+  : >"$PEND/gh-llamadas"
+  : >"$PEND/notion-llamadas"
+}
+pend_abierto() {  # pend_abierto <num> <título> [isDraft]
+  jq --argjson n "$1" --arg t "$2" --argjson d "${3:-false}" \
+    '. + [{number: $n, title: $t, url: "u/\($n)", isDraft: $d}]' "$PEND/gh/abiertos.json" >"$PEND/gh/tmp"
+  mv "$PEND/gh/tmp" "$PEND/gh/abiertos.json"
+}
+pend_mergeado() {  # pend_mergeado <num> <título> <hace cuánto, formato de date -d>
+  jq --argjson n "$1" --arg t "$2" --arg at "$(date -u -d "$3" +%FT%TZ)" \
+    '. + [{number: $n, title: $t, url: "u/\($n)", mergedAt: $at}]' "$PEND/gh/mergeados.json" >"$PEND/gh/tmp"
+  mv "$PEND/gh/tmp" "$PEND/gh/mergeados.json"
+}
+pend_pr() {  # pend_pr <num> <mergeable> <reviews> <comments>
+  printf '{"headRefOid":"a1","mergeable":"%s","reviews":[%s],"comments":[%s]}' "$2" "$3" "$4" \
+    >"$PEND/gh/pr-$1.json"
+}
+# Deja la salida en PEND_OUT y el código en PEND_RC. Los argumentos son
+# asignaciones que mandan sobre las de base.
+pend() {
+  PEND_OUT=$(env PEND_DIR="$PEND" PATH="$PEND/bin:$PATH" GH_TOKEN=x DEVKIT_WS="$PEND/ws" \
+    DEVKIT_RUN_DIR="$PEND/no-existe" DEVKIT_NOTION_BIN="$PEND/notion" "$@" \
+    bash "$WATCH" --pendiente 2>"$PEND/err")
+  PEND_RC=$?
+}
+
+pend_reset
+pend
+check_igual "pendiente: sin trabajo, nada y rc 0" "0:nada" "$PEND_RC:$PEND_OUT"
+
+pend_reset
+echo '[{"clave":"DEVKIT-7","estado":"En progreso","nivel":"Tarea"}]' >"$PEND/activas"
+pend
+check_igual "pendiente: trabajo en Notion, la línea de cola.sh tal cual" \
+  "0:$(printf 'vuelo\tDEVKIT-7\tEn progreso')" "$PEND_RC:$PEND_OUT"
+check_igual "pendiente: con trabajo en Notion no consulta GitHub" "" "$(cat "$PEND/gh-llamadas")"
+
+pend_reset
+pend_mergeado 40 "DEVKIT-3 sin marcador" "-1 hour"
+pend_mergeado 41 "DEVKIT-4 ya cerrado" "-1 hour"
+pend_mergeado 42 "DEVKIT-5 fuera de la ventana" "-3 days"
+pend_pr 40 UNKNOWN "" ""
+pend_pr 41 UNKNOWN "" "$(closed T01 f1)"
+pend_pr 42 UNKNOWN "" ""
+pend
+check_igual "pendiente: solo cierra el mergeado sin devkit-closed y reciente" \
+  "0:$(printf 'pr\tDEVKIT-3\tcerrar #40')" "$PEND_RC:$PEND_OUT"
+
+pend_reset
+pend_abierto 50 "DEVKIT-10 comentario"
+pend_pr 50 MERGEABLE "$(rev T01 a1 OK)" "$(doc T02 a1),$(comment humano T03 'falta X')"
+pend_abierto 51 "DEVKIT-11 conflicto"
+pend_pr 51 CONFLICTING "$(rev T01 a1 OK)" "$(doc T02 a1)"
+pend_abierto 52 "DEVKIT-12 espera aprobación"
+pend_pr 52 MERGEABLE "$(rev T01 a1 OK)" "$(doc T02 a1)"
+pend_abierto 53 "DEVKIT-13 sin revisar"
+pend_pr 53 MERGEABLE "" ""
+pend_abierto 54 "DEVKIT-14 bloqueado"
+pend_pr 54 MERGEABLE "" "$(block T01 a1)"
+pend DEVKIT_WATCH_BOT=  # el login sale de `gh api user`
+check_igual "pendiente: comentario tras el OK, conflicto y sin revisar; el resto no" \
+  "0:$(printf 'pr\tDEVKIT-10\tfix-humano #50\npr\tDEVKIT-11\tmezclar #51\npr\tDEVKIT-13\trevisar #53')" \
+  "$PEND_RC:$PEND_OUT"
+check_igual "pendiente: solo lee GitHub" "api user,pr list,pr view" \
+  "$(sort -u "$PEND/gh-llamadas" | paste -sd,)"
+check_igual "pendiente: no escribe en Notion" 0 \
+  "$(grep -cE '^(set|comentar|crear)' "$PEND/notion-llamadas")"
+check_igual "pendiente: no crea RUN_DIR ni archivos en el workspace" ".devkit,.devkit/devkit.toml,.git" \
+  "$([ ! -e "$PEND/no-existe" ] && cd "$PEND/ws" && find . -mindepth 1 | sed 's|^\./||' | sort | paste -sd,)"
+
+# Sin pr-<n>.json: si alguno pasara el filtro, `gh pr view` fallaría.
+pend_reset
+pend_abierto 60 "DEVKIT-20 borrador" true
+pend_abierto 61 "arreglo sin Clave"
+pend_abierto 62 "DEVKIT-0 la -0"
+pend_abierto 63 "OTRO-1 otro proyecto"
+pend_mergeado 64 "arreglo sin Clave" "-1 hour"
+pend
+check_igual "pendiente: borrador, sin Clave, la -0 y otro proyecto no cuentan" "0:nada" "$PEND_RC:$PEND_OUT"
+
+# Un fallo, con trabajo ya visto antes de él, no imprime nada.
+for pend_falla in "pr list" "pr view"; do
+  pend_reset
+  pend_mergeado 40 "DEVKIT-3 sin marcador" "-1 hour"
+  pend_abierto 50 "DEVKIT-10 sin revisar"
+  pend_pr 40 UNKNOWN "" ""
+  pend_pr 50 MERGEABLE "" ""
+  echo "$pend_falla" >"$PEND/gh/falla"
+  pend
+  check_igual "pendiente: falla gh $pend_falla, rc 1 sin salida" "1:" "$PEND_RC:$PEND_OUT"
+done
+pend_reset
+echo "api user" >"$PEND/gh/falla"
+pend DEVKIT_WATCH_BOT=
+check_igual "pendiente: sin login de la cuenta máquina, rc 1 sin salida" "1:" "$PEND_RC:$PEND_OUT"
+pend DEVKIT_WATCH_BOT=bot
+check_igual "pendiente: con DEVKIT_WATCH_BOT no hace falta gh api user" "0:nada" "$PEND_RC:$PEND_OUT"
+pend_reset
+: >"$PEND/notion-falla"
+pend
+check_igual "pendiente: Notion no responde, rc 1 sin salida" "1:" "$PEND_RC:$PEND_OUT"
+
+# Misma guarda que `pasada`.
+pend_reset
+pend GH_TOKEN=
+check_igual "pendiente: sin GH_TOKEN no consulta GitHub" "0:nada:" \
+  "$PEND_RC:$PEND_OUT:$(cat "$PEND/gh-llamadas")"
+rmdir "$PEND/ws/.git"
+pend
+check_igual "pendiente: sin .git no consulta GitHub" "0:nada:" \
+  "$PEND_RC:$PEND_OUT:$(cat "$PEND/gh-llamadas")"
+
 # --- Un solo epic-plan por Épica, con procesos reales (DEVKIT-521) -----------
 # watch.sh, cola.sh y devkit-run.sh reales, con el `ps` del contenedor; dobles
 # solo de `claude` y de notion.sh. El de `claude` queda vivo hasta que la prueba
