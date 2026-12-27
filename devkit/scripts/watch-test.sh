@@ -1710,11 +1710,15 @@ check_igual "planificar: ofrecida otra vez, no relanza y sigue con la Tarea" \
   "bucle task-start DEVKIT-90" "$(plan_lanzado)"
 
 # Si devkit-run corta antes de correr epic-plan, la marca no queda; con
-# cualquier otro error sí, porque pudo haber gastado modelo.
+# cualquier otro error sí, porque pudo haber gastado modelo, y el log lo avisa.
 for rc_plan in 65 69 71 70; do
   plan_limpiar
   echo "$rc_plan" >"$PLAN/rc"
   plan_pasada 1
+  aviso=0
+  [ "$rc_plan" != 70 ] || aviso=1
+  check_igual "planificar: salir con $rc_plan avisa solo si la marca queda" "$aviso" \
+    "$(grep -c 'no reintentará planificar DEVKIT-400 mientras viva el contenedor; para lanzarla a mano: devkit-run epic-plan DEVKIT-400$' "$OUT")"
   rm -f "$PLAN/rc" "$PLAN/lanzamientos"
   plan_pasada 2
   esperado="bucle epic-plan DEVKIT-400"

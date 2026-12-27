@@ -1674,7 +1674,9 @@ lanzar_de_cola() {  # lanzar_de_cola <n> <skill> <Clave> <qué se lanzó>
 # `epic-plan` que no crea hijas deja la Épica igual, y sin la marca el bucle lo
 # relanzaría en cada pasada con el modelo más caro. Solo se quita si `devkit-run`
 # cortó antes de correrlo -65 sin modelo, 69 arranque sin terminar, 71 no lanzó
-# o sesión caducada-: ahí no hubo gasto y la pasada siguiente lo reintenta.
+# o sesión caducada-: ahí no hubo gasto y la pasada siguiente lo reintenta. Con
+# cualquier otro error la marca queda y el log dice cómo lanzarla a mano: el 70
+# mezcla cortes sin gasto (sin Notion) con un `claude -p` muerto tras arrancar.
 planificar_epica() {  # planificar_epica <n>
   local n=$1 plan rc tipo clave epica="" motivo tarea
   plan=$("$COLA_BIN" --planificar 2>&1)
@@ -1709,8 +1711,11 @@ planificar_epica() {  # planificar_epica <n>
   fi
   mark "planificar:$epica"
   lanzar_de_cola "$n" epic-plan "$epica" "lanzada la planificación de la Épica"
-  case $? in
+  rc=$?
+  case $rc in
+    0) ;;
     65|69|71) unmark "planificar:$epica" ;;
+    *) log "ALARMA: cola-$n: el bucle no reintentará planificar $epica mientras viva el contenedor; para lanzarla a mano: devkit-run epic-plan $epica" ;;
   esac
   return 0
 }
