@@ -1679,12 +1679,13 @@ if [ "\$1" = --otros-agentes ]; then
   exit 0
 fi
 printf '%s %s\n' "\${DEVKIT_ORIGEN:-sin-origen}" "\$*" >>"$PLAN/lanzamientos"
+[ ! -f "$PLAN/rc" ] || exit "\$(cat "$PLAN/rc")"
 FIN
 chmod +x "$PLAN/cola" "$PLAN/devkit-run"
 plan_limpiar() {
   rm -rf "$PLAN/run"
   rm -f "$PLAN/lanzamientos" "$PLAN/consultas" "$PLAN/plan-falla" "$PLAN/ocupado" "$PLAN/watch.log" \
-    "$PLAN/ws/sin-commit.txt"
+    "$PLAN/ws/sin-commit.txt" "$PLAN/rc"
   git -C "$PLAN/ws" symbolic-ref HEAD refs/heads/main
   printf 'planificar\tDEVKIT-400\n' >"$PLAN/plan"
   printf 'DEVKIT-90\n' >"$PLAN/tarea"
@@ -1707,6 +1708,20 @@ rm -f "$PLAN/lanzamientos"
 plan_pasada 2
 check_igual "planificar: ofrecida otra vez, no relanza y sigue con la Tarea" \
   "bucle task-start DEVKIT-90" "$(plan_lanzado)"
+
+# Si devkit-run corta antes de correr epic-plan, la marca no queda; con
+# cualquier otro error sí, porque pudo haber gastado modelo.
+for rc_plan in 65 69 71 70; do
+  plan_limpiar
+  echo "$rc_plan" >"$PLAN/rc"
+  plan_pasada 1
+  rm -f "$PLAN/rc" "$PLAN/lanzamientos"
+  plan_pasada 2
+  esperado="bucle epic-plan DEVKIT-400"
+  [ "$rc_plan" != 70 ] || esperado="bucle task-start DEVKIT-90"
+  check_igual "planificar: tras salir con $rc_plan, la pasada siguiente lanza lo esperado" \
+    "$esperado" "$(plan_lanzado)"
+done
 
 plan_limpiar
 printf 'sin-criterios\tDEVKIT-402\notra-cosa\n' >"$PLAN/plan"

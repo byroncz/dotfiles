@@ -54,8 +54,9 @@
 # `cola.sh --planificar` qué Épica en Lista no tiene hijas y se lanza
 # `epic-plan` sobre ella (DEVKIT-517): sus hijas van primero en la cola, así que
 # tomar antes una Tarea gastaría la reserva de Backlog. Se lanza una sola vez por
-# Épica en cada vida del contenedor; las que no tienen Criterios de aceptación
-# solo dejan un aviso en watch.log. Ver `planificar_epica`.
+# Épica en cada vida del contenedor, salvo que `devkit-run` corte antes de
+# correrlo; las que no tienen Criterios de aceptación solo dejan un aviso en
+# watch.log. Ver `planificar_epica`.
 #
 # Antes de eso, cada pasada también corre `arrastrar_hijas` (DEVKIT-121): una
 # Épica en Lista o En progreso con hijas en Backlog -creadas a mano, o antes
@@ -1662,6 +1663,7 @@ lanzar_de_cola() {  # lanzar_de_cola <n> <skill> <Clave> <qué se lanzó>
   [ "$rc" -eq 0 ] || estado="falló (rc=$rc)"
   log "cola-$n $estado: bash, $que: $skill $clave :: $(printf '%s' "$out" | tail -1 | cut -c1-160)"
   [ "$rc" -eq 0 ] || log "ALARMA: cola-$n terminó con error (rc=$rc); ver $RUN_DIR/cola-$n.log"
+  return "$rc"
 }
 
 # La Épica en Lista sin hijas, antes que la siguiente Tarea (DEVKIT-517). Sale
@@ -1670,7 +1672,9 @@ lanzar_de_cola() {  # lanzar_de_cola <n> <skill> <Clave> <qué se lanzó>
 #
 # La marca `planificar:<Clave>` se pone antes de lanzar y no se quita: un
 # `epic-plan` que no crea hijas deja la Épica igual, y sin la marca el bucle lo
-# relanzaría en cada pasada con el modelo más caro.
+# relanzaría en cada pasada con el modelo más caro. Solo se quita si `devkit-run`
+# cortó antes de correrlo -65 sin modelo, 69 arranque sin terminar, 71 no lanzó
+# o sesión caducada-: ahí no hubo gasto y la pasada siguiente lo reintenta.
 planificar_epica() {  # planificar_epica <n>
   local n=$1 plan rc tipo clave epica="" motivo tarea
   plan=$("$COLA_BIN" --planificar 2>&1)
@@ -1705,6 +1709,9 @@ planificar_epica() {  # planificar_epica <n>
   fi
   mark "planificar:$epica"
   lanzar_de_cola "$n" epic-plan "$epica" "lanzada la planificación de la Épica"
+  case $? in
+    65|69|71) unmark "planificar:$epica" ;;
+  esac
   return 0
 }
 
