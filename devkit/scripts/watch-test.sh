@@ -1662,7 +1662,8 @@ check_igual "card suelta en Lista arranca sola: idempotente, no la relanza" "" \
 # cada lanzamiento con su DEVKIT_ORIGEN y deja, como el real, la línea
 # "lanzando" en watch.log y el log del intento: con `caducada`, el de una sesión
 # vencida; con `rc`, sale con ese código. Con `ocupado`, hay otro agente vivo.
-# El de task-block anota la Clave y el motivo; con `bloqueo-falla`, sale con 1.
+# El de task-block anota la Clave y el motivo y, como el real, deja su línea en
+# watch.log; con `bloqueo-falla`, sale con 1.
 PLAN=$(mktemp -d -p "$TMP")
 git init -q "$PLAN/ws"
 cat >"$PLAN/cola" <<FIN
@@ -1699,6 +1700,7 @@ cat >"$PLAN/task-block" <<FIN
 #!/usr/bin/env bash
 printf '%s %s\n' "\$1" "\$2" >>"$PLAN/bloqueos"
 [ ! -f "$PLAN/bloqueo-falla" ] || { echo "Notion no responde" >&2; exit 1; }
+printf '2026-01-01T00:00:00+00:00 task-block.sh %s Bloqueada desde Lista: motivo\n' "\$1" >>"$PLAN/watch.log"
 FIN
 chmod +x "$PLAN/cola" "$PLAN/devkit-run" "$PLAN/task-block"
 plan_limpiar() {
@@ -1722,6 +1724,10 @@ plan_pasada() {  # plan_pasada <n> [VAR=valor ...]
 }
 plan_lanzado() { cat "$PLAN/lanzamientos" 2>/dev/null; }
 plan_bloqueos() { cat "$PLAN/bloqueos" 2>/dev/null | wc -l | tr -d ' '; }
+# La línea de un bloqueo ajeno al bucle: la skill epic-plan o el worker.
+plan_bloqueo_ajeno() {  # plan_bloqueo_ajeno <Clave>
+  printf '2026-01-01T00:00:00+00:00 task-block.sh %s Bloqueada desde Lista: motivo\n' "$1" >>"$PLAN/watch.log"
+}
 # Una pasada y lo que lanzó solo ella.
 plan_solo() { rm -f "$PLAN/lanzamientos"; plan_pasada "$@"; plan_lanzado; }
 OUT="$PLAN/watch.log"
@@ -1763,6 +1769,37 @@ rm "$PLAN/bloqueo-falla"
 check_igual "task-block falla: la pasada siguiente lo reintenta sin relanzar" "$TAREA" "$(plan_solo 4)"
 check_igual "task-block falla: dos llamadas, la fallida y la buena" 2 "$(plan_bloqueos)"
 check_igual "task-block falla: tras bloquear, olvida la cuenta" "$EPICA" "$(plan_solo 5)"
+
+# Bloqueada por otro en el último intento: al volver a Lista, desde cero.
+plan_limpiar
+plan_pasada 1
+plan_pasada 2
+plan_bloqueo_ajeno DEVKIT-400
+check_igual "bloqueo ajeno: devuelta a Lista, la planifica en vez de bloquear" "$EPICA" "$(plan_solo 3)"
+check_log "bloqueo ajeno: deja dicho que la cuenta empieza de cero" \
+  'cola-3: DEVKIT-400 estuvo bloqueada y volvió a Lista'
+check_log "bloqueo ajeno: cuenta desde el primer intento" 'cola-3: intento 1 de 2 de planificar DEVKIT-400'
+check_igual "bloqueo ajeno: queda el segundo intento" "$EPICA" "$(plan_solo 4)"
+check_igual "bloqueo ajeno: y al agotarlo bloquea" "$TAREA" "$(plan_solo 5)"
+check_igual "bloqueo ajeno: un solo bloqueo del bucle" 1 "$(plan_bloqueos)"
+
+plan_limpiar
+plan_pasada 1
+plan_pasada 2
+plan_bloqueo_ajeno DEVKIT-4000
+check_igual "bloqueo ajeno: el de otra Clave no reinicia la cuenta" "$TAREA" "$(plan_solo 3)"
+
+# Tras un lanzamiento que no contó (71) no queda intento que revisar, pero un
+# bloqueo posterior reinicia la cuenta igual.
+plan_limpiar
+plan_pasada 1
+echo 71 >"$PLAN/rc"
+plan_pasada 2
+rm "$PLAN/rc"
+plan_bloqueo_ajeno DEVKIT-400
+plan_pasada 3
+plan_pasada 4
+check_igual "bloqueo ajeno tras un 71: empieza de cero" 0 "$(plan_bloqueos)"
 
 # Sesión caducada: el intento cortado no cuenta.
 plan_limpiar

@@ -1670,14 +1670,11 @@ lanzar_de_cola() {  # lanzar_de_cola <n> <skill> <Clave> <qué se lanzó>
   return "$rc"
 }
 
-# La Épica en Lista sin hijas, antes que la siguiente Tarea (DEVKIT-517). Sale
-# con 0 si la pasada termina aquí y con 1 si debe seguir con la cola de Tareas.
-# Toda línea que no sea `planificar` o `sin-criterios` se ignora.
-#
 # La cuenta de lanzamientos por Épica vive en `$RUN_DIR/plan-<Clave>`, como
-# "<intentos><TAB><marca>" (DEVKIT-519). <marca> es cuántas líneas tenía
-# watch.log antes del último intento contado, para hallar su log; `-` si no hay
-# intento que revisar. No cuenta lo que `devkit-run` cortó antes de correr -65
+# "<intentos><TAB><marca><TAB><visto>" (DEVKIT-519). <marca> es cuántas líneas
+# tenía watch.log antes del último intento contado, para hallar su log; `-` si no
+# hay intento que revisar. <visto> es lo mismo antes del último lanzamiento, haya
+# contado o no: un bloqueo posterior pone la cuenta en cero. No cuenta lo que `devkit-run` cortó antes de correr -65
 # sin modelo, 69 arranque sin terminar, 71 no lanzó o sesión caducada-: ahí no
 # hubo gasto. Que la cola vuelva a ofrecer la Épica ya implica que el intento
 # anterior terminó.
@@ -1688,6 +1685,13 @@ log_de_plan() {  # log_de_plan <Clave> <marca>
   [ "$2" != - ] || return 0
   tail -n +"$(($2 + 1))" "$WATCH_LOG_FILE" 2>/dev/null \
     | sed -n "s|.* lanzando (origen=.*: \"/epic-plan $1\" log=\([^ ]*\)\$|\1|p" | tail -1
+}
+
+# ¿`task-block.sh` bloqueó <Clave> después de la línea <visto> de watch.log? Lo
+# llaman también `epic-plan` y el worker, no solo este bucle.
+bloqueada_desde() {  # bloqueada_desde <Clave> <visto>
+  tail -n +"$(($2 + 1))" "$WATCH_LOG_FILE" 2>/dev/null \
+    | grep -q "^[^ ]* task-block\.sh $1 Bloqueada desde "
 }
 
 # Copia de `fallo_de_sesion` de devkit-run.sh. No sirve `--fallo-sesion`: ese
@@ -1720,7 +1724,7 @@ bloquear_epica() {  # bloquear_epica <n> <Clave> <intentos> <log del último>
 # con 0 si la pasada termina aquí y con 1 si debe seguir con la cola de Tareas.
 # Toda línea que no sea `planificar` o `sin-criterios` se ignora.
 planificar_epica() {  # planificar_epica <n>
-  local n=$1 plan rc tipo clave epica="" motivo tarea intentos=0 marca=- logf antes
+  local n=$1 plan rc tipo clave epica="" motivo tarea intentos=0 marca=- visto=0 logf antes
   plan=$("$COLA_BIN" --planificar 2>&1)
   rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -1737,12 +1741,20 @@ planificar_epica() {  # planificar_epica <n>
     esac
   done <<<"$plan"
   [ -n "$epica" ] || return 1
-  [ ! -f "$RUN_DIR/plan-$epica" ] || IFS=$'\t' read -r intentos marca <"$RUN_DIR/plan-$epica"
+  if [ -f "$RUN_DIR/plan-$epica" ]; then
+    IFS=$'\t' read -r intentos marca visto <"$RUN_DIR/plan-$epica"
+    # La cola solo ofrece lo que está en Lista: si la bloquearon, ya volvió.
+    if bloqueada_desde "$epica" "$visto"; then
+      intentos=0 marca=-
+      rm -f "$RUN_DIR/plan-$epica"
+      log "cola-$n: $epica estuvo bloqueada y volvió a Lista; la cuenta de epic-plan empieza de cero"
+    fi
+  fi
   logf=$(log_de_plan "$epica" "$marca")
   if [ -n "$logf" ] && corte_de_sesion "$logf"; then
     intentos=$((intentos - 1))
     marca=-
-    printf '%s\t%s\n' "$intentos" "$marca" >"$RUN_DIR/plan-$epica"
+    printf '%s\t%s\t%s\n' "$intentos" "$marca" "$visto" >"$RUN_DIR/plan-$epica"
     log "cola-$n: el epic-plan de $epica se cortó con la sesión de Claude caducada; no cuenta como intento"
   fi
   if [ "$intentos" -ge "$PLAN_INTENTOS" ]; then
@@ -1771,7 +1783,7 @@ planificar_epica() {  # planificar_epica <n>
       marca=$((antes))
       log "cola-$n: intento $intentos de $PLAN_INTENTOS de planificar $epica" ;;
   esac
-  printf '%s\t%s\n' "$intentos" "$marca" >"$RUN_DIR/plan-$epica"
+  printf '%s\t%s\t%s\n' "$intentos" "$marca" "$((antes))" >"$RUN_DIR/plan-$epica"
   return 0
 }
 
