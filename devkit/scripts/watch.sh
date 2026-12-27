@@ -125,6 +125,19 @@
 # y `--run-skill` prueban el relanzamiento por cuota agotada y por error
 # transitorio; ver watch-test.sh.
 #
+# `bash watch.sh --pendiente` (DEVKIT-532) responde qué haría el bucle en su
+# siguiente pasada, sin hacerlo: solo lee, no necesita que exista RUN_DIR y
+# sirve fuera del contenedor. Imprime las líneas `vuelo` o `cola` de
+# `cola.sh --pendiente` y ahí termina; con Notion en `nada`, una línea
+# `pr<TAB>Clave<TAB>acción #N` por cada PR mergeado que cerraría (`cerrar`) y
+# por cada PR abierto con algo que hacer (la acción de `decide`, salvo `nada` y
+# `bloqueado`); sin nada de eso, `nada`. Sale con 1, sin imprimir nada en
+# stdout, si Notion o GitHub no responden o no se sabe el login de la cuenta
+# máquina (DEVKIT_WATCH_BOT o `gh api user`); también si, con Notion en `nada`,
+# no puede mirar los PRs porque falta GH_TOKEN o el workspace no tiene el
+# directorio `.git`. No mira el modo, la sesión ni `launched`: dice qué hay
+# pendiente, no si el bucle puede atenderlo ahora.
+#
 # Monitoreo mínimo sin modelo (DEVKIT-46): cinco alarmas en bash, todas como
 # líneas "ALARMA: ..." en watch.log, sin costo de tokens. Las cuatro primeras
 # son estas (la quinta, más abajo): skill que terminó
@@ -511,9 +524,12 @@ if [ "${1:-}" = "--decide-merged" ]; then
   exit $?
 fi
 
-cd "$WS" 2>/dev/null || exit 0
-mkdir -p "$RUN_DIR"
-touch "$LAUNCHED"
+# `--pendiente` solo lee: no crea RUN_DIR ni `launched` (DEVKIT-532).
+if [ "${1:-}" != "--pendiente" ]; then
+  cd "$WS" 2>/dev/null || exit 0
+  mkdir -p "$RUN_DIR"
+  touch "$LAUNCHED"
+fi
 
 # ¿La línea (ya con fecha) es un lanzamiento o un cierre -exitoso o con
 # error- de una de las seis skills que mide `devkit-run --costos` (DEVKIT-89:
@@ -2031,6 +2047,22 @@ close_pr() {  # close_pr <num> <Clave> <url> <mergedAt>
   log "PR #$num ($key) costo total del ciclo: \$$(cycle_cost "$num") USD"
 }
 
+# Qué PRs mira el bucle. `pasada`, `check_merged_prs` y `--pendiente` usan estas
+# funciones: si filtraran distinto, `--pendiente` anunciaría trabajo que el
+# bucle no atiende (DEVKIT-532).
+hay_github() { [ -d .git ] && [ -n "${GH_TOKEN:-}" ]; }
+
+listar_prs_abiertos() {  # líneas: número, url, título, isDraft
+  gh pr list --state open --limit 30 --json number,title,url,isDraft \
+    --jq '.[] | "\(.number)\t\(.url)\t\(.title)\t\(.isDraft)"'
+}
+
+listar_prs_mergeados() {  # líneas: número, url, mergedAt, título; últimas 48 h
+  gh pr list --state merged --limit 30 --json number,title,url,mergedAt \
+    --jq '[.[] | select(.mergedAt > (now - 172800 | todate))] | sort_by(.mergedAt)
+          | .[] | "\(.number)\t\(.url)\t\(.mergedAt)\t\(.title)"'
+}
+
 # Una pasada sobre los PRs mergeados en las últimas 48 h.
 #
 # En alto no hace nada (DEVKIT-137, H4 de la revisión sobre el PR #103):
@@ -2074,9 +2106,7 @@ check_merged_prs() {
       # `devkit-run task-close <Clave>`; task-close.sh es idempotente.
       mark "cerrar:$num"
       close_pr "$num" "$key" "$url" "$merged_at"
-  done 3< <(gh pr list --state merged --limit 30 --json number,title,url,mergedAt \
-    --jq '[.[] | select(.mergedAt > (now - 172800 | todate))] | sort_by(.mergedAt)
-           | .[] | "\(.number)\t\(.url)\t\(.mergedAt)\t\(.title)"' 2>/dev/null)
+  done 3< <(listar_prs_mergeados 2>/dev/null)
 }
 
 # ULTIMO_MODO_REGISTRADO recuerda el último modo que ya se anunció en
@@ -2121,7 +2151,7 @@ pasada() {
 
   [ "$modo" != alto ] || return 0
 
-  if [ -d .git ] && [ -n "${GH_TOKEN:-}" ]; then
+  if hay_github; then
     BOT="$(gh api user --jq .login 2>/dev/null)"
     log "consultando GitHub"
     check_orphan_branch
@@ -2143,13 +2173,65 @@ pasada() {
         [ "$(modo_actual)" != alto ] || break
         [ ! -f "$SESION_FILE" ] || break
         procesar_pr "$num" "$url" "$title" "$draft"
-    done 3< <(gh pr list --state open --limit 30 --json number,title,url,isDraft \
-      --jq '.[] | "\(.number)\t\(.url)\t\(.title)\t\(.isDraft)"' 2>/dev/null)
+    done 3< <(listar_prs_abiertos 2>/dev/null)
     [ "$(modo_actual)" = alto ] || limpiar_espera_comentario "$abiertos"
 
     # Al final (DEVKIT-470): una card que quedó en Lista para merge en esta
     # misma pasada se avisa sin esperar el intervalo siguiente.
     avisar_espera_aprobacion
+  fi
+}
+
+# La respuesta de `--pendiente` (DEVKIT-532, ver la cabecera). Las líneas de los
+# PRs salen juntas al final: si GitHub falla a mitad, no queda trabajo impreso
+# junto a un código de error. Cualquier consulta sin respuesta sale con 1,
+# porque un `nada` en falso apagaría la VM con trabajo sin ver.
+modo_pendiente() {
+  local notion bot code abiertos mergeados num url title draft merged_at key pr accion lineas=()
+  notion=$(DEVKIT_WS="$WS" "$COLA_BIN" --pendiente) || return 1
+  if [ "$notion" != nada ]; then
+    printf '%s\n' "$notion"
+    return 0
+  fi
+  cd "$WS" || return 1
+  # El bucle sin GitHub sigue con lo demás; aquí, `nada` sin mirar los PRs
+  # sería falso.
+  hay_github || { echo "watch.sh: sin GH_TOKEN o sin .git en $WS: no puedo mirar los PRs" >&2; return 1; }
+  bot="${DEVKIT_WATCH_BOT:-}"
+  # Si `gh api user` falla puede imprimir el cuerpo del error: no es un login.
+  [ -n "$bot" ] || bot=$(gh api user --jq .login) || bot=""
+  [ -n "$bot" ] || { echo "watch.sh: sin login de la cuenta máquina" >&2; return 1; }
+  code=$(project_code)
+  mergeados=$(listar_prs_mergeados) || return 1
+  abiertos=$(listar_prs_abiertos) || return 1
+
+  while IFS=$'\t' read -r -u 3 num url merged_at title; do
+    key=$(key_of "$title" "$code") || continue
+    pr=$(gh pr view "$num" --json comments) || return 1
+    accion=$(decide_merged <<<"$pr" | cut -f1)
+    case "$accion" in
+      cerrada) ;;
+      cerrar) lineas+=("pr"$'\t'"$key"$'\t'"$accion #$num") ;;
+      *) echo "watch.sh: PR #$num sin decisión" >&2; return 1 ;;
+    esac
+  done 3<<<"$mergeados"
+
+  while IFS=$'\t' read -r -u 3 num url title draft; do
+    key=$(key_of "$title" "$code") || continue
+    [ "$draft" != true ] || continue
+    pr=$(gh pr view "$num" --json headRefOid,reviews,comments,mergeable) || return 1
+    accion=$(decide "$bot" <<<"$pr" | cut -f1)
+    case "$accion" in
+      nada|bloqueado) ;;
+      ?*) lineas+=("pr"$'\t'"$key"$'\t'"$accion #$num") ;;
+      *) echo "watch.sh: PR #$num sin decisión" >&2; return 1 ;;
+    esac
+  done 3<<<"$abiertos"
+
+  if [ "${#lineas[@]}" -eq 0 ]; then
+    echo nada
+  else
+    printf '%s\n' "${lineas[@]}"
   fi
 }
 
@@ -2219,6 +2301,10 @@ pasada() {
 # `--fix`/`--run-skill` y en DEVKIT_RUN_DIR para `launched`. Ver
 # watch-test.sh.
 case "${1:-}" in
+  --pendiente)
+    modo_pendiente
+    exit $?
+    ;;
   --quota-hit)
     QHIT_TMP=$(mktemp) && cat >"$QHIT_TMP"
     quota_hit "$QHIT_TMP"; QHIT_RC=$?
@@ -2355,7 +2441,7 @@ log "vigilancia iniciada (cada ${INTERVAL}s, guardia de ${MAX_CYCLES} ciclos; PR
 # tardar veinte minutos, y un merge en ese rato no se cerraría hasta que
 # terminara. Este no toma `skill.lock`: task-close.sh solo toca Notion y
 # GitHub, y su limpieza de git espera a tener el workspace libre.
-if [ -d .git ] && [ -n "${GH_TOKEN:-}" ]; then
+if hay_github; then
   ( while true; do check_merged_prs; sleep "$MERGED_INTERVAL"; done ) &
   MERGED_PID=$!
 fi
