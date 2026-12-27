@@ -257,6 +257,7 @@ def ids: (. // []) | map(.id);
    orden: $p.Orden.number,
    agente: $p.Agente.select.name,
    creado: .created_time,
+   editado: .last_edited_time,
    pr: $p.PR.url,
    rama: $p.Rama.url,
    padre: ($p.Padre.relation | ids),
@@ -1664,6 +1665,7 @@ $(epica epica-51 51 Lista)],\"has_more\":false}"
   # filtro es un solo "and" de cuatro condiciones (sin "or" que anidar) y
   # Padre va por `is_empty`, no por una lista de valores a excluir.
   resp POST__databases_dbtareas_query '{"results":[{"id":"card-70","created_time":"2026-01-02T00:00:00.000Z",
+    "last_edited_time":"2026-01-03T04:05:00.000Z",
     "properties":{"ID":{"unique_id":{"number":70}},"Título":{"title":[{"plain_text":"suelta"}]},
     "Estado":{"select":{"name":"Lista"}},"Nivel":{"select":{"name":"Tarea"}},
     "Prioridad":{"select":{"name":"alta"}},"Orden":{"number":1},
@@ -1673,6 +1675,8 @@ $(epica epica-51 51 Lista)],\"has_more\":false}"
   check "sueltas: Clave, Prioridad, Orden, Agente y Creado de una tarea sin Padre" \
     '{"clave":"DEVKIT-70","prioridad":"alta","orden":1,"agente":"claude","creado":"2026-01-02T00:00:00.000Z"}' \
     "$(jq -c '.[0] | {clave,prioridad,orden,agente,creado}' <<<"$got")"
+  check "sueltas: editado es el last_edited_time de la página" \
+    "2026-01-03T04:05:00.000Z" "$(jq -r '.[0].editado' <<<"$got")"
   check "sueltas: el filtro no anida un \"or\", Padre por is_empty" \
     '{"and":[{"property":"Proyecto","relation":{"contains":"proy-1"}},{"property":"Nivel","select":{"equals":"Tarea"}},{"property":"Estado","select":{"equals":"Lista"}},{"property":"Padre","relation":{"is_empty":true}}]}' \
     "$(grep 'dbtareas' "$tmp/llamadas" | tail -1 | cut -d' ' -f3- | jq -c .filter)"

@@ -7,8 +7,8 @@
 # Uso:
 #   cola.sh          la Clave de la siguiente card, o nada
 #   cola.sh --lista  las primeras diez en ese orden (Clave, grupo y título), las
-#                    Épicas en Lista por planificar, y las cards en Lista que no
-#                    corren, con el motivo
+#                    Épicas en Lista por planificar -con lo que les falta de
+#                    gracia-, y las cards en Lista que no corren, con el motivo
 #   cola.sh --espera cuántas cards en Lista son ejecutables, retenidas y
 #                    excluidas, y la card sin mergear que detiene la cola (o
 #                    `-`), separadas por tabulador (lo usa `--estado`)
@@ -17,8 +17,10 @@
 #                    `devkit-run --ocioso`, DEVKIT-459). Una línea por card:
 #                    `vuelo<TAB>Clave<TAB>Estado` por cada una En progreso o en
 #                    Revisión automática, salvo las Épicas (DEVKIT-511); sin
-#                    ninguna, `cola<TAB>Clave<TAB>Estado` de la siguiente; sin
-#                    nada, `nada`. Sale con 1 si no pudo consultar Notion
+#                    ninguna, `cola<TAB>Clave<TAB>Estado` de la Épica
+#                    planificable, esté o no en gracia (DEVKIT-520), o de la
+#                    siguiente card; sin nada, `nada`. Sale con 1 si no pudo
+#                    consultar Notion
 #   cola.sh --planificar
 #                    qué Épica necesita planificación (DEVKIT-516), sin mover
 #                    ninguna card. Mira las Épicas en `Lista` sin hijas, por
@@ -26,9 +28,11 @@
 #                    primera con Criterios de aceptación definidos, y
 #                    `sin-criterios<TAB>Clave` por cada una sin ellos. No
 #                    imprime las de `Agente` = `humano` ni las que esperan una
-#                    dependencia. Nada si hay una Tarea en curso, un
-#                    `task-start` vivo o un `epic-plan` vivo. Sale con 1 si no
-#                    pudo consultar Notion
+#                    dependencia. Una Épica editada hace menos de
+#                    `DEVKIT_COLA_GRACIA` segundos (600; 0 no espera) no sale
+#                    como `planificar` (DEVKIT-520). Nada si hay una Tarea en
+#                    curso, un `task-start` vivo o un `epic-plan` vivo. Sale con
+#                    1 si no pudo consultar Notion
 #   cola.sh --test   autoprueba con fixtures, sin red
 #
 # Orden fijo, hasta cuatro grupos (DEVKIT-128: Backlog se drena siempre que
@@ -103,6 +107,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS="${DEVKIT_WS:-/workspace}"
 NOTION="${DEVKIT_NOTION_BIN:-$HERE/notion.sh}"
 PS_BIN="${DEVKIT_PS_BIN:-ps}"
+GRACIA="${DEVKIT_COLA_GRACIA:-600}"
+case "$GRACIA" in *[!0-9]*) GRACIA=600 ;; esac
 
 err() { printf 'cola.sh: %s\n' "$*" >&2; }
 
@@ -317,7 +323,7 @@ motivos_exclusion() {  # motivos_exclusion <card JSON> <abiertas JSON>
 # puede salir `por-planificar` o `retenida`. Sin ese argumento -`--espera`- queda
 # `excluida`: no suma en ninguna cuenta ni hace nombrar la card que espera merge.
 clasificar_lista() {  # clasificar_lista <código> [con-epicas]
-  local codigo=$1 con_epicas=${2:-} en_lista abiertas item clase detalle epica items=()
+  local codigo=$1 con_epicas=${2:-} en_lista abiertas item clase detalle epica resta items=()
   if ! en_lista=$("$NOTION" en-lista "$codigo" 2>&1); then
     err "no pude leer Notion (en-lista): $en_lista"
     return 1
@@ -343,7 +349,11 @@ clasificar_lista() {  # clasificar_lista <código> [con-epicas]
         humano) detalle="Agente = humano" ;;
         retenida) clase=retenida; detalle=$(dependencias_pendientes "$item") || return 1 ;;
         sin-criterios) detalle="sin Criterios de aceptación: el bucle no la planifica" ;;
-        planificable) clase=por-planificar; detalle=$(jq -r '.titulo // "" | .[:60]' <<<"$item") ;;
+        planificable)
+          clase=por-planificar
+          detalle=$(jq -r '.titulo // "" | .[:60]' <<<"$item")
+          resta=$(gracia_restante "$item")
+          [ "$resta" -eq 0 ] || detalle="$detalle (gracia: faltan $(((resta + 59) / 60)) min)" ;;
       esac
     fi
     items+=("$(jq -c --arg c "$clase" --arg d "$detalle" '. + {clase: $c, detalle: $d}' <<<"$item")")
@@ -530,6 +540,30 @@ clasificar_epica() {  # clasificar_epica <card JSON>
   esac
 }
 
+# Las Épicas en `Lista`, una por línea, en el orden en que se planifican:
+# `Prioridad` y `Creado`. Devuelve 1 si no pudo consultar Notion.
+epicas_en_lista() {  # epicas_en_lista <código>
+  local epicas
+  if ! epicas=$("$NOTION" epicas-abiertas "$1" 2>&1) || ! es_tipo array "$epicas"; then
+    err "no pude leer Notion (epicas-abiertas): $epicas"
+    return 1
+  fi
+  jq -c "$PRIO_DEF"'
+    map(select(.estado == "Lista")) | sort_by([(.prioridad | prio), (.creado // "")])[]' <<<"$epicas"
+}
+
+# Segundos que le faltan a una Épica para cumplir la gracia, contados desde su
+# última edición (DEVKIT-520); 0 si ya la cumplió. Es la ventana para
+# arrepentirse de moverla a `Lista`: Notion no guarda cuándo cambió el Estado,
+# así que cualquier edición reinicia la espera. Sin `editado` legible no hay
+# espera: sin saber cuándo vence, la Épica no se planificaría nunca y
+# `--pendiente` no dejaría apagar la VM.
+gracia_restante() {  # gracia_restante <card JSON>
+  jq -r --argjson g "$((10#$GRACIA))" --argjson ahora "${DEVKIT_AHORA:-$(date +%s)}" '
+    (try (.editado | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null) as $e
+    | if $e == null then 0 else [0, ([$g, $e + $g - $ahora] | min)] | max end' <<<"$1"
+}
+
 # Al elegir como siguiente una card del grupo 3 o 4 (Backlog, DEVKIT-122), la
 # pasa a Lista con el comentario "tomada por la cola" -sin eso, task-begin.sh
 # la rechaza, una card en Backlog no arranca- y devuelve 1 si Notion no deja
@@ -619,9 +653,11 @@ modo_siguiente() {
 # cuentan las hijas en Backlog de una Épica en Lista o En progreso: ningún
 # grupo las toma, pero `arrastrar_hijas` de watch.sh las pasa a Lista en su
 # siguiente pasada. Un fallo de lectura que dejó una card fuera de la cola
-# nunca responde `nada`.
+# nunca responde `nada`. Una Épica planificable va antes que la cola, como en el
+# bucle, y cuenta aunque siga en gracia (DEVKIT-520): si la VM se apagara
+# mientras espera, nadie la planificaría hasta el siguiente encendido.
 modo_pendiente() {
-  local codigo activas vuelo cola ilegibles item rc
+  local codigo activas vuelo cola ilegibles item rc epicas clase
   iniciar_cache
   codigo=$(project_code)
   [ -n "$codigo" ] || { err "no encuentro \"project\" en $WS/.devkit/devkit.toml"; exit 1; }
@@ -631,6 +667,14 @@ modo_pendiente() {
        | "vuelo\t\(.clave)\t\(.estado)"] | join("\n") end' <<<"$activas" 2>/dev/null) ||
     { err "respuesta de Notion ilegible (activas): $activas"; exit 1; }
   if [ -n "$vuelo" ]; then printf '%s\n' "$vuelo"; return 0; fi
+  epicas=$(epicas_en_lista "$codigo") || exit 1
+  while IFS= read -r item; do
+    [ -n "$item" ] || continue
+    clase=$(clasificar_epica "$item") || exit 1
+    [ "$clase" = planificable ] || continue
+    jq -r '"cola\t\(.clave)\t\(.estado)"' <<<"$item"
+    return 0
+  done <<<"$epicas"
   cola=$(armar_cola "$activas") || exit 1
   if [ "$cola" != '[]' ]; then
     jq -r '.[0] | "cola\t\(.clave)\t\(.estado)"' <<<"$cola"
@@ -666,10 +710,7 @@ modo_planificar() {
   fi
   trabajo_en_curso "$activas" && exit 0
   skill_viva epic-plan "$activas" && exit 0
-  if ! epicas=$("$NOTION" epicas-abiertas "$codigo" 2>&1) || ! es_tipo array "$epicas"; then
-    err "no pude leer Notion (epicas-abiertas): $epicas"
-    exit 1
-  fi
+  epicas=$(epicas_en_lista "$codigo") || exit 1
   while IFS= read -r item; do
     [ -n "$item" ] || continue
     clase=$(clasificar_epica "$item") || exit 1
@@ -677,12 +718,12 @@ modo_planificar() {
     case "$clase" in
       planificable)
         [ -z "$elegida" ] || continue
+        [ "$(gracia_restante "$item")" -eq 0 ] || continue
         elegida=$clave
         lineas+=("planificar"$'\t'"$clave") ;;
       sin-criterios) lineas+=("sin-criterios"$'\t'"$clave") ;;
     esac
-  done < <(jq -c "$PRIO_DEF"'
-    map(select(.estado == "Lista")) | sort_by([(.prioridad | prio), (.creado // "")])[]' <<<"$epicas")
+  done <<<"$epicas"
   [ "${#lineas[@]}" -eq 0 ] || printf '%s\n' "${lineas[@]}"
 }
 
@@ -790,6 +831,7 @@ modo_espera() {
 
 run_tests() {
   local fail=0 tmp
+  unset DEVKIT_COLA_GRACIA DEVKIT_AHORA
   check() {
     if [ "$2" = "$3" ]; then
       printf 'ok   %-58s %s\n' "$1" "$(printf '%s' "$3" | head -1 | cut -c1-60)"
@@ -1582,6 +1624,60 @@ FIN
   got=$(FAKE_FALLA=hijas en_lista --lista "${epicas_lista[@]}" 2>/dev/null)
   rc_plan=$?
   check "--lista: Notion falla en hijas: sin salida y exit 1" "1:" "$rc_plan:$got"
+
+  # DEVKIT-520: periodo de gracia, con el reloj fijo en 2026-01-02T00:00:00Z.
+  # Las Épicas de arriba no traen `editado`: sin ese dato no hay espera.
+  local ahora=1767312000 reciente vieja
+  editada() {  # editada <HH:MM del 2026-01-01> <args de epica>...
+    local hora=$1
+    shift
+    epica "$@" | jq -c --arg t "2026-01-01T$hora:00.000Z" '. + {editado: $t}'
+  }
+  reciente=$(editada 23:55 libre 450)
+  vieja=$(editada 23:45 libre 451)
+  check "gracia: editada hace 5 min, --planificar no la ofrece" "" \
+    "$(DEVKIT_AHORA=$ahora planificar "$reciente")"
+  check "gracia: editada hace 15 min, --planificar la ofrece" \
+    "$(printf 'planificar\tDEVKIT-451')" "$(DEVKIT_AHORA=$ahora planificar "$vieja")"
+  check "gracia: con DEVKIT_COLA_GRACIA=0 no espera" \
+    "$(printf 'planificar\tDEVKIT-450')" \
+    "$(DEVKIT_AHORA=$ahora DEVKIT_COLA_GRACIA=0 planificar "$reciente")"
+  check "gracia: DEVKIT_COLA_GRACIA cambia el plazo" "" \
+    "$(DEVKIT_AHORA=$ahora DEVKIT_COLA_GRACIA=1200 planificar "$vieja")"
+  check "gracia: una Épica en gracia no retiene a la que ya la cumplió" \
+    "$(printf 'planificar\tDEVKIT-453')" \
+    "$(DEVKIT_AHORA=$ahora planificar "$(editada 23:55 a 452 Lista alta)" "$(editada 23:45 b 453 Lista baja)")"
+  check "gracia: sin editado no hay espera" \
+    "$(printf 'planificar\tDEVKIT-400')" "$(DEVKIT_AHORA=$ahora planificar "$libre")"
+
+  got=$(DEVKIT_AHORA=$ahora en_lista --lista \
+    "$(jq -c '. + {numero: 450, titulo: "épica en gracia"}' <<<"$reciente")" \
+    "$(jq -c '. + {numero: 451, titulo: "épica cumplida"}' <<<"$vieja")")
+  check "gracia: --lista dice cuánto falta" \
+    "Por planificar: DEVKIT-450 épica en gracia (gracia: faltan 5 min)" "$(fila "$got" DEVKIT-450)"
+  check "gracia: --lista no dice nada de la que ya la cumplió" \
+    "Por planificar: DEVKIT-451 épica cumplida" "$(fila "$got" DEVKIT-451)"
+
+  pendiente() {  # pendiente <épica JSON>...
+    env FAKE_LLAMADAS="$llamadas_plan" FAKE_EPICAS="$(printf '%s\n' "$@" | jq -s -c .)" \
+      DEVKIT_NOTION_BIN="$notion_plan" DEVKIT_WS="$ws" DEVKIT_PS_BIN="$ps_libre" \
+      bash "$HERE/cola.sh" --pendiente 2>/dev/null
+  }
+  check "--pendiente: una Épica en gracia es trabajo" \
+    "$(printf 'cola\tDEVKIT-450\tLista')" "$(DEVKIT_AHORA=$ahora pendiente "$reciente")"
+  check "--pendiente: una Épica que ya cumplió la gracia, también" \
+    "$(printf 'cola\tDEVKIT-451\tLista')" "$(DEVKIT_AHORA=$ahora pendiente "$vieja")"
+  check "--pendiente: Épicas que no se van a planificar, nada" nada \
+    "$(pendiente "$(epica sin-criterios 460)" "$(epica libre 461 Lista media 01 claude abierta)" \
+      "$(epica libre 462 Lista media 01 humano)" "$(epica con-hijas 463)" "$(epica libre 464 "En progreso")")"
+  check "--pendiente: la card en vuelo va antes que la Épica" \
+    "$(printf 'vuelo\tDEVKIT-93\tEn progreso')" \
+    "$(FAKE_ACTIVAS='[{"clave":"DEVKIT-93","estado":"En progreso","nivel":"Tarea"}]' pendiente "$libre")"
+  for op in epicas-abiertas hijas criterios pagina; do
+    got=$(FAKE_FALLA="$op" pendiente "$(epica libre 465 Lista media 01 claude hecha)")
+    rc_plan=$?
+    check "--pendiente: Notion falla en $op: sin salida y exit 1" "1:" "$rc_plan:$got"
+  done
 
   return $fail
 }
