@@ -1656,10 +1656,13 @@ env DEVKIT_NOTION_BIN="$SUELTA/notion.sh" DEVKIT_PS_BIN="$SUELTA/ps-vacio" \
 check_igual "card suelta en Lista arranca sola: idempotente, no la relanza" "" \
   "$(cat "$SUELTA/lanzamientos" 2>/dev/null)"
 
-# --- Planificar la Épica que ofrece la cola (DEVKIT-517) --------------------
+# --- Planificar la Épica que ofrece la cola (DEVKIT-517, DEVKIT-519) --------
 # Doble de cola.sh: `plan` es la salida de --planificar y `tarea` la del modo
 # por defecto; con `plan-falla`, --planificar sale con 1. El de devkit-run anota
-# cada lanzamiento con su DEVKIT_ORIGEN; con `ocupado`, hay otro agente vivo.
+# cada lanzamiento con su DEVKIT_ORIGEN y deja, como el real, la línea
+# "lanzando" en watch.log y el log del intento: con `caducada`, el de una sesión
+# vencida; con `rc`, sale con ese código. Con `ocupado`, hay otro agente vivo.
+# El de task-block anota la Clave y el motivo; con `bloqueo-falla`, sale con 1.
 PLAN=$(mktemp -d -p "$TMP")
 git init -q "$PLAN/ws"
 cat >"$PLAN/cola" <<FIN
@@ -1679,52 +1682,133 @@ if [ "\$1" = --otros-agentes ]; then
   exit 0
 fi
 printf '%s %s\n' "\${DEVKIT_ORIGEN:-sin-origen}" "\$*" >>"$PLAN/lanzamientos"
+if [ "\$1" = epic-plan ]; then
+  k=1
+  while [ -e "$PLAN/epic-plan-\$k.log" ]; do k=\$((k + 1)); done
+  if [ -f "$PLAN/caducada" ]; then
+    echo '{"is_error":true,"terminal_reason":"api_error","result":"Failed to authenticate: OAuth session expired"}'
+  else
+    echo '{"is_error":false,"terminal_reason":"completed","result":"listo"}'
+  fi >"$PLAN/epic-plan-\$k.log"
+  printf '2026-01-01T00:00:00+00:00 epic-plan-%s lanzando (origen=bucle) modelo=m esfuerzo=max ronda=-: "/epic-plan %s" log=%s\n' \
+    "\$k" "\$2" "$PLAN/epic-plan-\$k.log" >>"$PLAN/watch.log"
+fi
 [ ! -f "$PLAN/rc" ] || exit "\$(cat "$PLAN/rc")"
 FIN
-chmod +x "$PLAN/cola" "$PLAN/devkit-run"
+cat >"$PLAN/task-block" <<FIN
+#!/usr/bin/env bash
+printf '%s %s\n' "\$1" "\$2" >>"$PLAN/bloqueos"
+[ ! -f "$PLAN/bloqueo-falla" ] || { echo "Notion no responde" >&2; exit 1; }
+FIN
+chmod +x "$PLAN/cola" "$PLAN/devkit-run" "$PLAN/task-block"
 plan_limpiar() {
-  rm -rf "$PLAN/run"
+  rm -rf "${PLAN:?}/run"
   rm -f "$PLAN/lanzamientos" "$PLAN/consultas" "$PLAN/plan-falla" "$PLAN/ocupado" "$PLAN/watch.log" \
-    "$PLAN/ws/sin-commit.txt" "$PLAN/rc"
+    "$PLAN/ws/sin-commit.txt" "$PLAN/rc" "$PLAN/caducada" "$PLAN/bloqueos" "$PLAN/bloqueo-falla" \
+    "${PLAN:?}"/epic-plan-*.log
   git -C "$PLAN/ws" symbolic-ref HEAD refs/heads/main
   printf 'planificar\tDEVKIT-400\n' >"$PLAN/plan"
   printf 'DEVKIT-90\n' >"$PLAN/tarea"
+  mkdir -p "$PLAN/run"
 }
-plan_pasada() {  # plan_pasada <n>
+plan_pasada() {  # plan_pasada <n> [VAR=valor ...]
+  local n=$1
+  shift
   env DEVKIT_COLA_BIN="$PLAN/cola" DEVKIT_RUN_BIN="$PLAN/devkit-run" \
-      DEVKIT_RUN_DIR="$PLAN/run" DEVKIT_WS="$PLAN/ws" \
-    bash "$WATCH" --lanzar-cola "$1" >>"$PLAN/watch.log" 2>&1
+      DEVKIT_TASK_BLOCK_BIN="$PLAN/task-block" DEVKIT_WATCH_LOG="$PLAN/watch.log" \
+      DEVKIT_COSTOS_LOG="$PLAN/costos.log" \
+      DEVKIT_RUN_DIR="$PLAN/run" DEVKIT_WS="$PLAN/ws" "$@" \
+    bash "$WATCH" --lanzar-cola "$n" >>"$PLAN/watch.log" 2>&1
 }
 plan_lanzado() { cat "$PLAN/lanzamientos" 2>/dev/null; }
+plan_bloqueos() { cat "$PLAN/bloqueos" 2>/dev/null | wc -l | tr -d ' '; }
+# Una pasada y lo que lanzó solo ella.
+plan_solo() { rm -f "$PLAN/lanzamientos"; plan_pasada "$@"; plan_lanzado; }
 OUT="$PLAN/watch.log"
+EPICA="bucle epic-plan DEVKIT-400"
+TAREA="bucle task-start DEVKIT-90"
+
+plan_limpiar
+check_igual "planificar: lanza epic-plan con origen bucle, antes que la Tarea" "$EPICA" "$(plan_solo 1)"
+check_log "planificar: la línea cola-<n> terminado nombra epic-plan y la Clave" \
+  'cola-1 terminado: .*epic-plan DEVKIT-400'
+check_igual "planificar: ofrecida otra vez, la relanza" "$EPICA" "$(plan_solo 2)"
+check_log "planificar: dice qué intento es" 'cola-2: intento 2 de 2 de planificar DEVKIT-400'
+check_igual "planificar: con dos intentos todavía no bloquea" 0 "$(plan_bloqueos)"
+check_igual "tope: no relanza y la pasada sigue con la Tarea" "$TAREA" "$(plan_solo 3)"
+check_igual "tope: bloquea la Épica una vez" 1 "$(plan_bloqueos)"
+check_igual "tope: el motivo dice los intentos, qué se necesita y el log del último" \
+  "DEVKIT-400 Qué intenté: lanzar epic-plan 2 veces y la Épica sigue sin hijas; log del último intento: $PLAN/epic-plan-2.log. Qué necesito: revisa ese log, ajusta la Épica si hace falta y muévela a Lista para que el bucle la planifique otra vez." \
+  "$(cat "$PLAN/bloqueos")"
+check_log "tope: deja ALARMA en watch.log" \
+  'ALARMA: cola-3: DEVKIT-400 sigue sin hijas tras 2 intentos de epic-plan; bloqueada'
+check_igual "devuelta a Lista: la planifica otra vez" "$EPICA" "$(plan_solo 4)"
+check_igual "devuelta a Lista: y otra, desde el primer intento" "$EPICA" "$(plan_solo 5)"
+check_igual "devuelta a Lista: sin bloqueo nuevo hasta agotar el tope" 1 "$(plan_bloqueos)"
+
+plan_limpiar
+plan_pasada 1 DEVKIT_WATCH_PLAN_INTENTOS=1
+check_igual "tope configurable: con 1, la segunda oferta no relanza" "$TAREA" \
+  "$(plan_solo 2 DEVKIT_WATCH_PLAN_INTENTOS=1)"
+check_igual "tope configurable: con 1, bloquea" 1 "$(plan_bloqueos)"
 
 plan_limpiar
 plan_pasada 1
-check_igual "planificar: lanza epic-plan con origen bucle, antes que la Tarea" \
-  "bucle epic-plan DEVKIT-400" "$(plan_lanzado)"
-check_log "planificar: la línea cola-<n> terminado nombra epic-plan y la Clave" \
-  'cola-1 terminado: .*epic-plan DEVKIT-400'
-rm -f "$PLAN/lanzamientos"
 plan_pasada 2
-check_igual "planificar: ofrecida otra vez, no relanza y sigue con la Tarea" \
-  "bucle task-start DEVKIT-90" "$(plan_lanzado)"
+touch "$PLAN/bloqueo-falla"
+check_igual "task-block falla: la pasada sigue con la Tarea" "$TAREA" "$(plan_solo 3)"
+check_log "task-block falla: ALARMA con la causa" \
+  'ALARMA: cola-3: .*task-block.sh falló \(rc=1\), reintento en la pasada siguiente: Notion no responde'
+rm "$PLAN/bloqueo-falla"
+check_igual "task-block falla: la pasada siguiente lo reintenta sin relanzar" "$TAREA" "$(plan_solo 4)"
+check_igual "task-block falla: dos llamadas, la fallida y la buena" 2 "$(plan_bloqueos)"
+check_igual "task-block falla: tras bloquear, olvida la cuenta" "$EPICA" "$(plan_solo 5)"
 
-# Si devkit-run corta antes de correr epic-plan, la marca no queda; con
-# cualquier otro error sí, porque pudo haber gastado modelo, y el log lo avisa.
+# Sesión caducada: el intento cortado no cuenta.
+plan_limpiar
+plan_pasada 1
+touch "$PLAN/caducada"
+plan_pasada 2
+rm "$PLAN/caducada"
+check_igual "sesión: tras el /login relanza en vez de bloquear" "$EPICA" "$(plan_solo 3)"
+check_log "sesión: deja dicho que el corte no cuenta" \
+  'DEVKIT-400 se cortó con la sesión de Claude caducada; no cuenta como intento'
+check_igual "sesión: conserva el intento anterior al corte" "$TAREA" "$(plan_solo 4)"
+check_igual "sesión: y ahí sí bloquea" 1 "$(plan_bloqueos)"
+
+# Cortado al arrancar (71): su log también es de sesión caducada, pero no contó,
+# así que no descuenta el intento anterior.
+plan_limpiar
+plan_pasada 1
+touch "$PLAN/caducada"
+echo 71 >"$PLAN/rc"
+plan_pasada 2
+rm "$PLAN/caducada" "$PLAN/rc"
+plan_pasada 3
+check_igual "sesión al arrancar: no resta el intento que sí contó" "$TAREA" "$(plan_solo 4)"
+
+# Cortado por el tope de tiempo y reintentado por el worker: manda el log del
+# reintento.
+plan_limpiar
+plan_pasada 1
+plan_pasada 2
+echo '{"is_error":true,"terminal_reason":"api_error","result":"API Error: 401"}' >"$PLAN/epic-plan-9.log"
+printf '2026-01-01T00:00:00+00:00 epic-plan-9 lanzando (origen=reintento) modelo=m esfuerzo=max ronda=-: "/epic-plan DEVKIT-400" log=%s\n' \
+  "$PLAN/epic-plan-9.log" >>"$PLAN/watch.log"
+check_igual "sesión en el reintento del worker: tampoco cuenta" "$EPICA" "$(plan_solo 3)"
+
+# Lo que devkit-run corta antes de correr epic-plan no cuenta; cualquier otro
+# error sí, porque pudo haber gastado modelo.
 for rc_plan in 65 69 71 70; do
   plan_limpiar
   echo "$rc_plan" >"$PLAN/rc"
   plan_pasada 1
-  aviso=0
-  [ "$rc_plan" != 70 ] || aviso=1
-  check_igual "planificar: salir con $rc_plan avisa solo si la marca queda" "$aviso" \
-    "$(grep -c 'no reintentará planificar DEVKIT-400 mientras viva el contenedor; para lanzarla a mano: devkit-run epic-plan DEVKIT-400$' "$OUT")"
-  rm -f "$PLAN/rc" "$PLAN/lanzamientos"
   plan_pasada 2
-  esperado="bucle epic-plan DEVKIT-400"
-  [ "$rc_plan" != 70 ] || esperado="bucle task-start DEVKIT-90"
-  check_igual "planificar: tras salir con $rc_plan, la pasada siguiente lanza lo esperado" \
-    "$esperado" "$(plan_lanzado)"
+  esperado=$EPICA
+  [ "$rc_plan" != 70 ] || esperado=$TAREA
+  rm "$PLAN/rc"
+  check_igual "planificar: tras salir dos veces con $rc_plan, la tercera pasada" \
+    "$esperado" "$(plan_solo 3)"
 done
 
 plan_limpiar
@@ -1745,8 +1829,7 @@ check_igual "planificar con workspace sucio en main: no consulta la cola de Tare
   "$([ -f "$PLAN/consultas" ] && echo si || echo no)"
 rm -f "$PLAN/ws/sin-commit.txt"
 plan_pasada 2
-check_igual "planificar: al limpiarse el workspace, lanza epic-plan" \
-  "bucle epic-plan DEVKIT-400" "$(plan_lanzado)"
+check_igual "planificar: al limpiarse el workspace, lanza epic-plan" "$EPICA" "$(plan_lanzado)"
 
 plan_limpiar
 touch "$PLAN/ocupado"
@@ -1760,8 +1843,7 @@ plan_limpiar
 git -C "$PLAN/ws" symbolic-ref HEAD refs/heads/feat/DEVKIT-90-a-medias
 touch "$PLAN/ws/sin-commit.txt"
 plan_pasada 1
-check_igual "sucio en la rama de la Tarea: la Tarea adopta, sin planificar" \
-  "bucle task-start DEVKIT-90" "$(plan_lanzado)"
+check_igual "sucio en la rama de la Tarea: la Tarea adopta, sin planificar" "$TAREA" "$(plan_lanzado)"
 check_log "sucio en la rama de la Tarea: la Épica deja su espera" 'cola-1 espera: workspace sucio'
 
 plan_limpiar

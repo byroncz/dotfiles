@@ -10,7 +10,7 @@ con `claude -p "/nombre argumentos"`.
 | Skill | Transición | Quién la lanza |
 |---|---|---|
 | `project-init` | Alta de proyecto en Notion | Humano, una vez |
-| `epic-plan` | Épica en Lista → hijas en Lista, o la propia Épica convertida en Tarea si es un solo cambio | `watch.sh`, una vez por Épica, cuando llega a Lista sin hijas y con Criterios de aceptación (`cola.sh --planificar`, DEVKIT-517); o el humano |
+| `epic-plan` | Épica en Lista → hijas en Lista, o la propia Épica convertida en Tarea si es un solo cambio | `watch.sh`, cuando llega a Lista sin hijas y con Criterios de aceptación (`cola.sh --planificar`, DEVKIT-517); si sigue sin hijas, lo repite hasta `DEVKIT_WATCH_PLAN_INTENTOS` veces (2) y bloquea la Épica (DEVKIT-519); o el humano |
 | `task-create` | Nace en Por refinar | Humano o agente |
 | `task-start` | Lista → En progreso | Agente; también `epic-plan` y `cola.sh` |
 | `task-submit` | En progreso → Revisión automática | Agente |
