@@ -1481,6 +1481,7 @@ check_igual "cola: sin Clave, sin línea en watch.log" 0 "$(grep -c 'cola-51' "$
 COLA_ROTO="$CICLO/cola-roto.sh"
 cat >"$COLA_ROTO" <<'FIN'
 #!/usr/bin/env bash
+[ "${1:-}" != --planificar ] || exit 0
 echo "no pude leer Notion" >&2
 exit 1
 FIN
@@ -1537,6 +1538,7 @@ cat >"$SUELTA/notion.sh" <<FIN
 #!/usr/bin/env bash
 case "\$1 \$2" in
   "activas DEVKIT") cat "$SUELTA/activas.json" ;;
+  "epicas-abiertas DEVKIT") echo '[]' ;;
   "sueltas DEVKIT") cat "$SUELTA/sueltas.json" ;;
   "epicas-backlog DEVKIT") echo '[]' ;;
   "sueltas-backlog DEVKIT") echo '[]' ;;
@@ -1623,9 +1625,10 @@ case "\$1 \$2" in
   "activas DEVKIT")
     n=\$(cat "$VACIA/activas-n" 2>/dev/null || echo 0)
     echo \$((n + 1)) >"$VACIA/activas-n"
-    if [ "\$n" -eq 0 ]; then echo '[]'
+    if [ "\$n" -lt 2 ]; then echo '[]'
     else echo '[{"clave":"DEVKIT-90","estado":"En progreso","nivel":"Tarea"}]'; fi ;;
   "sueltas DEVKIT") cat "$SUELTA/sueltas.json" ;;
+  "epicas-abiertas DEVKIT") echo '[]' ;;
   "epicas-backlog DEVKIT") echo '[]' ;;
   "sueltas-backlog DEVKIT") echo '[]' ;;
 esac
@@ -1652,6 +1655,96 @@ env DEVKIT_NOTION_BIN="$SUELTA/notion.sh" DEVKIT_PS_BIN="$SUELTA/ps-vacio" \
   bash "$WATCH" --lanzar-cola 91 >>"$SUELTA/watch.log" 2>&1
 check_igual "card suelta en Lista arranca sola: idempotente, no la relanza" "" \
   "$(cat "$SUELTA/lanzamientos" 2>/dev/null)"
+
+# --- Planificar la Épica que ofrece la cola (DEVKIT-517) --------------------
+# Doble de cola.sh: `plan` es la salida de --planificar y `tarea` la del modo
+# por defecto; con `plan-falla`, --planificar sale con 1. El de devkit-run anota
+# cada lanzamiento con su DEVKIT_ORIGEN; con `ocupado`, hay otro agente vivo.
+PLAN=$(mktemp -d -p "$TMP")
+git init -q "$PLAN/ws"
+cat >"$PLAN/cola" <<FIN
+#!/usr/bin/env bash
+if [ "\${1:-}" = --planificar ]; then
+  [ ! -f "$PLAN/plan-falla" ] || { echo "no pude leer Notion" >&2; exit 1; }
+  cat "$PLAN/plan" 2>/dev/null
+else
+  cat "$PLAN/tarea" 2>/dev/null
+fi
+FIN
+cat >"$PLAN/devkit-run" <<FIN
+#!/usr/bin/env bash
+if [ "\$1" = --otros-agentes ]; then
+  [ ! -f "$PLAN/ocupado" ] || { echo "4242 claude -p /pr-review 9"; exit 1; }
+  exit 0
+fi
+printf '%s %s\n' "\${DEVKIT_ORIGEN:-sin-origen}" "\$*" >>"$PLAN/lanzamientos"
+FIN
+chmod +x "$PLAN/cola" "$PLAN/devkit-run"
+plan_limpiar() {
+  rm -rf "$PLAN/run"
+  rm -f "$PLAN/lanzamientos" "$PLAN/plan-falla" "$PLAN/ocupado" "$PLAN/watch.log" "$PLAN/ws/sin-commit.txt"
+  git -C "$PLAN/ws" symbolic-ref HEAD refs/heads/main
+  printf 'planificar\tDEVKIT-400\n' >"$PLAN/plan"
+  printf 'DEVKIT-90\n' >"$PLAN/tarea"
+}
+plan_pasada() {  # plan_pasada <n>
+  env DEVKIT_COLA_BIN="$PLAN/cola" DEVKIT_RUN_BIN="$PLAN/devkit-run" \
+      DEVKIT_RUN_DIR="$PLAN/run" DEVKIT_WS="$PLAN/ws" \
+    bash "$WATCH" --lanzar-cola "$1" >>"$PLAN/watch.log" 2>&1
+}
+plan_lanzado() { cat "$PLAN/lanzamientos" 2>/dev/null; }
+OUT="$PLAN/watch.log"
+
+plan_limpiar
+plan_pasada 1
+check_igual "planificar: lanza epic-plan con origen bucle, antes que la Tarea" \
+  "bucle epic-plan DEVKIT-400" "$(plan_lanzado)"
+check_log "planificar: la línea cola-<n> terminado nombra epic-plan y la Clave" \
+  'cola-1 terminado: .*epic-plan DEVKIT-400'
+rm -f "$PLAN/lanzamientos"
+plan_pasada 2
+check_igual "planificar: ofrecida otra vez, no relanza y sigue con la Tarea" \
+  "bucle task-start DEVKIT-90" "$(plan_lanzado)"
+
+plan_limpiar
+printf 'sin-criterios\tDEVKIT-402\notra-cosa\n' >"$PLAN/plan"
+plan_pasada 1
+plan_pasada 2
+check_igual "sin-criterios: un solo aviso por Épica" 1 \
+  "$(grep -c 'DEVKIT-402 sin Criterios de aceptación' "$OUT")"
+check_igual "sin-criterios: no planifica, la Tarea sigue" 0 \
+  "$(grep -c 'epic-plan' "$PLAN/lanzamientos")"
+
+plan_limpiar
+touch "$PLAN/ws/sin-commit.txt"
+plan_pasada 1
+check_igual "planificar con workspace sucio: no lanza nada" "" "$(plan_lanzado)"
+check_log "planificar con workspace sucio: deja cola-<n> espera" 'cola-1 espera: workspace sucio'
+rm -f "$PLAN/ws/sin-commit.txt"
+plan_pasada 2
+check_igual "planificar: al limpiarse el workspace, lanza epic-plan" \
+  "bucle epic-plan DEVKIT-400" "$(plan_lanzado)"
+
+plan_limpiar
+touch "$PLAN/ocupado"
+plan_pasada 1
+check_igual "planificar con otro agente vivo: no lanza nada" "" "$(plan_lanzado)"
+check_log "planificar con otro agente vivo: deja cola-<n> espera" 'cola-1 espera: otro agente: 4242'
+
+plan_limpiar
+git -C "$PLAN/ws" symbolic-ref HEAD refs/heads/feat/DEVKIT-90-a-medias
+touch "$PLAN/ws/sin-commit.txt"
+plan_pasada 1
+check_igual "sucio en la rama de la Tarea: la Tarea adopta, sin planificar" \
+  "bucle task-start DEVKIT-90" "$(plan_lanzado)"
+check_log "sucio en la rama de la Tarea: la Épica deja su espera" 'cola-1 espera: workspace sucio'
+
+plan_limpiar
+touch "$PLAN/plan-falla"
+plan_pasada 1
+check_log "planificar: si --planificar falla, ALARMA" \
+  'ALARMA: cola-1 no pudo leer qué Épica planificar \(rc=1\): no pude leer Notion'
+check_igual "planificar: si --planificar falla, no lanza nada" "" "$(plan_lanzado)"
 
 # --- Arrastre de hijas de Backlog a Lista (DEVKIT-121) ----------------------
 # Doble de notion.sh con dos Épicas: DEVKIT-50 (con una hija en Backlog con
@@ -2290,6 +2383,9 @@ chmod +x "$PP/task-document"
 
 cat >"$PP/cola" <<'FIN'
 #!/usr/bin/env bash
+# Solo cuenta las consultas de la siguiente Tarea, no la de --planificar
+# (DEVKIT-517).
+[ "${1:-}" != --planificar ] || exit 0
 printf '%s\n' "$*" >>"$PP_STATE/cola-llamadas"
 FIN
 chmod +x "$PP/cola"
