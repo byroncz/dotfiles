@@ -12,6 +12,7 @@
 #   3 ciclos respondidos y CAMBIOS otra vez en el head      -> task-block.sh
 #   PR mergeado, sin marcador devkit-closed                 -> task-close.sh
 #   sin PR: Épica en Lista sin hijas (cola.sh --planificar) -> epic-plan
+#   sin PR: la misma Épica tras DEVKIT_WATCH_PLAN_INTENTOS   -> task-block.sh
 #
 # PR marcado draft en GitHub                                -> nada (DEVKIT-250)
 # mergeable=CONFLICTING en GitHub (con main)                -> task-fix "mezcla origin/main..."
@@ -53,10 +54,10 @@
 # En ese mismo punto, antes de pedir una Tarea, se pregunta a
 # `cola.sh --planificar` qué Épica en Lista no tiene hijas y se lanza
 # `epic-plan` sobre ella (DEVKIT-517): sus hijas van primero en la cola, así que
-# tomar antes una Tarea gastaría la reserva de Backlog. Se lanza una sola vez por
-# Épica en cada vida del contenedor, salvo que `devkit-run` corte antes de
-# correrlo; las que no tienen Criterios de aceptación solo dejan un aviso en
-# watch.log. Ver `planificar_epica`.
+# tomar antes una Tarea gastaría la reserva de Backlog. Si termina sin crear
+# hijas, se relanza hasta `DEVKIT_WATCH_PLAN_INTENTOS` veces (2 por defecto) y
+# después se bloquea la Épica (DEVKIT-519); las que no tienen Criterios de
+# aceptación solo dejan un aviso en watch.log. Ver `planificar_epica`.
 #
 # Antes de eso, cada pasada también corre `arrastrar_hijas` (DEVKIT-121): una
 # Épica en Lista o En progreso con hijas en Backlog -creadas a mano, o antes
@@ -247,6 +248,9 @@ SKILL_KILL="${DEVKIT_WATCH_SKILL_KILL:-$((SKILL_TIMEOUT * 3))}"
 ORPHAN_MAX_AGE="${DEVKIT_WATCH_ORPHAN_AGE:-1800}"
 # Espera continua de una aprobación antes de la sexta alarma (DEVKIT-470).
 APPROVAL_MAX_AGE="${DEVKIT_WATCH_APPROVAL_AGE:-1800}"
+# Lanzamientos de `epic-plan` sobre una Épica que sigue sin hijas antes de
+# bloquearla (DEVKIT-519). Dos: con uno solo, una caída pasajera la bloquearía.
+PLAN_INTENTOS="${DEVKIT_WATCH_PLAN_INTENTOS:-2}"
 # Cierre y bloqueo en bash (DEVKIT-55). MERGED_INTERVAL es el tick del bucle de
 # PRs mergeados: una consulta liviana a GitHub (una lista de PRs) cada 30 s
 # cabe de sobra en el límite de 5000 peticiones por hora del token.
@@ -1666,19 +1670,61 @@ lanzar_de_cola() {  # lanzar_de_cola <n> <skill> <Clave> <qué se lanzó>
   return "$rc"
 }
 
+# La cuenta de lanzamientos por Épica vive en `$RUN_DIR/plan-<Clave>`, como
+# "<intentos><TAB><marca><TAB><visto>" (DEVKIT-519). <marca> es cuántas líneas
+# tenía watch.log antes del último intento contado, para hallar su log; `-` si no
+# hay intento que revisar. <visto> es lo mismo antes del último lanzamiento, haya
+# contado o no: un bloqueo posterior pone la cuenta en cero. No cuenta lo que `devkit-run` cortó antes de correr -65
+# sin modelo, 69 arranque sin terminar, 71 no lanzó o sesión caducada-: ahí no
+# hubo gasto. Que la cola vuelva a ofrecer la Épica ya implica que el intento
+# anterior terminó.
+
+# El log del último `epic-plan` de <Clave> lanzado después de la línea <marca>
+# de watch.log; incluye el reintento del worker tras el tope de tiempo.
+log_de_plan() {  # log_de_plan <Clave> <marca>
+  [ "$2" != - ] || return 0
+  tail -n +"$(($2 + 1))" "$WATCH_LOG_FILE" 2>/dev/null \
+    | sed -n "s|.* lanzando (origen=.*: \"/epic-plan $1\" log=\([^ ]*\)\$|\1|p" | tail -1
+}
+
+# ¿`task-block.sh` bloqueó <Clave> después de la línea <visto> de watch.log? Lo
+# llaman también `epic-plan` y el worker, no solo este bucle.
+bloqueada_desde() {  # bloqueada_desde <Clave> <visto>
+  tail -n +"$(($2 + 1))" "$WATCH_LOG_FILE" 2>/dev/null \
+    | grep -q "^[^ ]* task-block\.sh $1 Bloqueada desde "
+}
+
+# Copia de `fallo_de_sesion` de devkit-run.sh. No sirve `--fallo-sesion`: ese
+# además pone la marca de sesión caducada, y aquí el log puede ser de antes del
+# último /login.
+corte_de_sesion() {  # corte_de_sesion <log>
+  tail -1 "$1" 2>/dev/null | jq -e '
+    .is_error == true and .terminal_reason == "api_error"
+    and ((.result // "") | test("failed to authenticate|oauth|\\b401\\b"; "i"))' \
+    >/dev/null 2>&1
+}
+
+# La Épica agotó sus intentos. Si task-block.sh falla, la cuenta queda y la
+# pasada siguiente lo repite; si sale bien, se olvida, así que una Épica que el
+# humano devuelve a `Lista` empieza de nuevo.
+bloquear_epica() {  # bloquear_epica <n> <Clave> <intentos> <log del último>
+  local n=$1 epica=$2 intentos=$3 logf=$4 out rc
+  out=$("$TASK_BLOCK" "$epica" "Qué intenté: lanzar epic-plan $intentos veces y la Épica sigue sin hijas; log del último intento: $logf. Qué necesito: revisa ese log, ajusta la Épica si hace falta y muévela a Lista para que el bucle la planifique otra vez." 2>&1)
+  rc=$?
+  printf '%s\n' "$out" >"$RUN_DIR/task-block-$epica.log"
+  if [ "$rc" -ne 0 ]; then
+    log "ALARMA: cola-$n: $epica sigue sin hijas tras $intentos intentos de epic-plan y task-block.sh falló (rc=$rc), reintento en la pasada siguiente: $(printf '%s' "$out" | tail -1 | cut -c1-160)"
+    return
+  fi
+  rm -f "$RUN_DIR/plan-$epica"
+  log "ALARMA: cola-$n: $epica sigue sin hijas tras $intentos intentos de epic-plan; bloqueada, log del último: $logf"
+}
+
 # La Épica en Lista sin hijas, antes que la siguiente Tarea (DEVKIT-517). Sale
 # con 0 si la pasada termina aquí y con 1 si debe seguir con la cola de Tareas.
 # Toda línea que no sea `planificar` o `sin-criterios` se ignora.
-#
-# La marca `planificar:<Clave>` se pone antes de lanzar y no se quita: un
-# `epic-plan` que no crea hijas deja la Épica igual, y sin la marca el bucle lo
-# relanzaría en cada pasada con el modelo más caro. Solo se quita si `devkit-run`
-# cortó antes de correrlo -65 sin modelo, 69 arranque sin terminar, 71 no lanzó
-# o sesión caducada-: ahí no hubo gasto y la pasada siguiente lo reintenta. Con
-# cualquier otro error la marca queda y el log dice cómo lanzarla a mano: el 70
-# mezcla cortes sin gasto (sin Notion) con un `claude -p` muerto tras arrancar.
 planificar_epica() {  # planificar_epica <n>
-  local n=$1 plan rc tipo clave epica="" motivo tarea
+  local n=$1 plan rc tipo clave epica="" motivo tarea intentos=0 marca=- visto=0 logf antes
   plan=$("$COLA_BIN" --planificar 2>&1)
   rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -1695,7 +1741,26 @@ planificar_epica() {  # planificar_epica <n>
     esac
   done <<<"$plan"
   [ -n "$epica" ] || return 1
-  launched "planificar:$epica" && return 1
+  if [ -f "$RUN_DIR/plan-$epica" ]; then
+    IFS=$'\t' read -r intentos marca visto <"$RUN_DIR/plan-$epica"
+    # La cola solo ofrece lo que está en Lista: si la bloquearon, ya volvió.
+    if bloqueada_desde "$epica" "$visto"; then
+      intentos=0 marca=-
+      rm -f "$RUN_DIR/plan-$epica"
+      log "cola-$n: $epica estuvo bloqueada y volvió a Lista; la cuenta de epic-plan empieza de cero"
+    fi
+  fi
+  logf=$(log_de_plan "$epica" "$marca")
+  if [ -n "$logf" ] && corte_de_sesion "$logf"; then
+    intentos=$((intentos - 1))
+    marca=-
+    printf '%s\t%s\t%s\n' "$intentos" "$marca" "$visto" >"$RUN_DIR/plan-$epica"
+    log "cola-$n: el epic-plan de $epica se cortó con la sesión de Claude caducada; no cuenta como intento"
+  fi
+  if [ "$intentos" -ge "$PLAN_INTENTOS" ]; then
+    bloquear_epica "$n" "$epica" "$intentos" "${logf:-$WATCH_LOG_FILE}"
+    return 1
+  fi
   motivo=$(motivo_de_espera)
   if [ -n "$motivo" ]; then
     avisar_espera_cola "$n" "$motivo"
@@ -1709,14 +1774,16 @@ planificar_epica() {  # planificar_epica <n>
     fi
     return 0
   fi
-  mark "planificar:$epica"
+  antes=$(wc -l 2>/dev/null <"$WATCH_LOG_FILE") || antes=0
   lanzar_de_cola "$n" epic-plan "$epica" "lanzada la planificación de la Épica"
-  rc=$?
-  case $rc in
-    0) ;;
-    65|69|71) unmark "planificar:$epica" ;;
-    *) log "ALARMA: cola-$n: el bucle no reintentará planificar $epica mientras viva el contenedor; para lanzarla a mano: devkit-run epic-plan $epica" ;;
+  case $? in
+    65|69|71) marca=- ;;
+    *)
+      intentos=$((intentos + 1))
+      marca=$((antes))
+      log "cola-$n: intento $intentos de $PLAN_INTENTOS de planificar $epica" ;;
   esac
+  printf '%s\t%s\t%s\n' "$intentos" "$marca" "$((antes))" >"$RUN_DIR/plan-$epica"
   return 0
 }
 
