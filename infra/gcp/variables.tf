@@ -97,6 +97,26 @@ variable "devkit_project" {
   }
 }
 
+variable "devkit_version" {
+  description = "Versión del devkit de la VM: X.Y.Z o `dev`. Sin valor por defecto: cada despliegue declara la suya."
+  type        = string
+
+  validation {
+    condition     = can(regex("^([0-9]+\\.[0-9]+\\.[0-9]+|dev)$", var.devkit_version))
+    error_message = "devkit_version debe ser X.Y.Z o dev."
+  }
+}
+
+variable "devkit_repo" {
+  description = "URL https del repositorio que clona el proyecto. Sin valor por defecto: el del template sería el equivocado en otro proyecto."
+  type        = string
+
+  validation {
+    condition     = can(regex("^https://[^\\s'\"]+$", var.devkit_repo))
+    error_message = "devkit_repo debe ser una URL https:// sin espacios ni comillas."
+  }
+}
+
 variable "service_account_id" {
   description = "Nombre corto de la cuenta de servicio de la VM."
   type        = string

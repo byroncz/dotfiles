@@ -1,7 +1,8 @@
 # Arranque de la VM de devkit (DEVKIT-457): levanta los contenedores sin que
 # nadie entre por SSH. Lo corre el agente invitado de Google como root en cada
 # arranque. No se ejecuta suelto: main.tf le antepone el shebang,
-# DEVKIT_USER, DEVKIT_PROJECT y DEVKIT_APAGADO_B64 (apagado.sh en base64).
+# DEVKIT_USER, DEVKIT_PROJECT, DEVKIT_VERSION, DEVKIT_REPO y
+# DEVKIT_APAGADO_B64 (apagado.sh en base64).
 set -eu
 
 fallar() {
