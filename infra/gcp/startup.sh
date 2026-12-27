@@ -136,6 +136,12 @@ until docker info >/dev/null 2>&1; do
   sleep 2
 done
 
+# Borra las imágenes sin etiqueta que deja cada reconstrucción (DEVKIT-526).
+# Sin `-a`: las imágenes con etiqueta y las que usa un contenedor, corra o no,
+# se conservan. Va antes del `exec` de `devkit up`.
+docker image prune -f ||
+  echo "devkit-startup: no se pudieron limpiar las imágenes huérfanas de Docker" >&2
+
 # Con `dev` ya creado no se llama `devkit up` (DEVKIT-458): reconstruye la
 # imagen y, si cambió, recrea `dev`. Con /workspace en un volumen (DEVKIT-478)
 # ya no borra nada, pero `docker start` es más rápido y predecible. Cuenta que
