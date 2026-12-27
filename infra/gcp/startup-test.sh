@@ -8,6 +8,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/home/.devkit/bin"
 
 # EXISTEN: contenedores creados. NET_OPEN: valor con el que nació el proxy.
+# PRUNE_SALIDA: código con el que sale `docker image prune`.
 cat > "$tmp/bin/docker" <<'FIN'
 #!/usr/bin/env bash
 case "$1 ${2:-}" in
@@ -16,7 +17,8 @@ case "$1 ${2:-}" in
     nombre="${!#}"
     case " $EXISTEN " in *" $nombre "*) ;; *) exit 1 ;; esac
     [ "$3" != -f ] || echo "DEVKIT_NET_OPEN=${NET_OPEN:-0}" ;;
-  *) echo "docker $*" >> "$LLAMADAS" ;;
+  *) echo "docker $*" >> "$LLAMADAS"
+     [ "$1" != image ] || exit "${PRUNE_SALIDA:-0}" ;;
 esac
 FIN
 printf '#!/bin/sh\necho "dev:x:1000:1000::%s:/bin/sh"\n' "$tmp/home" > "$tmp/bin/getent"
@@ -45,6 +47,11 @@ caso() {  # caso <nombre> <contenedores que existen> <net_open> <llamadas espera
 }
 
 recrear_proxy="docker compose --project-directory $tmp/home/.devkit/p up -d --no-deps --force-recreate proxy"
+# La limpieza de imágenes (DEVKIT-526) va en todo arranque que llega a Docker.
+# La llamada es exacta: sin `-a`, sin `--all` y sin `docker system prune`.
+limpiar="docker image prune -f"
+levantar="$limpiar
+devkit up p"
 comprobar() {  # comprobar <nombre> <comando>...
   local nombre="$1"; shift
   if "$@" >/dev/null 2>&1; then echo "ok    $nombre"; else echo "FALLA $nombre"; fallos=1; fi
@@ -64,26 +71,44 @@ FIN
 # El primer arranque escribe daemon.json (DEVKIT-525); el segundo no lo toca.
 caso "primer arranque: reinicia Docker antes de docker start" "devkit-p devkit-p-proxy" 0 \
   "systemctl restart docker
+$limpiar
 docker start devkit-p-proxy
 docker start devkit-p"
 comprobar "caché: crea daemon.json" cmp "$tmp/daemon-esperado" "$daemon"
 touch -t 200001010000 "$daemon"
 touch -t 200001020000 "$tmp/ref"
 caso "los dos existen: solo docker start" "devkit-p devkit-p-proxy" 0 \
-  "docker start devkit-p-proxy
+  "$limpiar
+docker start devkit-p-proxy
 docker start devkit-p"
 sin_reescribir() { [ ! "$daemon" -nt "$tmp/ref" ]; }
 comprobar "caché: el segundo arranque no reescribe daemon.json" sin_reescribir
 un_reinicio() { [ "$(grep -cx 'restart docker' "$tmp/systemctl")" = 1 ]; }
 comprobar "caché: reinicia Docker una sola vez" un_reinicio
-caso "no existen: devkit up" "" 0 "devkit up p"
-caso "solo el proxy: devkit up" "devkit-p-proxy" 0 "devkit up p"
+caso "no existen: devkit up" "" 0 "$levantar"
+caso "solo el proxy: devkit up" "devkit-p-proxy" 0 "$levantar"
 caso "falta el proxy: se recrea solo el proxy" "devkit-p" 0 \
-  "$recrear_proxy
+  "$limpiar
+$recrear_proxy
 docker start devkit-p"
 caso "proxy en net-open: se recrea cerrado" "devkit-p devkit-p-proxy" 1 \
-  "$recrear_proxy
+  "$limpiar
+$recrear_proxy
 docker start devkit-p"
+
+# Si la limpieza falla, avisa y levanta los contenedores igual, por los dos
+# caminos.
+avisa_limpieza() {
+  comprobar "$1: avisa en el log" \
+    grep -q '^devkit-startup: no se pudieron limpiar las imágenes' "$tmp/salida"
+}
+PRUNE_SALIDA=1 caso "falla la limpieza con dev creado: levanta igual" "devkit-p devkit-p-proxy" 0 \
+  "$limpiar
+docker start devkit-p-proxy
+docker start devkit-p"
+avisa_limpieza "falla la limpieza con dev creado"
+PRUNE_SALIDA=1 caso "falla la limpieza sin dev: devkit up igual" "" 0 "$levantar"
+avisa_limpieza "falla la limpieza sin dev"
 
 raiz="$tmp/raiz"
 timer="$raiz/etc/systemd/system/devkit-apagado.timer"
@@ -98,7 +123,7 @@ comprobar "apagado: cada 5 minutos por defecto" grep -qx 'OnUnitActiveSec=5min' 
 comprobar "apagado: activa el temporizador" grep -qx 'restart devkit-apagado.timer' "$tmp/systemctl"
 
 printf 'DEVKIT_APAGADO=off\nDEVKIT_APAGADO_MINUTOS=12\n' > "$conf"
-caso "con configuración propia: arranca igual" "" 0 "devkit up p"
+caso "con configuración propia: arranca igual" "" 0 "$levantar"
 comprobar "apagado: no pisa la configuración" grep -qx 'DEVKIT_APAGADO=off' "$conf"
 comprobar "apagado: respeta el intervalo" grep -qx 'OnUnitActiveSec=12min' "$timer"
 
@@ -133,29 +158,29 @@ desplegada() {  # desplegada <expresión sed>: VM aún sin revisar, con ese arch
 
 desplegada ''
 comprobar "desplegada: antes usa 3 lecturas" usa_lecturas 3
-caso "desplegada sin editar: arranca" "" 0 "devkit up p"
+caso "desplegada sin editar: arranca" "" 0 "$levantar"
 comprobar "desplegada sin editar: pasa a 2 lecturas" usa_lecturas 2
 comprobar "desplegada sin editar: ya no fija valores" sin_valores
 
 for ajuste in 's/^DEVKIT_APAGADO=on/DEVKIT_APAGADO=off/' 's/LECTURAS=3/LECTURAS=4/' \
   's/LECTURAS=3/LECTURAS=2/' 's/MINUTOS=5/MINUTOS=10/'; do
   desplegada "$ajuste"
-  caso "ajuste $ajuste: arranca" "" 0 "devkit up p"
+  caso "ajuste $ajuste: arranca" "" 0 "$levantar"
   comprobar "ajuste $ajuste: el archivo queda igual" cmp "$tmp/antes" "$conf"
 done
 
 # Volver a 3 después de la actualización: editando el archivo nuevo o reponiendo
 # entero el viejo.
 desplegada ''
-caso "actualizada: arranca" "" 0 "devkit up p"
+caso "actualizada: arranca" "" 0 "$levantar"
 sed 's/^#DEVKIT_APAGADO_LECTURAS=2$/DEVKIT_APAGADO_LECTURAS=3/' "$conf" > "$tmp/antes"
 cp "$tmp/antes" "$conf"
-caso "vuelve a 3: arranca" "" 0 "devkit up p"
-caso "vuelve a 3: segundo arranque" "" 0 "devkit up p"
+caso "vuelve a 3: arranca" "" 0 "$levantar"
+caso "vuelve a 3: segundo arranque" "" 0 "$levantar"
 comprobar "vuelve a 3: el archivo queda igual" cmp "$tmp/antes" "$conf"
 comprobar "vuelve a 3: usa 3 lecturas" usa_lecturas 3
 cp "$tmp/conf-460" "$conf"
-caso "repone el archivo viejo: arranca" "" 0 "devkit up p"
+caso "repone el archivo viejo: arranca" "" 0 "$levantar"
 comprobar "repone el archivo viejo: queda igual" cmp "$tmp/conf-460" "$conf"
 
 # Un daemon.json ajeno no se toca. Si ya trae el tope, tampoco se avisa.
@@ -163,7 +188,7 @@ sin_reinicio() { ! grep -qx 'restart docker' "$tmp/systemctl"; }
 printf '{"data-root": "/datos", "builder": {"gc": {"defaultKeepStorage": "2GB"}}}\n' > "$daemon"
 cp "$daemon" "$tmp/antes"
 : > "$tmp/systemctl"
-caso "daemon.json ajeno con el tope: arranca" "" 0 "devkit up p"
+caso "daemon.json ajeno con el tope: arranca" "" 0 "$levantar"
 comprobar "daemon.json ajeno con el tope: queda igual" cmp "$tmp/antes" "$daemon"
 sin_aviso() { ! grep -q 'debe incluir este bloque' "$tmp/salida"; }
 comprobar "daemon.json ajeno con el tope: no avisa" sin_aviso
@@ -172,7 +197,7 @@ comprobar "daemon.json ajeno con el tope: no reinicia Docker" sin_reinicio
 printf '{"data-root": "/datos"}\n' > "$daemon"
 cp "$daemon" "$tmp/antes"
 : > "$tmp/systemctl"
-caso "daemon.json ajeno: arranca" "" 0 "devkit up p"
+caso "daemon.json ajeno: arranca" "" 0 "$levantar"
 comprobar "daemon.json ajeno: queda igual" cmp "$tmp/antes" "$daemon"
 comprobar "daemon.json ajeno: avisa qué bloque falta" \
   grep -q '"defaultKeepStorage": "512MB"' "$tmp/salida"
@@ -183,7 +208,7 @@ comprobar "daemon.json ajeno: no reinicia Docker" sin_reinicio
 # Sin poder escribirlo: /etc/docker es un archivo.
 rm -rf "$raiz/etc/docker"
 : > "$raiz/etc/docker"
-caso "no puede escribir daemon.json: arranca igual" "" 0 "devkit up p"
+caso "no puede escribir daemon.json: arranca igual" "" 0 "$levantar"
 comprobar "no puede escribir daemon.json: avisa" \
   grep -q 'no se pudo configurar la caché' "$tmp/salida"
 rm -f "$raiz/etc/docker"
@@ -224,5 +249,5 @@ comprobar "sin Docker: no reinicia nada" sin_reinicio
 
 rm -rf "$raiz/etc/docker"
 printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/systemctl"
-caso "systemctl falla: devkit arranca igual" "" 0 "devkit up p"
+caso "systemctl falla: devkit arranca igual" "" 0 "$levantar"
 exit "$fallos"
