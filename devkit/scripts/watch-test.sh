@@ -3350,4 +3350,130 @@ printf '{"is_error":false,"result":"El endpoint respondió 401 por OAuth"}\n' >"
 ses_run --fallo-sesion "/pr-review 9" "$SES/otro.log"
 check_igual "sesión: otro api_error y un resultado que habla de 401 no cuentan" "1 1" "$ses_rc $?"
 
+# --- Un solo epic-plan por Épica, con procesos reales (DEVKIT-521) -----------
+# watch.sh, cola.sh y devkit-run.sh reales, con el `ps` del contenedor; dobles
+# solo de `claude` y de notion.sh. El de `claude` queda vivo hasta que la prueba
+# escribe en su FIFO (300 s de tope por si la prueba muere antes). La Clave no
+# existe: con una real, chocaría con un epic-plan vivo de la máquina.
+REAL="$TMP/real"
+mkdir -p "$REAL/run/frontera" "$REAL/proyectos" "$REAL/ws/.devkit"
+: >"$REAL/run/ready"
+for m in fable opus sonnet; do printf si >"$REAL/run/frontera/$m"; done
+printf 'project = "DEVKIT"\n' >"$REAL/ws/.devkit/devkit.toml"
+git init -q "$REAL/ws"
+git -C "$REAL/ws" config user.email test@example.com
+git -C "$REAL/ws" config user.name test
+git -C "$REAL/ws" add -A
+git -C "$REAL/ws" commit -q -m init --no-gpg-sign
+git -C "$REAL/ws" branch -q -m main
+mkfifo "$REAL/suelta"
+echo '[]' >"$REAL/hijas"
+cat >"$REAL/claude" <<FIN
+#!/usr/bin/env bash
+case "\$*" in "-p --model "*) ;; *) exit 1 ;; esac
+cat >/dev/null
+echo x >>"$REAL/llamadas"
+exec 3<>"$REAL/suelta"
+ps -o pgid= -p \$\$ | tr -d ' ' >"$REAL/grupo"
+read -r -t 300 -u 3 _
+printf '{"is_error":false,"terminal_reason":"completed","num_turns":3,"total_cost_usd":0.01,"result":"listo"}\n'
+FIN
+real_epica='{"id":"e521","clave":"DEVKIT-9521","estado":"Lista","nivel":"Épica","prioridad":"media","agente":"claude","depende":[]}'
+cat >"$REAL/notion" <<FIN
+#!/usr/bin/env bash
+case "\$1" in
+  activas|epicas-abiertas) echo '[$real_epica]' ;;
+  card) echo '$real_epica' ;;
+  hijas) cat "$REAL/hijas" ;;
+  criterios) echo "criterio definido" ;;
+  *) echo '[]' ;;
+esac
+FIN
+printf '#!/usr/bin/env bash\necho "$*" >>"%s"\n' "$REAL/bloqueos" >"$REAL/task-block"
+chmod +x "$REAL/claude" "$REAL/notion" "$REAL/task-block"
+
+# Cada worker nace con `setsid`: se mata su grupo, que incluye al doble. Se
+# buscan en `ps` por la ruta de su log y no solo el primero: si una guarda
+# falla, nace un segundo worker que tampoco debe quedar vivo.
+real_matar() {
+  local g args
+  ps -eo pgid=,args= -ww 2>/dev/null | while read -r g args; do
+    case "$args" in *" --worker "*"$REAL/run/"*) kill -- "-$g" 2>/dev/null ;; esac
+  done
+}
+trap 'real_matar; rm -rf "$TMP"' EXIT
+
+real_env=(DEVKIT_WS="$REAL/ws" DEVKIT_RUN_DIR="$REAL/run" DEVKIT_CLAUDE_BIN="$REAL/claude"
+  DEVKIT_NOTION_BIN="$REAL/notion" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" DEVKIT_COLA_BIN="$HERE/cola.sh"
+  DEVKIT_TASK_BLOCK_BIN="$REAL/task-block" DEVKIT_FRONTERA_CACHE_DIR="$REAL/run/frontera"
+  DEVKIT_COSTOS_LOG="$REAL/costos.log" DEVKIT_CLAUDE_PROJECTS_DIR="$REAL/proyectos"
+  DEVKIT_ROLES_FILE="$HERE/../agents/roles.toml" DEVKIT_COLA_GRACIA=0 DEVKIT_ARRANQUE_ESPERA=1)
+# Sin GH_TOKEN la pasada no consulta GitHub; sin DEVKIT_ORIGEN, un lanzamiento
+# a mano no se hace pasar por el del bucle.
+real_bash() { env -u GH_TOKEN -u DEVKIT_ORIGEN "${real_env[@]}" bash "$@"; }
+real_pasada() { real_bash "$WATCH" --pasada >>"$REAL/run/watch.log" 2>&1; }
+real_planificar() { real_bash "$HERE/cola.sh" --planificar 2>&1; }
+real_lanzando() { grep -c ' lanzando (origen=' "$REAL/run/watch.log"; }
+# real_esperar <comando...>: sondea hasta que salga con 0, con 20 s de tope.
+real_esperar() {
+  local i
+  for ((i = 0; i < 200; i++)); do
+    "$@" && return 0
+    sleep 0.1
+  done
+  return 1
+}
+real_libre() { real_otros=$(real_bash "$HERE/devkit-run.sh" --otros-agentes 2>&1); }
+real_terminado() {
+  grep -qF 'terminado [epic-plan-1]:' "$REAL/run/watch.log" && ! kill -0 -- "-$real_grupo" 2>/dev/null
+}
+
+# Con otro `claude -p` en la máquina, el bucle espera y no lanza: se dice aquí
+# en vez de dejar fallos sin causa a la vista.
+real_esperar real_libre
+check_igual "real: precondición, ningún otro claude -p vivo" 0 \
+  "$(real_libre; printf '%s' "$?")"
+check_igual "real: antes de lanzar, la cola ofrece la Épica" $'planificar\tDEVKIT-9521' \
+  "$(real_planificar)"
+
+real_pasada
+real_esperar test -s "$REAL/grupo"
+real_grupo=$(cat "$REAL/grupo" 2>/dev/null)
+check_igual "real: primera pasada, el epic-plan queda vivo" si \
+  "$(kill -0 -- "-${real_grupo:-0}" 2>/dev/null && echo si || echo no)"
+check_igual "real: primera pasada, una sola línea lanzando, de la Épica y con origen bucle" "1 1" \
+  "$(real_lanzando) $(grep -cE ' epic-plan-1 lanzando \(origen=bucle\) .*"/epic-plan DEVKIT-9521"' "$REAL/run/watch.log")"
+
+real_pasada
+check_igual "real: con el epic-plan vivo, la cola no la ofrece" "" "$(real_planificar)"
+check_igual "real: segunda pasada, sigue una sola línea lanzando" 1 "$(real_lanzando)"
+# Una línea de espera diría que cola.sh la ofreció igual y que la frenó otra
+# guarda (`--otros-agentes`).
+check_igual "real: segunda pasada, sin ALARMA ni espera" "0 0" \
+  "$(grep -c 'ALARMA' "$REAL/run/watch.log") $(grep -cE 'cola-[0-9]+ espera: ' "$REAL/run/watch.log")"
+
+real_salida=$(real_bash "$HERE/devkit-run.sh" epic-plan DEVKIT-9521 2>&1)
+check_igual "real: a mano sobre la misma Épica, sale con 68" 68 "$?"
+check_igual "real: a mano, dice que ya hay uno en curso" 1 \
+  "$(grep -c 'ya hay un lanzamiento de "/epic-plan DEVKIT-9521"' <<<"$real_salida")"
+check_igual "real: a mano, sin otra línea lanzando" 1 "$(real_lanzando)"
+
+real_estado=$(real_bash "$HERE/devkit-run.sh" --estado --foto 2>&1)
+# Columnas SKILL, CARD, PR y LANZÓ.
+check_igual "real: --estado muestra una fila, con la Épica en CARD y bucle en LANZÓ" 1 \
+  "$(grep -cE 'epic-plan +DEVKIT-9521 +[^ ]+ +bucle ' <<<"$real_estado")"
+
+printf 'x\n' 1<>"$REAL/suelta"
+real_esperar real_terminado
+check_igual "real: liberado, el worker termina" si "$(real_terminado && echo si || echo no)"
+check_igual "real: terminado y todavía sin hijas, la cola la ofrece otra vez" \
+  $'planificar\tDEVKIT-9521' "$(real_planificar)"
+echo '[{"id":"h521","clave":"DEVKIT-9522","nivel":"Tarea","estado":"Por refinar"}]' >"$REAL/hijas"
+check_igual "real: con hijas, la cola no la ofrece" "" "$(real_planificar)"
+real_pasada
+check_igual "real: con hijas, otra pasada no la planifica" "1 1" \
+  "$(real_lanzando) $(wc -l <"$REAL/llamadas" | tr -d ' ')"
+check_igual "real: el bucle no bloqueó la Épica ni dejó ALARMA" "0 0" \
+  "$(cat "$REAL/bloqueos" 2>/dev/null | wc -l | tr -d ' ') $(grep -c 'ALARMA' "$REAL/run/watch.log")"
+
 exit $fail
