@@ -120,6 +120,8 @@ resource "google_compute_instance" "devkit" {
       "#!/bin/bash",
       "DEVKIT_USER='${var.devkit_user}'",
       "DEVKIT_PROJECT='${var.devkit_project}'",
+      "DEVKIT_VERSION='${var.devkit_version}'",
+      "DEVKIT_REPO='${var.devkit_repo}'",
       "DEVKIT_APAGADO_B64='${filebase64("${path.module}/apagado.sh")}'",
       file("${path.module}/startup.sh"),
     ])

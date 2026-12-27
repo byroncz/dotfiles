@@ -9,12 +9,25 @@ PR](#encender-la-vm-al-mergear-un-pr). Los valores
 están en `variables.tf`; por defecto describen el proyecto `devkit-dcz`.
 
 Los comandos se corren en Cloud Shell (trae `terraform` y `gcloud`), desde
-`infra/gcp/`. Antes de cualquier `plan`, `apply` o `destroy`, define el usuario
-de la VM dueño de `~/.devkit` (lo dice `id -un` dentro de la VM):
+`infra/gcp/`. Antes de cualquier `plan`, `apply` o `destroy`, define estas tres
+variables:
 
 ```sh
 export TF_VAR_devkit_user=<usuario>
+export TF_VAR_devkit_version=dev
+export TF_VAR_devkit_repo=https://github.com/byroncz/dotfiles.git
 ```
+
+- `devkit_user`: el usuario de la VM dueño de `~/.devkit` (lo dice `id -un`
+  dentro de la VM).
+- `devkit_version`: la versión del devkit, `X.Y.Z` o `dev` (el template es el
+  propio repositorio).
+- `devkit_repo`: la URL `https://` del repositorio que clona el proyecto.
+
+Los valores de `devkit_version` y `devkit_repo` del ejemplo son los de
+`devkit-dcz`; otro despliegue pone los suyos. No tienen valor por defecto para
+que ningún proyecto clone este repositorio por olvido. El script de arranque los
+recibe como `DEVKIT_VERSION` y `DEVKIT_REPO`.
 
 El proyecto devkit que se levanta al arrancar es `devkit`; otro se indica con
 `TF_VAR_devkit_project`.
