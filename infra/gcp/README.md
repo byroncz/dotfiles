@@ -73,6 +73,82 @@ Después, [configura la variable de GitHub](#ponerlo-en-marcha-una-sola-vez).
 En un segundo proyecto, ajusta también los valores del workflow y
 `TF_VAR_github_repository` y `TF_VAR_github_repository_id`.
 
+Con la VM creada, el orden es: primer arranque (solo), entrar por SSH, escribir
+el token y `devkit recreate`.
+
+### El primer arranque
+
+Al terminar `apply`, la VM enciende y `startup.sh` corre solo, como root. No
+instales nada a mano. Además de instalar el [apagado
+automático](#cómo-se-apaga):
+
+1. Instala Docker desde su repositorio oficial, con el [tope de la caché de
+   build](#ciclo-de-ahorro-apagar-y-encender) ya puesto.
+2. Agrega a `devkit_user` al grupo `docker`.
+3. Instala el proyecto devkit con lo que declaraste: `TF_VAR_devkit_version`
+   (con `dev`, la rama `main`) y `TF_VAR_devkit_repo`, que queda como
+   `DEVKIT_REPO` en `~/.devkit/<proyecto>/devkit.env`.
+4. Levanta los contenedores, todavía sin secretos.
+
+Tarda unos minutos. Para seguirlo, [entra por SSH](#entrar-por-iap):
+
+```sh
+sudo journalctl -u google-startup-scripts.service
+```
+
+Si algo falla, el motivo está en ese log, en una línea `devkit-startup:`, y el
+siguiente arranque reintenta.
+
+### El paso manual: el token de Bitwarden
+
+El arranque deja `~/.devkit/bws-token` vacío. Dentro de la VM, escribe ahí el
+token (el comando lo pide y no lo muestra ni lo guarda en el historial):
+
+```sh
+read -rsp 'Token: ' token && printf '%s' "$token" > ~/.devkit/bws-token; unset token
+```
+
+Después, recrea el proyecto para que el contenedor lea los secretos (`devkit` es
+el valor de `TF_VAR_devkit_project`):
+
+```sh
+chmod 600 ~/.devkit/bws-token
+~/.devkit/bin/devkit recreate devkit
+```
+
+La identidad de git nace con los valores de ejemplo. Para usar otra, cambia
+`GIT_USER_NAME` y `GIT_USER_EMAIL` en `~/.devkit/<proyecto>/devkit.env` antes del
+`recreate`.
+
+### Si la cuenta aún no existe
+
+La VM crea la cuenta `devkit_user` cuando recibe tu llave SSH, y eso puede pasar
+después del primer arranque. En ese caso el script instala Docker, se detiene con
+`no existe el usuario <usuario>` en el log y no instala el proyecto. Entra por SSH
+con ese usuario y escribe el token:
+
+```sh
+mkdir -p -m 700 ~/.devkit && touch ~/.devkit/bws-token && chmod 600 ~/.devkit/bws-token
+read -rsp 'Token: ' token && printf '%s' "$token" > ~/.devkit/bws-token; unset token
+```
+
+Luego repite el arranque:
+
+```sh
+sudo google_metadata_script_runner startup
+```
+
+Ahora instala el proyecto y lo levanta ya con secretos: no hace falta
+`recreate`. Para usar `docker` sin `sudo`, sal y vuelve a entrar.
+
+### Un proyecto ya instalado
+
+Con el proyecto instalado, los arranques no lo descargan ni lo cambian, aunque
+Terraform declare otra versión u otro repositorio. Si lo instalas a mano después
+de un arranque fallido, pon tu `DEVKIT_REPO` en `devkit.env`: mientras tenga el
+valor de ejemplo y difiera del declarado, el arranque lo da por incompleto y
+escribe el de Terraform.
+
 ### Un segundo proyecto
 
 No copies archivos: cambia `project_id` (y lo que difiera) con `-var`, y apunta
@@ -109,10 +185,23 @@ gcloud compute instances start devkit --project=devkit-dcz \
   --zone=northamerica-south1-a
 ```
 
-No hace falta nada más: el script de arranque (`startup.sh`) instala Docker si
-falta, da el alta al usuario en el grupo `docker`, [instala el proyecto
-devkit](#el-proyecto-devkit-en-una-vm-nueva) si falta, espera a Docker y levanta
-los contenedores. Cómo los levanta depende de si `dev` ya existe:
+No hace falta nada más. En cada encendido, el script de arranque (`startup.sh`)
+repasa esto, en orden. Lo que ya está instalado no se vuelve a instalar:
+
+1. Instala el temporizador de [apagado automático](#cómo-se-apaga).
+2. Pone el tope de 512 MB a la caché de build en `/etc/docker/daemon.json`. En
+   una VM ya desplegada que no tenía el archivo, lo crea y reinicia el demonio de
+   Docker **una sola vez**, lo que detiene los contenedores hasta el paso 7: si
+   disparas ese arranque a mano, hazlo sin agentes en curso. Un `daemon.json` tuyo
+   sin `defaultKeepStorage` no se toca; el log muestra el bloque que le falta.
+3. Instala Docker si falta y agrega al usuario al grupo `docker`.
+4. Si `~/.devkit/bws-token` falta o está vacío, lo avisa en el log y sigue:
+   devkit arranca sin secretos.
+5. [Instala el proyecto devkit](#el-primer-arranque) si falta.
+6. Borra las imágenes de Docker sin etiqueta que dejan las reconstrucciones
+   (`docker image prune -f`). Las etiquetadas y las que usa un contenedor se
+   quedan.
+7. Levanta los contenedores. Cómo lo hace depende de si `dev` ya existe:
 
 | Al arrancar | Qué hace |
 |---|---|
@@ -136,28 +225,6 @@ sudo journalctl -u google-startup-scripts.service
 ```
 
 Para repetir el arranque sin reiniciar: `sudo google_metadata_script_runner startup`.
-
-### El proyecto devkit en una VM nueva
-
-En una VM recién creada el script instala Docker (no lo instales a mano) y falla
-con un aviso en ese log hasta que exista el usuario. Con el usuario creado, si
-falta el proyecto lo instala con `TF_VAR_devkit_version` y
-`TF_VAR_devkit_repo`; tampoco hace falta instalarlo a mano. Si falla, el
-siguiente arranque reintenta. Con el proyecto ya instalado no descarga ni
-cambia nada, aunque Terraform declare otro repositorio.
-
-Si aun así lo instalas a mano después de un arranque fallido, pon tu
-`DEVKIT_REPO` en `devkit.env`: mientras tenga el valor de ejemplo y difiera del
-declarado, el arranque lo da por incompleto y escribe el de Terraform.
-
-Dos cosas quedan por completar a mano:
-
-- El token de secretos, en `~/.devkit/bws-token`. Nace vacío y el contenedor
-  arranca sin secretos.
-- La identidad de git (`GIT_USER_NAME` y `GIT_USER_EMAIL`), en
-  `~/.devkit/<proyecto>/devkit.env`. Nace con los valores de ejemplo.
-
-Después, aplícalas con `~/.devkit/bin/devkit recreate <proyecto>`.
 
 ## Se apaga sola y se vuelve a encender
 
