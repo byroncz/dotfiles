@@ -165,6 +165,12 @@ Reactiva el vigilante (`gh workflow enable`). Si la VM quedó detenida,
   `docker start devkit-<p>-proxy devkit-<p>`; la pausa se borró al detenerlo. No
   uses `devkit up`: puede recrear el contenedor y, sin volumen, borrar
   `/workspace`.
+- Con todos los proyectos arriba, borra lo que hayas creado en el paso 2:
+  `rm -rf ~/respaldo` en la VM y en Cloud Shell (incluye credenciales) y, en
+  Cloud Shell, `gcloud compute snapshots delete devkit-antes-de-recrear
+  --project=devkit-dcz`. Si la instantánea se queda, sigue cobrando y, al
+  reintentar, la nueva no se crea porque el nombre ya existe: el `READY` que
+  verías sería el de la vieja.
 
 ### 3. Un solo `apply`: Spot y 15 GB juntos
 
