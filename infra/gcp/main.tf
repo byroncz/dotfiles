@@ -118,6 +118,16 @@ resource "google_compute_instance" "devkit" {
     automatic_restart           = var.provisioning_model != "SPOT"
     on_host_maintenance         = var.provisioning_model == "SPOT" ? "TERMINATE" : "MIGRATE"
     instance_termination_action = var.provisioning_model == "SPOT" ? "STOP" : null
+
+    # 120 segundos de aviso antes de la expulsión; sin el bloque, el aviso es 0.
+    # Nada en la VM reacciona todavía al aviso: lo que protege el trabajo es que
+    # STOP conserva el disco.
+    dynamic "preemption_notice_duration" {
+      for_each = var.provisioning_model == "SPOT" ? [120] : []
+      content {
+        seconds = preemption_notice_duration.value
+      }
+    }
   }
 
   service_account {
