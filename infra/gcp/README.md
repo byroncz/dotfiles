@@ -109,7 +109,9 @@ read -rsp 'Token: ' token && printf '%s' "$token" > ~/.devkit/bws-token; unset t
 ```
 
 Después, detén el proyecto y vuelve a levantarlo para que el contenedor lea los
-secretos (`devkit` es el valor de `TF_VAR_devkit_project`):
+secretos (`devkit` es el valor de `TF_VAR_devkit_project`). Si abriste la sesión SSH mientras corría el
+primer arranque, antes sal y vuelve a entrar: la sesión vieja no tiene el grupo
+`docker` y `devkit` falla con `permission denied`.
 
 ```sh
 chmod 600 ~/.devkit/bws-token
