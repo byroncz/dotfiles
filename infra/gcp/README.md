@@ -4,9 +4,9 @@ Terraform de la máquina donde corre devkit: una red propia, una subred, una
 regla de firewall para IAP y una VM ARM64 (`c4a-standard-2`, Debian 13, disco
 `hyperdisk-balanced` de 50 GB), más un bucket para respaldar las credenciales de
 Claude y la cuenta de servicio de la VM, que solo alcanza ese bucket. También
-declara la identidad con la que GitHub [enciende la VM al mergear un
-PR](#encender-la-vm-al-mergear-un-pr). Los valores
-están en `variables.tf`; por defecto describen el proyecto `devkit-dcz`.
+declara la identidad con la que GitHub [enciende la VM cuando hay
+trabajo](#el-vigilante-que-la-enciende). Los valores están en `variables.tf`; por
+defecto describen el proyecto `devkit-dcz`.
 
 Los comandos se corren en Cloud Shell (trae `terraform` y `gcloud`), desde
 `infra/gcp/`. Antes de cualquier `plan`, `apply` o `destroy`, define estas tres
@@ -69,7 +69,7 @@ terraform plan -var="project_id=$PROJECT"
 terraform apply -var="project_id=$PROJECT"
 ```
 
-Después, [configura la variable de GitHub](#ponerlo-en-marcha-una-sola-vez).
+Después, [pon en marcha el vigilante](#ponerlo-en-marcha-una-sola-vez).
 En un segundo proyecto, ajusta también los valores del workflow y
 `TF_VAR_github_repository` y `TF_VAR_github_repository_id`.
 
@@ -97,7 +97,9 @@ gcloud compute ssh devkit --project=devkit-dcz \
 
 ## Ciclo de ahorro: apagar y encender
 
-Apagada, la VM no cobra cómputo; el disco sigue cobrando y conserva todo.
+Apagada, la VM no cobra cómputo; el disco sigue cobrando y conserva todo. Si la
+apagas a mano con trabajo pendiente, el [vigilante](#el-vigilante-que-la-enciende)
+la vuelve a encender en minutos: [desactívalo](#desactivarlo-y-reactivarlo) antes.
 
 ```sh
 # Apagar
@@ -162,7 +164,10 @@ Después, aplícalas con `~/.devkit/bin/devkit recreate <proyecto>`.
 ## Se apaga sola y se vuelve a encender
 
 El ciclo: la VM vive mientras hay trabajo, se apaga cuando se acaba y se
-enciende cuando llega más.
+enciende cuando llega más. La apaga un temporizador dentro de la VM; la enciende
+un [vigilante](#el-vigilante-que-la-enciende) fuera de ella. Los dos hacen la
+misma pregunta sobre el trabajo pendiente (`watch.sh --pendiente`), así lo que
+la enciende no la deja apagarse.
 
 ### Cómo se apaga
 
@@ -179,7 +184,9 @@ vuelve la cuenta a cero:
   a `devkit-run --ocioso`: sin agentes, sin cards `En progreso` ni en `Revisión
   automática`, cola vacía y ningún PR con una acción pendiente del bucle
   (cerrar, corregir, revisar). Una Épica `En progreso` no cuenta: cuentan sus
-  hijas.
+  hijas. Una card en `En progreso` sin agente (atascada) sí cuenta: el bucle no
+  la relanza, así que la VM sigue encendida y cobrando hasta que la relances o
+  la saques de ese estado.
 
 Si Notion, GitHub o Docker no responden, el contenedor está caído o un proyecto
 tiene una versión sin `--ocioso`, la VM **no** se apaga. El motivo queda en el
@@ -250,86 +257,166 @@ echo DEVKIT_APAGADO_LECTURAS=3 | sudo tee -a /etc/default/devkit-apagado
 
 ### Quién la vuelve a encender
 
-| Qué pasa con la VM apagada | ¿La enciende? |
+El vigilante no reacciona a eventos: pregunta cada pocos minutos si hay trabajo.
+Por eso una sola pregunta cubre todos los casos.
+
+| Qué pasa con la VM apagada | ¿La enciende? | Qué ve el vigilante |
+|---|---|---|
+| Se mergea un PR y queda trabajo | Sí | El PR mergeado sin cerrar (últimas 48 h) o una card en cola. |
+| Mueves una Tarea a `Lista` | Sí | Una card en cola. |
+| Apruebas o comentas un PR que esperaba | Sí | Al aprobar, auto-merge lo mergea y queda por cerrar; al comentar, queda por corregir. |
+| Desbloqueas una card | Sí | La card en cola (`Lista`) o en vuelo (`En progreso`). |
+| Hay que arrastrar una hija de `Backlog` a `Lista` | Sí | La hija en cola. |
+| Google apropia una Spot VM a mitad de trabajo | Sí | La card en vuelo. |
+
+- El comentario que cuenta es el del **PR en GitHub**. Un comentario en la card
+  de Notion no enciende la VM.
+- En `En progreso` nadie relanza la card: la VM enciende y espera a que corras
+  `dk task-start <Clave>`. Le pasa lo mismo a una Spot VM apropiada a mitad de
+  una card. Hoy la VM no es Spot.
+
+## El vigilante que la enciende
+
+Es el workflow `.github/workflows/encender-vm.yml`, que corre
+`infra/gcp/vigilante.sh` en un runner de GitHub. Con la VM apagada no depende de
+ningún proceso suyo.
+
+| Qué lo dispara | Cuándo |
 |---|---|
-| Se mergea un PR a `main` | Sí: [la Action de GitHub](#encender-la-vm-al-mergear-un-pr). |
-| Mueves una card a `Lista` en Notion | No. |
-| Comentas una card en `Lista para merge` | No. |
+| Cron (`3-59/5 * * * *`) | Cada 5 minutos, en los minutos 3, 8, 13… |
+| `push` a `main` | Con cada commit, por ejemplo un merge: no espera al cron. |
+| Manual | `gh workflow run encender-vm -R byroncz/dotfiles`. |
 
-En los casos sin disparador, enciéndela a mano con [`gcloud compute instances
-start`](#ciclo-de-ahorro-apagar-y-encender).
+El cron no es puntual: GitHub puede retrasarlo varios minutos cuando tiene mucha
+carga. Además, lo [desactiva solo](#desactivarlo-y-reactivarlo) tras 60 días sin
+actividad en un repo público.
 
-Si la Action no está configurada o falla, el PR mergeado no corre su
-`task-close.sh` hasta el siguiente encendido y la card se queda en `Lista para
-merge`. No se pierde nada; si pasaron más de 48 horas desde el merge, corre
-`/project-status` para cerrarla.
+### Qué pregunta
 
-## Encender la VM al mergear un PR
+Cada ejecución es una pasada, sin memoria entre ellas:
 
-Con la VM apagada nadie corre `task-close.sh`: la card no pasa a `Hecha` y la
-cola no avanza. La Action `.github/workflows/encender-vm.yml` se dispara al
-mergear un PR a `main` y hace una sola cosa: `gcloud compute instances start`.
-Con la VM encendida no pasa nada. Encendida la VM, el script de arranque levanta
-devkit y el bucle cierra los PRs mergeados en las últimas 48 horas. Entre el
-merge y el retome pasan minutos.
+1. Lee el estado de la VM. Solo con `TERMINATED` sigue. En cualquier otro
+   (`RUNNING`, `STAGING`, `STOPPING`, `SUSPENDED`…) no hace nada; si estaba
+   apagándose, la pasada siguiente la encuentra `TERMINATED`.
+2. Pregunta `watch.sh --pendiente`: ¿qué haría el bucle en su siguiente pasada?
+   Hay trabajo si Notion tiene una card en `En progreso` o `Revisión automática`
+   (las Épicas no cuentan), una card en cola o una Épica en `Lista` por
+   planificar; o si no, si hay un PR por cerrar, corregir, revisar, mezclar con
+   `main`, documentar o bloquear. Los PRs en borrador no cuentan.
+3. Con trabajo, corre `gcloud compute instances start`. No crea VMs. Con la VM ya
+   encendida, la pasada siguiente sale en el paso 1.
 
-No cubre mover una card a `Lista` en Notion con la VM apagada: eso no abre
-ningún PR.
+Si no puede saberlo (Notion, GitHub o GCP no responden, o falta un token), **no**
+enciende y la ejecución queda en rojo. El motivo está en su log, en la pestaña
+*Actions*, en la línea `devkit-vigilante:`.
+
+Límites:
+
+- Mira solo el proyecto de este repositorio (`.devkit/devkit.toml`).
+- No mira el modo (`--pausa`, `--alto`), la sesión de Claude ni la cuota. Con
+  trabajo que el bucle no puede atender, la VM enciende y no se apaga:
+  [desactiva el vigilante](#desactivarlo-y-reactivarlo).
+- Con el vigilante desactivado o fallando, nadie enciende la VM: hazlo [a
+  mano](#ciclo-de-ahorro-apagar-y-encender). Un PR mergeado hace más de 48 horas
+  ya no lo cierra el bucle; corre `/project-status`.
+
+### Cuánto cuesta al mes
+
+Ejecuciones: 12 por hora × 24 horas × 30 días = **8640 al mes** por el cron, más
+una por cada commit en `main` y cada ejecución manual.
+
+| Concepto | Costo |
+|---|---|
+| GitHub, repo público (hoy) | 0: no cobra los runners estándar (`ubuntu-latest`). |
+| GitHub, repo privado | Se cobra por minuto, redondeado hacia arriba: al menos 8640 minutos. |
+| GCP (leer el estado, arrancar, cambiar el token) | 0. |
+| Notion (leer las cards) | 0. |
+
+Lo que sí cuesta es la VM mientras está encendida.
+
+En privado, con el plan Free (2000 minutos incluidos, compartidos con los demás
+workflows) y 0,006 USD por minuto en Linux de 2 núcleos:
+(8640 − 2000) × 0,006 = **unos 40 USD al mes**. Son precios de referencia:
+confírmalos en la [página de precios de
+GitHub](https://docs.github.com/en/billing/concepts/product-billing/github-actions).
+Con un cron cada 30 minutos (1440 ejecuciones de un minuto) cabría en lo
+incluido, a cambio de encender más tarde.
+
+### Desactivarlo y reactivarlo
+
+| Para | Desactivar | Reactivar |
+|---|---|---|
+| Pausarlo (cron, `push` y manual) | `gh workflow disable encender-vm -R byroncz/dotfiles` | `gh workflow enable encender-vm -R byroncz/dotfiles` |
+| Dejar las ejecuciones omitidas | `gh variable delete GCP_WIF_PROVIDER -R byroncz/dotfiles` | El `gh variable set` de [Ponerlo en marcha](#ponerlo-en-marcha-una-sola-vez). |
+| Cortar el acceso a GCP | [Desactivar el pool](#revocar-el-acceso) | Reactivar el pool. |
+
+GitHub desactiva solo el cron de un repo público tras 60 días sin actividad. Se
+reactiva con el mismo `gh workflow enable`.
 
 ### Qué permisos pide
 
-La Action no usa llaves. Con Workload Identity Federation, GitHub firma un token
-por ejecución y GCP lo cambia por uno de acceso de corta vida (`encender.tf`).
+El vigilante no usa llaves de GCP. Con Workload Identity Federation, GitHub firma
+un token por ejecución y GCP lo cambia por uno de acceso de corta vida
+(`encender.tf`).
 
-| Permiso | Dónde | Para qué |
+| Permiso en GCP | Dónde | Para qué |
 |---|---|---|
-| `compute.instances.start`, `compute.instances.get` | solo la instancia `devkit` | Arrancarla. |
+| `compute.instances.start`, `compute.instances.get` | solo la instancia `devkit` | Ver su estado y arrancarla. |
 | `compute.zoneOperations.get` | proyecto, solo lectura | Saber si el arranque falló (no se puede dar sobre la instancia). |
 
-No puede crear, borrar, apagar ni modificar nada. En GitHub pide solo
-`id-token: write`.
+No puede crear, borrar, apagar ni modificar nada. En GitHub pide `id-token:
+write`, `contents: read` y `pull-requests: read`. En Notion usa el secreto
+`NOTION_TOKEN_LECTURA`, de una integración que solo lee.
 
 GCP solo entrega el token si la ejecución viene del repositorio
 `byroncz/dotfiles` (nombre e id numérico) **y** del archivo `encender-vm.yml` en
 su versión de `main`. Renombrar el archivo o la rama principal exige cambiar la
 condición en `encender.tf`.
 
-El workflow usa `pull_request_target`, que corre la versión de `main`. No le
-agregues `checkout` ni ejecutes nada del PR.
-
 ### Ponerlo en marcha (una sola vez)
 
-En Cloud Shell, desde `infra/gcp/`, con un clon al día:
+1. Comprueba, dentro de la VM, que su `--ocioso` ya mira los PRs. Debe imprimir
+   `ok`. Con una versión anterior, el vigilante la encendería y ella se apagaría,
+   en círculo.
 
-```sh
-PROJECT=devkit-dcz
-gcloud services enable iam.googleapis.com sts.googleapis.com \
-  cloudresourcemanager.googleapis.com --project="$PROJECT"
-terraform init -backend-config="bucket=$PROJECT-tfstate"
-terraform apply -var="project_id=$PROJECT"
-terraform output -raw wif_provider
-```
+   ```sh
+   docker exec devkit-devkit sh -c '. /run/devkit/env 2>/dev/null; grep -q "watch.sh --pendiente" "${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/devkit-run.sh" && echo ok'
+   ```
 
-Copia ese último valor en una **variable** del repositorio (no es un secreto),
-llamada `GCP_WIF_PROVIDER`: en GitHub, *Settings → Secrets and variables →
-Actions → Variables*, o con `gh`:
+2. En Cloud Shell, desde `infra/gcp/`, con un clon al día:
 
-```sh
-gh variable set GCP_WIF_PROVIDER -R byroncz/dotfiles \
-  --body "$(terraform output -raw wif_provider)"
-```
+   ```sh
+   PROJECT=devkit-dcz
+   gcloud services enable iam.googleapis.com sts.googleapis.com \
+     cloudresourcemanager.googleapis.com --project="$PROJECT"
+   terraform init -backend-config="bucket=$PROJECT-tfstate"
+   terraform apply -var="project_id=$PROJECT"
+   ```
 
-Mientras la variable no exista, la Action sale como omitida (`skipped`).
+3. En Notion, crea una integración de **solo lectura** y compártele las bases
+   Tareas y Proyectos.
+4. Guarda su token como **secreto** del repositorio (`gh` lo pide por teclado):
 
-Para comprobarlo: apaga la VM, mergea un PR y mira la ejecución en la pestaña
-*Actions*. Si falla, el error está en su log; enciende la VM a mano (ver
-[Ciclo de ahorro](#ciclo-de-ahorro-apagar-y-encender)). Si pasaron más de 48
-horas desde el merge, corre `/project-status` para cerrar la card.
+   ```sh
+   gh secret set NOTION_TOKEN_LECTURA -R byroncz/dotfiles
+   ```
+
+5. Guarda el proveedor como **variable** (no es un secreto). Va al final: sin
+   ella las ejecuciones salen omitidas (`skipped`), y con ella pero sin el
+   secreto fallan.
+
+   ```sh
+   gh variable set GCP_WIF_PROVIDER -R byroncz/dotfiles \
+     --body "$(terraform output -raw wif_provider)"
+   ```
+
+6. Prueba: `gh workflow run encender-vm -R byroncz/dotfiles`. Debe terminar en
+   verde y su log decir el estado de la VM.
 
 ### Comprobar que no hay llaves
 
 ```sh
-# En GitHub: ningún secreto de GCP (hoy no hay ninguno).
+# En GitHub: un solo secreto, NOTION_TOKEN_LECTURA (solo lee Notion, no es de GCP).
 gh secret list -R byroncz/dotfiles
 # En el repo: ninguna llave commiteada (sin resultados).
 git grep -nE 'BEGIN [A-Z ]*PRIVATE KEY|private_key"[[:space:]]*:'
@@ -353,7 +440,8 @@ gcloud projects get-iam-policy devkit-dcz --flatten="bindings[].members" \
 ### Revocar el acceso
 
 Para cortarlo ya, desactiva el pool: no entrega tokens nuevos y los que ya
-entregó dejan de servir.
+entregó dejan de servir. Las ejecuciones quedan en rojo hasta que además
+desactives el workflow.
 
 ```sh
 gcloud iam workload-identity-pools update devkit-github \
@@ -361,11 +449,88 @@ gcloud iam workload-identity-pools update devkit-github \
 ```
 
 Para reactivarlo, el mismo comando con `--no-disabled`. Para quitarlo del todo,
-borra `encender.tf` y el workflow en un PR, corre `terraform apply` y borra la
-variable (`gh variable delete GCP_WIF_PROVIDER -R byroncz/dotfiles`).
+borra `encender.tf`, el workflow y `vigilante.sh` (con sus pruebas) en un PR,
+corre `terraform apply`, borra la variable y el secreto (`gh variable delete
+GCP_WIF_PROVIDER` y `gh secret delete NOTION_TOKEN_LECTURA`, con `-R
+byroncz/dotfiles`) y elimina la integración en Notion.
 
 GCP retiene 30 días el nombre de un pool o de un rol borrado: si los vuelves a
 crear antes en el mismo proyecto, recupéralos (`undelete`) e impórtalos.
+
+## Comprobar que funciona
+
+Cuatro mediciones sobre la VM real, después de [ponerlo en
+marcha](#ponerlo-en-marcha-una-sola-vez). En Cloud Shell, con `gh` autenticado,
+define primero estos atajos:
+
+```sh
+estado() {
+  gcloud compute instances describe devkit --project=devkit-dcz \
+    --zone=northamerica-south1-a --format='value(status)'
+}
+# Los últimos arranques de la VM, con quién los pidió.
+arranques() {
+  gcloud compute operations list --project=devkit-dcz \
+    --filter='operationType=start AND targetLink~/instances/devkit$' \
+    --sort-by=~insertTime --limit=5 --format="table(insertTime,user,status)"
+}
+# Lo que dijo el vigilante en las últimas $1 ejecuciones.
+pasadas() {
+  for id in $(gh run list -R byroncz/dotfiles --workflow encender-vm.yml \
+    -L "$1" --json databaseId --jq '.[].databaseId'); do
+    gh run view "$id" -R byroncz/dotfiles --log | grep 'devkit-vigilante:'
+  done
+}
+```
+
+**1. Una card enciende la VM.** Con la VM apagada (`estado` dice `TERMINATED`),
+mueve una Tarea a `Lista` y corre enseguida:
+
+```sh
+inicio=$(date +%s)
+until [ "$(estado)" = RUNNING ]; do sleep 20; done
+echo "$(( $(date +%s) - inicio )) s"; arranques
+```
+
+Esperado: menos de 600 s (hasta 5 minutos del cron, más el retraso de GitHub, más
+el arranque) y un arranque nuevo pedido por la identidad de GitHub, no por ti.
+
+**2. Sin trabajo no la enciende.** Con el tablero sin trabajo y la VM apagada,
+espera una hora:
+
+```sh
+estado; arranques; pasadas 12
+```
+
+Esperado: `TERMINATED`, ningún arranque en esa hora y todas las pasadas dicen
+`no enciendo: no hay trabajo pendiente`.
+
+**3. Una Épica en `Lista` sin hijas.** Con la VM apagada y sin otro trabajo:
+
+- Con Criterios de aceptación, `Agente` distinto de `humano` y sin dependencias
+  pendientes, muévela a `Lista`. Esperado: `arranques` muestra un solo arranque
+  nuevo y el bucle la planifica (hijas o comentario en la card).
+- Sin Criterios de aceptación (repite con la VM apagada), muévela a `Lista` y
+  espera una hora. Esperado: `estado` dice `TERMINATED` y ningún arranque nuevo.
+
+**4. No enciende dos veces.** Con trabajo pendiente y la VM en `RUNNING`, lanza
+tres ejecuciones, una tras otra (lanzadas a la vez, GitHub cancela la que queda
+en espera):
+
+```sh
+for i in 1 2 3; do
+  gh workflow run encender-vm -R byroncz/dotfiles
+  sleep 10
+  id=$(gh run list -R byroncz/dotfiles --workflow encender-vm.yml \
+    --event workflow_dispatch -L 1 --json databaseId --jq '.[0].databaseId')
+  gh run watch "$id" -R byroncz/dotfiles --exit-status
+  gh run view "$id" -R byroncz/dotfiles --log | grep 'devkit-vigilante:'
+done
+gcloud compute instances list --project=devkit-dcz
+```
+
+Esperado: las tres dicen `no enciendo: devkit está en RUNNING`, ningún arranque
+nuevo y la lista muestra una sola instancia.
 
 ## Respaldo de las credenciales de Claude
 
@@ -434,6 +599,8 @@ terraform init -backend-config="bucket=$PROJECT-tfstate"
 #    identidad de GitHub con sus roles y el bucket de respaldo con las
 #    credenciales guardadas.
 terraform destroy -var="project_id=$PROJECT"
+# Sin VM, el vigilante fallaría en cada ejecución.
+gh workflow disable encender-vm -R byroncz/dotfiles
 
 # 2. Desvincula la facturación: desde aquí el proyecto no puede generar cargos.
 gcloud billing projects unlink "$PROJECT"
