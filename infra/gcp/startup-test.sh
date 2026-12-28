@@ -36,7 +36,8 @@ printf '#!/bin/sh\necho "devkit $*" >> "$LLAMADAS"\n' > "$tmp/home/.devkit/bin/d
 printf '#!/bin/sh\necho "$*" >> "%s"\n[ "$*" != "restart docker" ] || echo "systemctl $*" >> "$LLAMADAS"\n' \
   "$tmp/systemctl" > "$tmp/bin/systemctl"
 # Dobles de la instalación (DEVKIT-527). APT_FALLA: `update`, `install` (falla
-# sin instalar nada) o `a-medias` (deja los clientes puestos y falla).
+# sin instalar nada) o `a-medias` (deja los clientes puestos, sin `docker-ce`, y
+# falla). En $ESTADO: `sin-docker-ce`, y `sin-configurar` (`dpkg --audit` avisa).
 cat > "$tmp/bin/apt-get" <<'FIN'
 #!/usr/bin/env bash
 echo "apt-get $*" >> "$LLAMADAS"
@@ -46,7 +47,8 @@ case "$*" in
   *docker-ce=*)
     [ "${APT_FALLA:-}" != install ] || exit 100
     rm -f "$ESTADO/sin-docker" "$ESTADO/sin-compose"
-    [ "${APT_FALLA:-}" != a-medias ] || exit 100 ;;
+    [ "${APT_FALLA:-}" != a-medias ] || { : > "$ESTADO/sin-docker-ce"; exit 100; }
+    rm -f "$ESTADO/sin-docker-ce" "$ESTADO/sin-configurar" ;;
 esac
 FIN
 # Como el repositorio real, ofrece además versiones más nuevas y más viejas.
@@ -75,6 +77,11 @@ cat > "$tmp/bin/dpkg" <<'FIN'
 #!/bin/sh
 [ "$1" != --print-architecture ] || { echo arm64; exit 0; }
 echo "dpkg $*" >> "$LLAMADAS"
+[ "$1" != --audit ] || [ ! -e "$ESTADO/sin-configurar" ] || echo "a medio configurar"
+FIN
+cat > "$tmp/bin/dpkg-query" <<'FIN'
+#!/bin/sh
+[ -e "$ESTADO/sin-docker-ce" ] && echo not-installed || echo installed
 FIN
 # `$ESTADO/sin-grupo`: el usuario todavía no está en `docker`.
 cat > "$tmp/bin/id" <<'FIN'
@@ -408,6 +415,22 @@ vm_nueva sin-docker
 APT_FALLA=a-medias falla_instalando "instalación a medias" 'instalar los paquetes'
 caso "instalación a medias: el reintento la termina" "" 0 "$instalar
 $levantar"
+
+# La marca con un paquete sin configurar también repite la instalación.
+auditar="dpkg --configure -a
+dpkg --audit"
+vm_nueva sin-configurar
+: > "$marca"
+caso "paquete sin configurar: el reintento instala" "" 0 "${instalar/dpkg --configure -a/$auditar}
+$levantar"
+
+# Falló y alguien instaló Docker a mano: no se piden las versiones fijadas.
+vm_nueva sin-docker
+APT_FALLA=install falla_instalando "falla y se instala a mano" 'instalar los paquetes'
+rm -f "$ESTADO/sin-docker"
+caso "instalado a mano tras un fallo: no llama a apt-get" "" 0 "$auditar
+$levantar"
+comprobar "instalado a mano tras un fallo: quita la marca" test ! -e "$marca"
 vm_nueva
 
 rm -rf "$raiz/etc/docker"

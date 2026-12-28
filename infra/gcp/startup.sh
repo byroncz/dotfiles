@@ -134,9 +134,19 @@ version_containerd=2.4.3
 marca_docker="${DEVKIT_RAIZ:-}/var/lib/devkit-docker.pendiente"
 
 # Pregunta a los clientes, que no necesitan al demonio.
-docker_instalado() {
-  [ ! -e "$marca_docker" ] &&
-    docker --version >/dev/null 2>&1 && docker compose version >/dev/null 2>&1
+clientes_docker() {
+  docker --version >/dev/null 2>&1 && docker compose version >/dev/null 2>&1
+}
+docker_instalado() { [ ! -e "$marca_docker" ] && clientes_docker; }
+
+# Con la marca puesta, la instalación pudo terminarse a mano, quizá con versiones
+# más nuevas, que apt no baja. Los clientes solos no bastan: un corte puede
+# dejarlos puestos y a `docker-ce` sin desempaquetar.
+instalacion_completa() {
+  local pendientes
+  clientes_docker &&
+    [ "$(dpkg-query -W -f='${db:Status-Status}' docker-ce 2>/dev/null)" = installed ] &&
+    pendientes="$(dpkg --audit)" && [ -z "$pendientes" ]
 }
 
 # En el primer arranque otro proceso puede tener el candado de dpkg: se espera.
@@ -166,6 +176,10 @@ instalar_docker() {
   # Un apagado a media instalación deja a dpkg interrumpido y apt no sigue.
   dpkg --configure -a ||
     echo "devkit-startup: falló dpkg --configure -a; se intenta instalar igual" >&2
+  if instalacion_completa; then
+    rm -f "$marca_docker"
+    return 0
+  fi
   apt_get update || fallar_docker "actualizar los índices de apt"
   apt_get install -y ca-certificates curl ||
     fallar_docker "instalar ca-certificates y curl"
