@@ -580,6 +580,17 @@ caso "corte antes de escribir el repositorio: reinstala" "" 0 "$instalar_p"
 comprobar "corte antes de escribir el repositorio: queda el declarado" \
   repo_declarado "$proyecto/devkit.env"
 
+# Corte mientras se escribía `devkit.env`: quedó vacío y con la marca puesta.
+sin_proyecto
+mkdir -p "$proyecto"
+: > "$proyecto/devkit.env"
+: > "$marca_p"
+caso "devkit.env vacío con la marca: reinstala" "" 0 "$instalar_p"
+comprobar "devkit.env vacío: nace con el repositorio declarado" repo_declarado "$proyecto/devkit.env"
+comprobar "devkit.env vacío: nace completo" grep -qx 'DEVKIT_PROJECT=p' "$proyecto/devkit.env"
+comprobar "devkit.env vacío: quita la marca" test ! -e "$marca_p"
+comprobar "devkit.env vacío: no deja el temporal" test ! -e "$proyecto/devkit.env.tmp"
+
 rm -rf "$raiz/etc/docker"
 printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/systemctl"
 caso "systemctl falla: devkit arranca igual" "" 0 "$levantar"

@@ -274,6 +274,13 @@ instalar_proyecto() {
   local instalador
   [ "$DEVKIT_VERSION" != dev ] || origen=(--ref main)
 
+  # Un corte mientras el instalador escribía `devkit.env` lo deja vacío o a
+  # medias, y el instalador no rehace uno que existe. Con la marca puesta es de
+  # este script: se borra para que nazca completo.
+  if [ -e "$marca_proyecto" ] && [ -f "$proyecto/devkit.env" ] &&
+     ! grep -q '^DEVKIT_REPO=' "$proyecto/devkit.env"; then
+    rm -f "$proyecto/devkit.env" || fallar_proyecto "borrar el devkit.env incompleto"
+  fi
   if [ ! -f "$proyecto/devkit.env" ]; then
     mkdir -p "${marca_proyecto%/*}" && : > "$marca_proyecto" ||
       fallar_proyecto "anotar la instalación pendiente"
@@ -288,10 +295,11 @@ instalar_proyecto() {
 
   [ -e "$marca_proyecto" ] || return 0
   # Como el usuario, dueño del archivo. La URL va como argumento: dentro de un
-  # `sed`, sus caracteres se leerían como parte de la expresión.
+  # `sed`, sus caracteres se leerían como parte de la expresión. Se escribe
+  # aparte y se renombra: un corte no puede dejarlo vacío ni a medias.
   runuser -u "$DEVKIT_USER" -- sh -c '
     resto="$(grep -v "^DEVKIT_REPO=" "$1")" || exit 1
-    printf "%s\n" "$resto" "DEVKIT_REPO=$2" > "$1"' \
+    printf "%s\n" "$resto" "DEVKIT_REPO=$2" > "$1.tmp" && mv "$1.tmp" "$1"' \
     sh "$proyecto/devkit.env" "$DEVKIT_REPO" ||
     fallar_proyecto "escribir DEVKIT_REPO en devkit.env"
   rm -f "$marca_proyecto"
