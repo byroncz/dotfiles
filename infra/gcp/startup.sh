@@ -239,6 +239,12 @@ case " $(id -nG "$DEVKIT_USER") " in
 esac
 devkit="$home/.devkit/bin/devkit"
 
+# El token de Bitwarden es el único paso manual (DEVKIT-530). Sin él, devkit
+# arranca en «modo sin secretos»: se avisa y se sigue. No se lee el archivo.
+token="$home/.devkit/bws-token"
+[ -s "$token" ] ||
+  echo "devkit-startup: $token falta o está vacío y devkit arranca sin secretos; escribe el token ahí y corre: $devkit recreate $DEVKIT_PROJECT" >&2
+
 # Proyecto devkit (DEVKIT-529): si falta, se instala con lo que declara
 # Terraform. La marca queda desde que este script va a crear `devkit.env` hasta
 # que le pone el repositorio: sin ella, un corte entre ambos pasos dejaría el de

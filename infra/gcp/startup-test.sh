@@ -207,6 +207,30 @@ avisa_limpieza "falla la limpieza con dev creado"
 PRUNE_SALIDA=1 caso "falla la limpieza sin dev: devkit up igual" "" 0 "$levantar"
 avisa_limpieza "falla la limpieza sin dev"
 
+# Token de Bitwarden (DEVKIT-530): sin él se avisa y se levanta igual, por los
+# dos caminos; con él no hay aviso.
+token="$tmp/home/.devkit/bws-token"
+arriba="$limpiar
+docker start devkit-p-proxy
+docker start devkit-p"
+aviso_token="devkit-startup: $token falta o está vacío y devkit arranca sin secretos; escribe el token ahí y corre: $tmp/home/.devkit/bin/devkit recreate p"
+con_aviso() { grep -qxF "$aviso_token" "$tmp/salida"; }
+sin_aviso_token() { ! grep -qF bws-token "$tmp/salida"; }
+for estado in "sin token" "token vacío"; do
+  rm -f "$token"
+  [ "$estado" = "sin token" ] || : > "$token"
+  caso "$estado, dev creado: levanta igual" "devkit-p devkit-p-proxy" 0 "$arriba"
+  comprobar "$estado, dev creado: avisa en el log" con_aviso
+  caso "$estado, sin dev: devkit up igual" "" 0 "$levantar"
+  comprobar "$estado, sin dev: avisa en el log" con_aviso
+done
+echo token-de-prueba > "$token"
+caso "con token, dev creado: levanta" "devkit-p devkit-p-proxy" 0 "$arriba"
+comprobar "con token, dev creado: no avisa" sin_aviso_token
+caso "con token, sin dev: devkit up" "" 0 "$levantar"
+comprobar "con token, sin dev: no avisa" sin_aviso_token
+rm -f "$token"
+
 raiz="$tmp/raiz"
 timer="$raiz/etc/systemd/system/devkit-apagado.timer"
 conf="$raiz/etc/default/devkit-apagado"
