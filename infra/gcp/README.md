@@ -97,8 +97,9 @@ dr --agentes-vivos              # esperado: sin agentes vivos (si hay, espera y 
 ```
 
 En Notion no debe quedar ninguna Tarea en `En progreso` ni en `Revisión
-automática`, salvo la de esta recreación. Si `ls` muestra más proyectos, respalda
-también sus volúmenes y su `devkit.env`.
+automática`, salvo la de esta recreación. Si `ls` muestra más proyectos, repite
+`--pausa` y `--agentes-vivos` en el contenedor de cada uno (`devkit-<proyecto>`);
+los pasos 2 y 4 los respaldan y restauran.
 
 ### 2. Respaldar
 
@@ -116,11 +117,21 @@ cp ~/.devkit/devkit/devkit.env devkit.env
 cp /etc/default/devkit-apagado apagado.conf
 cp /etc/docker/daemon.json daemon.json
 sudo tar -C "$HOME" --exclude=./respaldo --exclude=./.devkit -czf home.tgz .
+# Los demás proyectos (si solo está devkit, no hace nada)
+for p in $(~/.devkit/bin/devkit ls | grep -vx devkit); do
+  ~/.devkit/bin/devkit stop "$p"
+  for n in workspace claude history; do
+    sudo tar -C "$v/$n-$p/_data" -czf "$n-$p.tgz" .
+  done
+  cp ~/.devkit/"$p"/devkit.env "$p.devkit.env"
+  cp ~/.devkit/"$p"/.env "$p.compose.env"      # versión y puerto, para reinstalar
+done
 sudo chown "$USER" ./*.tgz && chmod 600 ./*
 ```
 
-En Cloud Shell, saca la copia, comprueba que se lee (cuatro `ok`) y, como red de
-seguridad para lo que el inventario no vea, toma una instantánea del disco:
+En Cloud Shell, saca la copia, comprueba que se lee (cuatro `ok`, más tres por
+cada otro proyecto) y, como red de seguridad para lo que el inventario no vea,
+toma una instantánea del disco:
 
 ```sh
 gcloud compute scp --recurse devkit:respaldo ~/ $VM --tunnel-through-iap
@@ -194,10 +205,27 @@ sudo cp apagado.conf /etc/default/devkit-apagado
 mkdir -p ~/anterior && tar -C ~/anterior -xzf home.tgz    # copia de ahí lo que falte
 # Solo si habías editado daemon.json:
 # sudo cp daemon.json /etc/docker/daemon.json && sudo systemctl restart docker
+# Los demás proyectos: instalar, crear sus volúmenes y restaurar
+for e in *.compose.env; do
+  [ -f "$e" ] || continue
+  p=${e%.compose.env}
+  ver=$(sed -n 's/^DEVKIT_VERSION=//p' "$e")
+  puerto=$(sed -n 's/^DEVKIT_OAUTH_PORT=//p' "$e")
+  if [ "$ver" = dev ]; then origen='--ref main'; else origen="--version $ver"; fi
+  curl -fsSL https://raw.githubusercontent.com/byroncz/dotfiles/main/new-project.sh |
+    sh -s -- "$p" $origen --oauth-port "$puerto"
+  cp "$p.devkit.env" ~/.devkit/"$p"/devkit.env
+  ~/.devkit/bin/devkit up "$p" && ~/.devkit/bin/devkit stop "$p" &&
+    sudo find "$v/workspace-$p/_data" -mindepth 1 -delete &&
+    for n in workspace claude history; do
+      sudo tar -C "$v/$n-$p/_data" -xzpf "$n-$p.tgz"
+    done
+done
 ```
 
 Sigue [el paso manual del token](#el-paso-manual-el-token-de-bitwarden),
-incluido el `recreate`: este repositorio declara `domains`.
+incluido el `recreate`: este repositorio declara `domains`. Repite para cada otro
+proyecto su `up` y, si declara `apt` o `domains`, su `recreate`.
 
 ### 5. Comprobar
 
