@@ -252,6 +252,18 @@ archivos_del_proyecto() {
   [ -f "$proyecto/devkit.env" ] && [ -f "$proyecto/compose.yaml" ] && [ -x "$devkit" ]
 }
 
+# Con la marca puesta, la instalación pudo terminarse a mano (como
+# `instalacion_completa` con Docker). `.env` es lo último que escribe el
+# instalador, y un `DEVKIT_REPO` igual al de ejemplo es que nadie lo cambió.
+proyecto_completo() {
+  local repo ejemplo
+  archivos_del_proyecto && [ -f "$proyecto/.env" ] && [ -s "$proyecto/.env" ] ||
+    return 1
+  repo="$(sed -n 's/^DEVKIT_REPO=//p' "$proyecto/devkit.env")"
+  ejemplo="$(sed -n 's/^DEVKIT_REPO=//p' "$proyecto/template/devkit.env.example")"
+  [ -n "$repo" ] && { [ "$repo" != "$ejemplo" ] || [ "$repo" = "$DEVKIT_REPO" ]; }
+}
+
 fallar_proyecto() {
   fallar "no se pudo instalar el proyecto $DEVKIT_PROJECT, falló al $1; el próximo arranque reintenta"
 }
@@ -284,6 +296,7 @@ instalar_proyecto() {
     fallar_proyecto "escribir DEVKIT_REPO en devkit.env"
   rm -f "$marca_proyecto"
 }
+if [ -e "$marca_proyecto" ] && proyecto_completo; then rm -f "$marca_proyecto"; fi
 [ ! -e "$marca_proyecto" ] && archivos_del_proyecto || instalar_proyecto
 
 # El agente invitado puede lanzar este script antes de que Docker termine de

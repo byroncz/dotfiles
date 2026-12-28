@@ -556,6 +556,30 @@ caso "falla tras crear devkit.env: el reintento termina bien" "" 0 "$instalar_p"
 comprobar "falla tras crear devkit.env: queda el repositorio" repo_declarado "$proyecto/devkit.env"
 comprobar "falla tras crear devkit.env: quita la marca" test ! -e "$marca_p"
 
+# Falló y alguien lo instaló a mano, con su propio repositorio: la marca se
+# quita sin descargar ni tocar nada.
+sin_proyecto
+CURL_FALLA=1 falla_proyecto "falla y se instala el proyecto a mano" 'descargar new-project.sh'
+PATH="$tmp/bin:$PATH" LLAMADAS="$tmp/llamadas" HOME="$tmp/home" \
+  sh "$INSTALADOR" p --version 1.2.3 >"$tmp/salida" 2>&1
+sed 's|^DEVKIT_REPO=.*|DEVKIT_REPO=https://github.com/acme/a-mano.git|' \
+  "$proyecto/devkit.env" > "$tmp/antes"
+cp "$tmp/antes" "$proyecto/devkit.env"
+: > "$CONSULTAS"
+caso "proyecto a mano tras un fallo: no descarga nada" "" 0 "$levantar"
+comprobar "proyecto a mano: devkit.env queda igual" cmp "$tmp/antes" "$proyecto/devkit.env"
+comprobar "proyecto a mano: no llama a new-project.sh" no_instala
+comprobar "proyecto a mano: quita la marca" test ! -e "$marca_p"
+
+# Corte entre el instalador y la escritura del repositorio: están todas las
+# piezas, pero `DEVKIT_REPO` sigue siendo el de ejemplo.
+ejemplo="$(grep '^DEVKIT_REPO=' "$aqui/../../devkit/devkit.env.example")"
+sed "s|^DEVKIT_REPO=.*|$ejemplo|" "$tmp/antes" > "$proyecto/devkit.env"
+: > "$marca_p"
+caso "corte antes de escribir el repositorio: reinstala" "" 0 "$instalar_p"
+comprobar "corte antes de escribir el repositorio: queda el declarado" \
+  repo_declarado "$proyecto/devkit.env"
+
 rm -rf "$raiz/etc/docker"
 printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/systemctl"
 caso "systemctl falla: devkit arranca igual" "" 0 "$levantar"
