@@ -110,8 +110,9 @@ gcloud compute instances start devkit --project=devkit-dcz \
 ```
 
 No hace falta nada más: el script de arranque (`startup.sh`) instala Docker si
-falta, da el alta al usuario en el grupo `docker`, espera a Docker y levanta los
-contenedores. Cómo los levanta depende de si `dev` ya existe:
+falta, da el alta al usuario en el grupo `docker`, [instala el proyecto
+devkit](#el-proyecto-devkit-en-una-vm-nueva) si falta, espera a Docker y levanta
+los contenedores. Cómo los levanta depende de si `dev` ya existe:
 
 | Al arrancar | Qué hace |
 |---|---|
@@ -135,8 +136,28 @@ sudo journalctl -u google-startup-scripts.service
 ```
 
 Para repetir el arranque sin reiniciar: `sudo google_metadata_script_runner startup`.
-En una VM recién creada el script instala Docker (no lo instales a mano) y luego
-falla con un aviso en ese log hasta que existan el usuario y el proyecto devkit.
+
+### El proyecto devkit en una VM nueva
+
+En una VM recién creada el script instala Docker (no lo instales a mano) y falla
+con un aviso en ese log hasta que exista el usuario. Con el usuario creado, si
+falta el proyecto lo instala con `TF_VAR_devkit_version` y
+`TF_VAR_devkit_repo`; tampoco hace falta instalarlo a mano. Si falla, el
+siguiente arranque reintenta. Con el proyecto ya instalado no descarga ni
+cambia nada, aunque Terraform declare otro repositorio.
+
+Si aun así lo instalas a mano después de un arranque fallido, pon tu
+`DEVKIT_REPO` en `devkit.env`: mientras tenga el valor de ejemplo y difiera del
+declarado, el arranque lo da por incompleto y escribe el de Terraform.
+
+Dos cosas quedan por completar a mano:
+
+- El token de secretos, en `~/.devkit/bws-token`. Nace vacío y el contenedor
+  arranca sin secretos.
+- La identidad de git (`GIT_USER_NAME` y `GIT_USER_EMAIL`), en
+  `~/.devkit/<proyecto>/devkit.env`. Nace con los valores de ejemplo.
+
+Después, aplícalas con `~/.devkit/bin/devkit recreate <proyecto>`.
 
 ## Se apaga sola y se vuelve a encender
 
