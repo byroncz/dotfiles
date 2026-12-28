@@ -265,9 +265,12 @@ for f in capa-*.tgz; do
     { echo "$p: tiene agentes vivos; repite este bloque cuando terminen"; continue; }
   docker exec "devkit-$p" find /workspace -mindepth 1 -delete &&   # borra el clon recién hecho
     gunzip -c "$f" | docker exec -i "devkit-$p" tar -C / -xpf - &&
+    mv "$f" "restaurada-$f" &&   # así, repetir el bloque no lo vuelve a borrar
     en --reanudar && echo "ok $p"
 done
 ```
+
+Puedes repetir el bloque: solo toma los proyectos que aún no se restauraron.
 
 ### 5. Comprobar
 
