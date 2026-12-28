@@ -99,6 +99,18 @@ sudo journalctl -f -u google-startup-scripts.service
 Se sale con Ctrl-C. Si algo falla, el motivo está en ese log, en una línea
 `devkit-startup:`, y el siguiente arranque reintenta.
 
+El log sigue abierto aunque el arranque haya terminado. Como levantar los
+contenedores es su último paso, acabó cuando este comando muestra los dos,
+`devkit-<proyecto>` y `devkit-<proyecto>-proxy` (con el proyecto por defecto,
+`devkit-devkit` y `devkit-devkit-proxy`):
+
+```sh
+sudo docker ps --format '{{.Names}}'
+```
+
+No sigas antes: `~/.devkit` puede no existir todavía, y tu `stop` y `up` se
+cruzarían con el `up` del arranque.
+
 ### El paso manual: el token de Bitwarden
 
 El arranque deja `~/.devkit/bws-token` vacío. Dentro de la VM, escribe ahí el
@@ -151,8 +163,12 @@ sudo google_metadata_script_runner startup
 ```
 
 Ahora instala el proyecto y lo levanta ya con secretos: no hace falta `stop` ni
-`up`. Si tu repositorio declara `apt` o `domains`, aplícalos con `recreate`, como
-arriba. Para usar `docker` sin `sudo`, sal y vuelve a entrar.
+`up`. Antes de usar `devkit`, o `docker` sin `sudo`, sal y vuelve a entrar.
+
+La identidad de git queda con los valores de ejemplo. Para usar otra, cambia
+`GIT_USER_NAME` y `GIT_USER_EMAIL` en `~/.devkit/<proyecto>/devkit.env` y corre
+`~/.devkit/bin/devkit up <proyecto>`. Si tu repositorio declara `apt` o
+`domains`, aplícalos con `recreate`, como arriba.
 
 ### Un proyecto ya instalado
 
