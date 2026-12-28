@@ -102,7 +102,10 @@ resource "google_compute_instance" "devkit" {
   tags         = [var.network_tag]
 
   # Poner la cuenta de servicio en una VM que ya existe exige apagarla: el
-  # apply la detiene, la actualiza (sin recrear el disco) y la vuelve a encender.
+  # apply la detiene, la actualiza y la vuelve a encender. Ese cambio por sí
+  # solo no la recrea; cambiar var.provisioning_model sí la reemplaza y borra su
+  # disco. El tamaño del disco no la reemplaza: se cambia en sitio y GCP solo
+  # permite agrandarlo.
   allow_stopping_for_update = true
 
   # Spot cuesta menos, pero GCP puede expulsar la VM en cualquier momento. Con
