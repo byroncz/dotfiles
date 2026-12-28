@@ -36,6 +36,13 @@ Fuera de este Terraform, porque deben sobrevivir a `terraform destroy`: el
 proyecto, su vínculo de facturación y la alerta de presupuesto (vive en la
 cuenta de facturación).
 
+## Antes de un `apply` sobre una VM que ya existe
+
+**Desde DEVKIT-541 y hasta que la VM se haya recreado (la de `devkit-dcz`, en
+DEVKIT-546), cualquier `terraform apply`, en toda VM desplegada desde este
+módulo, reemplaza la instancia y borra su disco.** El procedimiento está en
+DEVKIT-544.
+
 ## Desplegar desde cero
 
 Requisito: el proyecto existe y tiene facturación vinculada.
@@ -246,8 +253,11 @@ up` o `devkit recreate` a mano. `/workspace` es un volumen y sobrevive aunque
 pushea antes los cambios que quieras aplicar.
 
 El script que corre la VM está en sus metadatos, no en el disco: un cambio en
-`startup.sh` o `apagado.sh` llega con `terraform apply`, que actualiza la VM sin
-recrearla, y se instala en el siguiente arranque.
+`startup.sh` o `apagado.sh` llega con `terraform apply` y se instala en el
+siguiente arranque. **No corras ese `apply` sin más:** desde DEVKIT-541 y hasta
+que la VM se haya recreado (la de `devkit-dcz`, en DEVKIT-546), cualquier
+`apply`, en toda VM desplegada desde este módulo, reemplaza la instancia y
+**borra su disco**. El procedimiento está en DEVKIT-544.
 
 Si tras unos minutos los contenedores no aparecen, mira el log desde la VM:
 
@@ -324,7 +334,9 @@ google_metadata_script_runner startup` o en el siguiente arranque.
 
 ### En una VM ya desplegada
 
-El temporizador y los cambios de sus valores de fábrica llegan con dos pasos:
+El temporizador y los cambios de sus valores de fábrica llegan con dos pasos.
+**Antes del primero:** hoy ese `apply` [borra el disco de la
+VM](#antes-de-un-apply-sobre-una-vm-que-ya-existe).
 
 1. En Cloud Shell, desde `infra/gcp/`, con un clon al día:
    `terraform apply -var="project_id=devkit-dcz"`.
@@ -486,7 +498,9 @@ condición en `encender.tf`.
    docker exec devkit-devkit sh -c '. /run/devkit/env 2>/dev/null; grep -q "watch.sh --pendiente" "${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/devkit-run.sh" && echo ok'
    ```
 
-2. En Cloud Shell, desde `infra/gcp/`, con un clon al día:
+2. En Cloud Shell, desde `infra/gcp/`, con un clon al día. **Antes:** sobre una
+   VM que ya existe, hoy este `apply` [borra su
+   disco](#antes-de-un-apply-sobre-una-vm-que-ya-existe).
 
    ```sh
    PROJECT=devkit-dcz
@@ -550,6 +564,9 @@ desactives el workflow.
 gcloud iam workload-identity-pools update devkit-github \
   --project=devkit-dcz --location=global --disabled
 ```
+
+**Antes de quitarlo del todo:** hoy el `terraform apply` de ese paso [borra el
+disco de la VM](#antes-de-un-apply-sobre-una-vm-que-ya-existe).
 
 Para reactivarlo, el mismo comando con `--no-disabled`. Para quitarlo del todo,
 borra `encender.tf`, el workflow y `vigilante.sh` (con sus pruebas) en un PR,
@@ -676,11 +693,15 @@ esta cuenta.
 
 ### Aplicarlo a una VM que ya existe
 
-`terraform apply` **apaga la VM** para ponerle la cuenta de servicio y la vuelve a
-encender (el disco no se toca): hazlo sin agentes en curso. Habilita antes la API
-(`gcloud services enable iam.googleapis.com`). Después, dentro de la VM,
-reconstruye los contenedores para que el proxy y la imagen traigan el cambio:
-`devkit recreate devkit`.
+**Cuidado:** desde DEVKIT-541 y hasta que la VM se haya recreado (la de
+`devkit-dcz`, en DEVKIT-546), cualquier `terraform apply`, en toda VM desplegada
+desde este módulo, reemplaza la instancia y **borra su disco**. El procedimiento
+está en DEVKIT-544.
+
+El `apply` le pone la cuenta de servicio a la VM: hazlo sin agentes en curso.
+Habilita antes la API (`gcloud services enable iam.googleapis.com`). Después,
+dentro de la VM, reconstruye los contenedores para que el proxy y la imagen
+traigan el cambio: `devkit recreate devkit`.
 
 ### Recuperar una versión anterior
 
