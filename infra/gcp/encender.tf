@@ -1,8 +1,9 @@
-# Encender la VM al mergear un PR (DEVKIT-475): la Action
-# `.github/workflows/encender-vm.yml` entra con Workload Identity Federation,
-# sin llaves. GitHub firma un token OIDC por ejecución y GCP lo cambia por uno
-# de acceso de corta vida. No hay cuenta de servicio intermedia: el rol se da
-# directo a la identidad federada.
+# Encender la VM desde GitHub (DEVKIT-475): la Action
+# `.github/workflows/encender-vm.yml` corre `vigilante.sh`, que decide si
+# enciende, cada 5 minutos, en cada push a `main` y a mano (DEVKIT-535). Entra
+# con Workload Identity Federation, sin llaves. GitHub firma un token OIDC por
+# ejecución y GCP lo cambia por uno de acceso de corta vida. No hay cuenta de
+# servicio intermedia: el rol se da directo a la identidad federada.
 
 resource "google_iam_workload_identity_pool" "github" {
   workload_identity_pool_id = var.wif_pool_id
