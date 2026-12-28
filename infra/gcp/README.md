@@ -120,9 +120,15 @@ sudo tar -C "$HOME" --exclude=./respaldo --exclude=./.devkit -czf home.tgz .
 # Los demás proyectos (si solo está devkit, no hace nada)
 for p in $(~/.devkit/bin/devkit ls | grep -vx devkit); do
   ~/.devkit/bin/devkit stop "$p"
-  for n in workspace claude history; do
+  for n in claude history; do
     sudo tar --numeric-owner -C "$v/$n-$p/_data" -czf "$n-$p.tgz" .
   done
+  if docker volume inspect "workspace-$p" >/dev/null 2>&1; then
+    sudo tar --numeric-owner -C "$v/workspace-$p/_data" -czf "workspace-$p.tgz" .
+  else   # sin volumen (hasta la 1.2.0), /workspace vive dentro del contenedor
+    docker cp "devkit-$p:/workspace" - >"capa-$p.tar" &&
+      gzip -c "capa-$p.tar" >"capa-$p.tgz" && rm "capa-$p.tar"
+  fi
   cp ~/.devkit/"$p"/devkit.env "$p.devkit.env"
   cp ~/.devkit/"$p"/.env "$p.compose.env"      # versión y puerto, para reinstalar
 done
@@ -130,8 +136,9 @@ sudo chown "$USER" ./*.tgz && chmod 600 ./*
 ```
 
 En Cloud Shell, saca la copia, comprueba que se lee (cuatro `ok`, más tres por
-cada otro proyecto) y, como red de seguridad para lo que el inventario no vea,
-toma una instantánea del disco:
+cada otro proyecto; el de su `/workspace` es `workspace-<p>.tgz` o
+`capa-<p>.tgz`) y, como red de seguridad para lo que el inventario no vea, toma
+una instantánea del disco:
 
 ```sh
 gcloud compute scp --recurse devkit:respaldo ~/ $VM --tunnel-through-iap
@@ -215,17 +222,39 @@ for e in *.compose.env; do
   curl -fsSL https://raw.githubusercontent.com/byroncz/dotfiles/main/new-project.sh |
     sh -s -- "$p" $origen --oauth-port "$puerto"
   cp "$p.devkit.env" ~/.devkit/"$p"/devkit.env
-  ~/.devkit/bin/devkit up "$p" && ~/.devkit/bin/devkit stop "$p" &&
-    sudo find "$v/workspace-$p/_data" -mindepth 1 -delete &&
-    for n in workspace claude history; do
-      sudo tar --numeric-owner -C "$v/$n-$p/_data" -xzpf "$n-$p.tgz"
-    done
+  ~/.devkit/bin/devkit up "$p" && ~/.devkit/bin/devkit stop "$p" || continue
+  for n in claude history; do
+    sudo tar --numeric-owner -C "$v/$n-$p/_data" -xzpf "$n-$p.tgz"
+  done
+  [ -f "workspace-$p.tgz" ] || continue   # capa-<p>.tgz se devuelve tras el token
+  sudo find "$v/workspace-$p/_data" -mindepth 1 -delete &&
+    sudo tar --numeric-owner -C "$v/workspace-$p/_data" -xzpf "workspace-$p.tgz"
 done
 ```
 
 Sigue [el paso manual del token](#el-paso-manual-el-token-de-bitwarden),
 incluido el `recreate`: este repositorio declara `domains`. Repite para cada otro
 proyecto su `up` y, si declara `apt` o `domains`, su `recreate`.
+
+Al final, con esos `up` y `recreate` hechos, devuelve `/workspace` a los proyectos
+respaldados como `capa-<p>.tgz`. Va al final porque, sin volumen, un `recreate`
+lo borra:
+
+```sh
+cd ~/respaldo
+for f in capa-*.tgz; do
+  [ -f "$f" ] || continue
+  p=${f#capa-}; p=${p%.tgz}
+  en() { docker exec "devkit-$p" sh -c '. /run/devkit/env 2>/dev/null; "${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/devkit-run.sh" "$@"' sh "$@"; }
+  until docker exec "devkit-$p" test -f /run/devkit/ready; do sleep 5; done
+  en --pausa
+  en --agentes-vivos | grep -qx 'sin agentes vivos' ||
+    { echo "$p: tiene agentes vivos; repite este bloque cuando terminen"; continue; }
+  docker exec "devkit-$p" find /workspace -mindepth 1 -delete &&   # borra el clon recién hecho
+    gunzip -c "$f" | docker exec -i "devkit-$p" tar -C / -xpf - &&
+    en --reanudar && echo "ok $p"
+done
+```
 
 ### 5. Comprobar
 
