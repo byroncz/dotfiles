@@ -155,7 +155,8 @@ vuelve la cuenta a cero:
 
 - El proyecto configurado, y todo otro contenedor `dev` en marcha, responde `0`
   a `devkit-run --ocioso`: sin agentes, sin cards `En progreso` ni en `Revisión
-  automática`, y cola vacía. Una Épica `En progreso` no cuenta: cuentan sus
+  automática`, cola vacía y ningún PR con una acción pendiente del bucle
+  (cerrar, corregir, revisar). Una Épica `En progreso` no cuenta: cuentan sus
   hijas.
 
 Si Notion o Docker no responden, el contenedor está caído o un proyecto tiene
