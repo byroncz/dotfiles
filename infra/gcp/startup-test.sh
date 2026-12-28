@@ -213,7 +213,7 @@ token="$tmp/home/.devkit/bws-token"
 arriba="$limpiar
 docker start devkit-p-proxy
 docker start devkit-p"
-aviso_token="devkit-startup: $token falta o está vacío y devkit arranca sin secretos; escribe el token ahí y corre: devkit recreate p"
+aviso_token="devkit-startup: $token falta o está vacío y devkit arranca sin secretos; escribe el token ahí y corre: $tmp/home/.devkit/bin/devkit recreate p"
 con_aviso() { grep -qxF "$aviso_token" "$tmp/salida"; }
 sin_aviso_token() { ! grep -qF bws-token "$tmp/salida"; }
 for estado in "sin token" "token vacío"; do

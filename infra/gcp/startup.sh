@@ -243,7 +243,7 @@ devkit="$home/.devkit/bin/devkit"
 # arranca en «modo sin secretos»: se avisa y se sigue. No se lee el archivo.
 token="$home/.devkit/bws-token"
 [ -s "$token" ] ||
-  echo "devkit-startup: $token falta o está vacío y devkit arranca sin secretos; escribe el token ahí y corre: devkit recreate $DEVKIT_PROJECT" >&2
+  echo "devkit-startup: $token falta o está vacío y devkit arranca sin secretos; escribe el token ahí y corre: $devkit recreate $DEVKIT_PROJECT" >&2
 
 # Proyecto devkit (DEVKIT-529): si falta, se instala con lo que declara
 # Terraform. La marca queda desde que este script va a crear `devkit.env` hasta
