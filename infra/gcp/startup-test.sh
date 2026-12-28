@@ -1,18 +1,25 @@
 #!/usr/bin/env bash
-# Prueba de startup.sh sin VM ni Docker: `docker`, `getent` y `runuser` son
-# dobles que anotan cada llamada. Uso: bash infra/gcp/startup-test.sh
+# Prueba de startup.sh sin VM ni Docker: `docker`, `getent`, `runuser`,
+# `apt-get`, `curl`, `usermod`, `id` y compañía son dobles que anotan cada
+# llamada. Uso: bash infra/gcp/startup-test.sh
 set -u
 aqui="$(cd "$(dirname "$0")" && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/bin" "$tmp/home/.devkit/bin"
+mkdir -p "$tmp/bin" "$tmp/home/.devkit/bin" "$tmp/estado" "$tmp/raiz/etc"
+export ESTADO="$tmp/estado" CONSULTAS="$tmp/consultas"
+echo 'VERSION_CODENAME=trixie' > "$tmp/raiz/etc/os-release"
 
 # EXISTEN: contenedores creados. NET_OPEN: valor con el que nació el proxy.
-# PRUNE_SALIDA: código con el que sale `docker image prune`.
+# PRUNE_SALIDA: código con el que sale `docker image prune`. En $ESTADO:
+# `sin-docker` y `sin-compose` hacen fallar al cliente, y `sin-demonio`, a
+# `docker info`.
 cat > "$tmp/bin/docker" <<'FIN'
 #!/usr/bin/env bash
 case "$1 ${2:-}" in
-  "info ") exit 0 ;;
+  "info ") [ ! -e "$ESTADO/sin-demonio" ] ;;
+  "--version ") [ ! -e "$ESTADO/sin-docker" ] ;;
+  "compose version") [ ! -e "$ESTADO/sin-docker" ] && [ ! -e "$ESTADO/sin-compose" ] ;;
   "container inspect")
     nombre="${!#}"
     case " $EXISTEN " in *" $nombre "*) ;; *) exit 1 ;; esac
@@ -28,6 +35,70 @@ printf '#!/bin/sh\necho "devkit $*" >> "$LLAMADAS"\n' > "$tmp/home/.devkit/bin/d
 # reinicio de Docker se anota además con ellos, para probar que va antes.
 printf '#!/bin/sh\necho "$*" >> "%s"\n[ "$*" != "restart docker" ] || echo "systemctl $*" >> "$LLAMADAS"\n' \
   "$tmp/systemctl" > "$tmp/bin/systemctl"
+# Dobles de la instalación (DEVKIT-527). APT_FALLA: `update`, `install` (falla
+# sin instalar nada) o `a-medias` (deja los clientes puestos, sin `docker-ce`, y
+# falla). En $ESTADO: `sin-docker-ce`, y `sin-configurar` (`dpkg --audit` avisa).
+# APT_CANDADO: números de los `update` que fallan, como con el candado tomado.
+cat > "$tmp/bin/apt-get" <<'FIN'
+#!/usr/bin/env bash
+echo "apt-get $*" >> "$LLAMADAS"
+[ "${DEBIAN_FRONTEND:-}" = noninteractive ] || exit 9
+case "$*" in
+  *" update")
+    echo . >> "$ESTADO/updates"
+    case " ${APT_CANDADO:-} " in *" $(grep -c . "$ESTADO/updates") "*) exit 100 ;; esac
+    [ "${APT_FALLA:-}" != update ] || exit 100 ;;
+  *docker-ce=*)
+    [ "${APT_FALLA:-}" != install ] || exit 100
+    rm -f "$ESTADO/sin-docker" "$ESTADO/sin-compose"
+    [ "${APT_FALLA:-}" != a-medias ] || { : > "$ESTADO/sin-docker-ce"; exit 100; }
+    rm -f "$ESTADO/sin-docker-ce" "$ESTADO/sin-configurar" ;;
+esac
+FIN
+# Como el repositorio real, ofrece además versiones más nuevas y más viejas.
+# SIN_CLI: docker-ce-cli no publica la versión fijada.
+cat > "$tmp/bin/apt-cache" <<'FIN'
+#!/usr/bin/env bash
+echo "apt-cache $*" >> "$CONSULTAS"
+case "$2" in
+  containerd.io) epoca= versiones="2.5.0 2.4.3 2.4.2" ;;
+  docker-compose-plugin) epoca= versiones="5.9.0 5.8.1 5.8.0" ;;
+  *) epoca=5: versiones="29.11.0 29.10.20 29.10.2 29.10.1" ;;
+esac
+[ "$2" != docker-ce-cli ] || [ -z "${SIN_CLI:-}" ] || versiones=29.11.0
+for v in $versiones; do
+  echo " $2 | $epoca$v-1~debian.13~trixie | https://download.docker.com/linux/debian trixie/stable arm64 Packages"
+done
+FIN
+# CURL_FALLA: deja el archivo a medias y sale como sin red.
+cat > "$tmp/bin/curl" <<'FIN'
+#!/usr/bin/env bash
+echo "curl $*" >> "$LLAMADAS"
+echo "llave" > "${!#}"
+[ -z "${CURL_FALLA:-}" ] || exit 6
+FIN
+cat > "$tmp/bin/dpkg" <<'FIN'
+#!/bin/sh
+[ "$1" != --print-architecture ] || { echo arm64; exit 0; }
+echo "dpkg $*" >> "$LLAMADAS"
+[ "$1" != --audit ] || [ ! -e "$ESTADO/sin-configurar" ] || echo "a medio configurar"
+FIN
+cat > "$tmp/bin/dpkg-query" <<'FIN'
+#!/bin/sh
+[ -e "$ESTADO/sin-docker-ce" ] && echo not-installed || echo installed
+FIN
+# `$ESTADO/sin-grupo`: el usuario todavía no está en `docker`.
+cat > "$tmp/bin/id" <<'FIN'
+#!/bin/sh
+echo "id $*" >> "$CONSULTAS"
+[ -e "$ESTADO/sin-grupo" ] && echo "dev sudo docker-x" || echo "dev sudo docker"
+FIN
+cat > "$tmp/bin/usermod" <<'FIN'
+#!/bin/sh
+echo "usermod $*" >> "$LLAMADAS"
+rm -f "$ESTADO/sin-grupo"
+FIN
+printf '#!/bin/sh\necho "sleep $*" >> "$CONSULTAS"\n' > "$tmp/bin/sleep"
 chmod +x "$tmp/bin/"* "$tmp/home/.devkit/bin/devkit"
 apagado_b64="$(base64 < "$aqui/apagado.sh" | tr -d '\n')"
 
@@ -237,15 +308,146 @@ mv "$tmp/home/.devkit/bin/devkit" "$tmp/devkit"
 falla_con_daemon "sin proyecto" "$tmp/bin:$PATH" 'instala el proyecto'
 mv "$tmp/devkit" "$tmp/home/.devkit/bin/devkit"
 
-# Sin Docker instalado: un PATH con solo lo que startup.sh usa. Llega hasta la
-# espera de Docker, así que prueba también que escribe antes de ella.
+# Sin Docker instalado: un PATH con solo lo que startup.sh usa y sin `apt-get`.
+# Falla al instalar, así que prueba también que daemon.json se escribe antes.
 mkdir -p "$tmp/sin-docker"
-for c in base64 cat chmod cmp cut mkdir mv sleep; do
+for c in base64 cat chmod cmp cut mkdir mv; do
   ln -s "$(command -v "$c")" "$tmp/sin-docker/$c"
 done
-cp "$tmp/bin/getent" "$tmp/bin/systemctl" "$tmp/sin-docker/"
-falla_con_daemon "sin Docker" "$tmp/sin-docker" 'Docker no respondió'
+cp "$tmp/bin/getent" "$tmp/bin/systemctl" "$tmp/bin/sleep" "$tmp/sin-docker/"
+falla_con_daemon "sin Docker" "$tmp/sin-docker" 'no se pudo instalar Docker'
 comprobar "sin Docker: no reinicia nada" sin_reinicio
+rm -f "$raiz/var/lib/devkit-docker.pendiente"
+
+: > "$ESTADO/sin-demonio"
+falla_con_daemon "sin demonio" "$tmp/bin:$PATH" 'Docker no respondió'
+rm -f "$ESTADO/sin-demonio"
+
+# Instalación de Docker (DEVKIT-527).
+apt="apt-get -o DPkg::Lock::Timeout=600"
+actualizar="$apt -o APT::Update::Error-Mode=any update"
+llave="$raiz/etc/apt/keyrings/docker.asc"
+lista="$raiz/etc/apt/sources.list.d/docker.sources"
+marca="$raiz/var/lib/devkit-docker.pendiente"
+sufijo='-1~debian.13~trixie'
+paquetes="docker-ce=5:29.10.2$sufijo docker-ce-cli=5:29.10.2$sufijo containerd.io=2.4.3$sufijo docker-buildx-plugin docker-compose-plugin=5.8.1$sufijo docker-ce-rootless-extras=5:29.10.2$sufijo"
+instalar="dpkg --configure -a
+$actualizar
+$apt install -y ca-certificates curl
+curl -fsSL --max-time 60 https://download.docker.com/linux/debian/gpg -o $llave.tmp
+$actualizar
+$apt install -y $paquetes"
+alta="usermod -aG docker dev"
+vm_nueva() {  # vm_nueva <estado>...: sin repositorio, marca ni estado anterior
+  rm -rf "$ESTADO" "$raiz/etc/apt" "$marca"
+  mkdir -p "$ESTADO"
+  local e
+  for e in "$@"; do : > "$ESTADO/$e"; done
+}
+
+vm_nueva sin-docker sin-grupo
+caso "sin Docker: instala las versiones fijadas y da el alta" "" 0 "$instalar
+$alta
+$levantar"
+printf '%s\n' 'Types: deb' 'URIs: https://download.docker.com/linux/debian' \
+  'Suites: trixie' 'Components: stable' 'Architectures: arm64' \
+  'Signed-By: /etc/apt/keyrings/docker.asc' > "$tmp/lista-esperada"
+comprobar "sin Docker: escribe la lista de apt" cmp "$tmp/lista-esperada" "$lista"
+comprobar "sin Docker: deja la llave" grep -qx llave "$llave"
+comprobar "sin Docker: no deja la marca" test ! -e "$marca"
+: > "$CONSULTAS"
+caso "ya instalado y en el grupo: ni apt-get, ni usermod, ni descargas" "" 0 "$levantar"
+sin_apt_cache() { ! grep -q '^apt-cache' "$CONSULTAS"; }
+comprobar "ya instalado: no consulta versiones" sin_apt_cache
+comprobar "ya instalado: pregunta los grupos del usuario" grep -qx 'id -nG dev' "$CONSULTAS"
+
+vm_nueva sin-compose
+caso "sin el plugin compose: instala" "" 0 "$instalar
+$levantar"
+
+vm_nueva sin-grupo
+caso "instalado y fuera del grupo: solo usermod" "" 0 "$alta
+$levantar"
+
+vm_nueva sin-docker
+SIN_CLI=1 caso "cli sin esa versión: va sin fijar" "" 0 \
+  "${instalar/docker-ce-cli=5:29.10.2$sufijo/docker-ce-cli}
+$levantar"
+
+# Sin usuario todavía: instala igual y dice cómo seguir.
+vm_nueva sin-docker
+falla_con_daemon "sin Docker ni usuario" "$tmp/sin-usuario:$tmp/bin:$PATH" \
+  'no existe el usuario dev; .*sudo google_metadata_script_runner startup'
+# El reinicio es por daemon.json: el doble de `docker` siempre está en el PATH.
+comprobar "sin Docker ni usuario: instala igual" \
+  test "$(cat "$tmp/llamadas")" = "systemctl restart docker
+$instalar"
+
+# Un fallo dice el paso, deja el apagado instalado y el siguiente arranque
+# termina bien.
+falla_instalando() {  # falla_instalando <nombre> <paso>; las variables van antes
+  rm -rf "$raiz/usr" "$raiz/etc/systemd"
+  : > "$tmp/llamadas"
+  if PATH="$tmp/bin:$PATH" LLAMADAS="$tmp/llamadas" EXISTEN="" DEVKIT_USER=dev \
+       DEVKIT_PROJECT=p DEVKIT_RAIZ="$raiz" DEVKIT_APAGADO_B64="$apagado_b64" \
+       bash "$aqui/startup.sh" >"$tmp/salida" 2>&1; then
+    echo "FALLA $1: debía salir con error"; fallos=1; return
+  fi
+  comprobar "$1: dice qué paso falló" \
+    grep -q "^devkit-startup: no se pudo instalar Docker, falló al $2" "$tmp/salida"
+  comprobar "$1: el apagado queda instalado" test -x "$raiz/usr/local/sbin/devkit-apagado"
+  comprobar "$1: y su temporizador" test -f "$timer"
+}
+
+vm_nueva sin-docker
+APT_FALLA=update falla_instalando "falla apt-get update" 'actualizar los índices'
+comprobar "falla apt-get update: lo intenta 5 veces" \
+  test "$(grep -c ' update$' "$tmp/llamadas")" = 5
+caso "falla apt-get update: el reintento termina bien" "" 0 "$instalar
+$levantar"
+
+# Un candado pasajero en cualquiera de los dos `update` se resuelve sin reiniciar.
+vm_nueva sin-docker
+repetido="$actualizar
+$actualizar"
+APT_CANDADO="1 3" caso "update con el candado tomado: repite y termina" "" 0 \
+  "${instalar//"$actualizar"/$repetido}
+$levantar"
+
+vm_nueva sin-docker
+CURL_FALLA=1 falla_instalando "sin red para la llave" 'descargar la llave'
+comprobar "sin red para la llave: no deja llave a medias" test ! -e "$llave"
+comprobar "sin red para la llave: no escribe la lista" test ! -e "$lista"
+caso "sin red para la llave: el reintento termina bien" "" 0 "$instalar
+$levantar"
+
+vm_nueva sin-docker
+APT_FALLA=install falla_instalando "falla la instalación" 'instalar los paquetes'
+caso "falla la instalación: el reintento termina bien" "" 0 "$instalar
+$levantar"
+
+# Los clientes ya responden pero la instalación no terminó: la marca la repite.
+vm_nueva sin-docker
+APT_FALLA=a-medias falla_instalando "instalación a medias" 'instalar los paquetes'
+caso "instalación a medias: el reintento la termina" "" 0 "$instalar
+$levantar"
+
+# La marca con un paquete sin configurar también repite la instalación.
+auditar="dpkg --configure -a
+dpkg --audit"
+vm_nueva sin-configurar
+: > "$marca"
+caso "paquete sin configurar: el reintento instala" "" 0 "${instalar/dpkg --configure -a/$auditar}
+$levantar"
+
+# Falló y alguien instaló Docker a mano: no se piden las versiones fijadas.
+vm_nueva sin-docker
+APT_FALLA=install falla_instalando "falla y se instala a mano" 'instalar los paquetes'
+rm -f "$ESTADO/sin-docker"
+caso "instalado a mano tras un fallo: no llama a apt-get" "" 0 "$auditar
+$levantar"
+comprobar "instalado a mano tras un fallo: quita la marca" test ! -e "$marca"
+vm_nueva
 
 rm -rf "$raiz/etc/docker"
 printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/systemctl"

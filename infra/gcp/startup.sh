@@ -122,8 +122,121 @@ configurar_docker() {
 }
 configurar_docker || echo "devkit-startup: no se pudo configurar la caché de build de Docker" >&2
 
+# Docker del repositorio oficial de Docker Inc. (DEVKIT-527). Versiones medidas
+# en la VM de devkit-dcz el 24 de diciembre de 2026; solo se fijan aquí.
+# docker-buildx-plugin va sin fijar: su versión no se midió.
+version_docker=29.10.2
+version_compose=5.8.1
+version_containerd=2.4.3
+
+# La marca queda si la instalación no terminó: los clientes pueden responder ya
+# y aun así faltar la configuración de los paquetes.
+marca_docker="${DEVKIT_RAIZ:-}/var/lib/devkit-docker.pendiente"
+
+# Pregunta a los clientes, que no necesitan al demonio.
+clientes_docker() {
+  docker --version >/dev/null 2>&1 && docker compose version >/dev/null 2>&1
+}
+docker_instalado() { [ ! -e "$marca_docker" ] && clientes_docker; }
+
+# Con la marca puesta, la instalación pudo terminarse a mano, quizá con versiones
+# más nuevas, que apt no baja. Los clientes solos no bastan: un corte puede
+# dejarlos puestos y a `docker-ce` sin desempaquetar.
+instalacion_completa() {
+  local pendientes
+  clientes_docker &&
+    [ "$(dpkg-query -W -f='${db:Status-Status}' docker-ce 2>/dev/null)" = installed ] &&
+    pendientes="$(dpkg --audit)" && [ -z "$pendientes" ]
+}
+
+# En el primer arranque otro proceso puede tener el candado de dpkg: se espera.
+apt_get() { DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 "$@"; }
+
+# Ese tiempo es para el candado de dpkg; otro apt puede tener el de las listas.
+# Por eso `update` se repite antes de darlo por fallido. Sin `Error-Mode=any`,
+# `update` sale con 0 aunque no haya podido bajar un índice.
+actualizar_indices() {
+  local intento
+  for intento in 1 2 3 4; do
+    apt_get -o APT::Update::Error-Mode=any update && return 0
+    sleep 15
+  done
+  apt_get -o APT::Update::Error-Mode=any update
+}
+
+fallar_docker() {
+  fallar "no se pudo instalar Docker, falló al $1; el próximo arranque reintenta"
+}
+
+# Cadena completa de apt (época y sufijo de la distribución) de una versión.
+version_apt() {  # version_apt <paquete> <versión>
+  local cadena
+  apt-cache madison "$1" | while read -r _ _ cadena _; do
+    case "${cadena#*:}" in "$2"-*) echo "$cadena"; break ;; esac
+  done
+}
+
+instalar_docker() {
+  local raiz="${DEVKIT_RAIZ:-}"
+  local url=https://download.docker.com/linux/debian
+  local llave=/etc/apt/keyrings/docker.asc
+  local lista="$raiz/etc/apt/sources.list.d/docker.sources"
+  local codigo arquitectura docker cli containerd compose extras
+
+  mkdir -p "${marca_docker%/*}" "$raiz${llave%/*}" "${lista%/*}" &&
+    : > "$marca_docker" || fallar_docker "preparar los directorios"
+  # Un apagado a media instalación deja a dpkg interrumpido y apt no sigue.
+  dpkg --configure -a ||
+    echo "devkit-startup: falló dpkg --configure -a; se intenta instalar igual" >&2
+  if instalacion_completa; then
+    rm -f "$marca_docker"
+    return 0
+  fi
+  actualizar_indices || fallar_docker "actualizar los índices de apt"
+  apt_get install -y ca-certificates curl ||
+    fallar_docker "instalar ca-certificates y curl"
+
+  # Llave y lista se escriben aparte y se renombran: a medias romperían todo
+  # `apt-get update` posterior.
+  curl -fsSL --max-time 60 "$url/gpg" -o "$raiz$llave.tmp" &&
+    chmod 644 "$raiz$llave.tmp" && mv "$raiz$llave.tmp" "$raiz$llave" ||
+    fallar_docker "descargar la llave del repositorio"
+  codigo="$(. "$raiz/etc/os-release" && echo "$VERSION_CODENAME")" &&
+    arquitectura="$(dpkg --print-architecture)" &&
+    printf '%s\n' 'Types: deb' "URIs: $url" "Suites: $codigo" 'Components: stable' \
+      "Architectures: $arquitectura" "Signed-By: $llave" > "$lista.tmp" &&
+    mv "$lista.tmp" "$lista" || fallar_docker "escribir la lista de apt"
+  actualizar_indices || fallar_docker "leer el repositorio de Docker"
+
+  docker="$(version_apt docker-ce "$version_docker")"
+  [ -n "$docker" ] || fallar_docker "buscar docker-ce $version_docker en el repositorio"
+  containerd="$(version_apt containerd.io "$version_containerd")"
+  [ -n "$containerd" ] ||
+    fallar_docker "buscar containerd.io $version_containerd en el repositorio"
+  compose="$(version_apt docker-compose-plugin "$version_compose")"
+  [ -n "$compose" ] ||
+    fallar_docker "buscar docker-compose-plugin $version_compose en el repositorio"
+  # Se publican con docker-ce; si el repositorio no ofrece esa versión, sin fijar.
+  cli="$(version_apt docker-ce-cli "$version_docker")"
+  extras="$(version_apt docker-ce-rootless-extras "$version_docker")"
+
+  apt_get install -y "docker-ce=$docker" "docker-ce-cli${cli:+=$cli}" \
+    "containerd.io=$containerd" docker-buildx-plugin \
+    "docker-compose-plugin=$compose" "docker-ce-rootless-extras${extras:+=$extras}" ||
+    fallar_docker "instalar los paquetes de Docker"
+  rm -f "$marca_docker"
+}
+docker_instalado || instalar_docker
+
 home="$(getent passwd "$DEVKIT_USER" | cut -d: -f6)"
-[ -n "$home" ] || fallar "no existe el usuario $DEVKIT_USER"
+[ -n "$home" ] || fallar "no existe el usuario $DEVKIT_USER; entra una vez por SSH con ese usuario y repite el arranque con: sudo google_metadata_script_runner startup"
+# El grupo lo crea el paquete. `runuser` toma los grupos al lanzarse, así que el
+# alta vale en este mismo arranque.
+case " $(id -nG "$DEVKIT_USER") " in
+  *" docker "*) ;;
+  *) usermod -aG docker "$DEVKIT_USER" ||
+    fallar "no se pudo agregar a $DEVKIT_USER al grupo docker" ;;
+esac
 devkit="$home/.devkit/bin/devkit"
 [ -x "$devkit" ] || fallar "no existe $devkit; instala el proyecto con new-project.sh"
 

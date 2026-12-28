@@ -109,8 +109,9 @@ gcloud compute instances start devkit --project=devkit-dcz \
   --zone=northamerica-south1-a
 ```
 
-No hace falta nada más: el script de arranque (`startup.sh`) espera a Docker y
-levanta los contenedores. Lo que hace depende de si `dev` ya existe:
+No hace falta nada más: el script de arranque (`startup.sh`) instala Docker si
+falta, da el alta al usuario en el grupo `docker`, espera a Docker y levanta los
+contenedores. Cómo los levanta depende de si `dev` ya existe:
 
 | Al arrancar | Qué hace |
 |---|---|
@@ -134,8 +135,8 @@ sudo journalctl -u google-startup-scripts.service
 ```
 
 Para repetir el arranque sin reiniciar: `sudo google_metadata_script_runner startup`.
-En una VM recién creada el script falla con un aviso en ese log hasta que
-existan Docker y el proyecto devkit.
+En una VM recién creada el script instala Docker (no lo instales a mano) y luego
+falla con un aviso en ese log hasta que existan el usuario y el proyecto devkit.
 
 ## Se apaga sola y se vuelve a encender
 
