@@ -11413,9 +11413,12 @@ case "$1 $2" in
         if [ -f "$OC_DIR/mergeado" ]; then
           printf '[{"number":207,"title":"DEVKIT-500 x","url":"u","mergedAt":"%s"}]' "$(date -u +%FT%TZ)"
         else echo '[]'; fi | jq -r "${@: -1}" ;;
-      *) echo '[]' | jq -r "${@: -1}" ;;
+      *)
+        if [ -f "$OC_DIR/pr-view.json" ]; then
+          echo '[{"number":208,"title":"DEVKIT-501 y","url":"u","isDraft":false}]'
+        else echo '[]'; fi | jq -r "${@: -1}" ;;
     esac ;;
-  "pr view") echo '{"comments":[]}' ;;
+  "pr view") cat "$OC_DIR/pr-view.json" 2>/dev/null || echo '{"comments":[]}' ;;
   *) exit 1 ;;
 esac
 FIN
@@ -11423,7 +11426,7 @@ FIN
   oc_gh() {  # oc_gh [VAR=valor...]; como oc_correr, con GitHub a la vista
     rm -f "$oc/gh-llamadas"
     oc_correr PATH="$oc/bin:$PATH" GH_TOKEN=x DEVKIT_WS="$oc/gh-ws" DEVKIT_WATCH_BOT= \
-      DEVKIT_WATCH_BIN="$HERE/watch.sh" "$@"
+      DEVKIT_WATCH_BIN="$HERE/watch.sh" DEVKIT_WATCH_MAX_CYCLES=3 "$@"
   }
 
   oc_limpiar; rm -f "$oc/mergeado"; oc_gh
@@ -11455,6 +11458,39 @@ FIN
   : >"$oc/mergeado"; oc_gh GH_TOKEN=
   check "--ocioso: sin GH_TOKEN no mira los PRs y sale 0" "0 $oc_nada:" \
     "$oc_rc $oc_salida:$(cat "$oc/gh-llamadas" 2>/dev/null)"
+
+  # Un PR abierto y una acción de `decide` por caso: la fija el JSON de
+  # `gh pr view`. El head vigente es siempre `abc4`.
+  oc_rev() {  # oc_rev <sha> <veredicto> <hora>
+    printf '{"author":{"login":"bot"},"state":"COMMENTED","submittedAt":"2026-01-01T%s:00Z","body":"<!-- devkit-review sha=%s verdict=%s -->"}' "$3" "$1" "$2"
+  }
+  oc_com() {  # oc_com <login> <hora> <texto>
+    printf '{"author":{"login":"%s"},"createdAt":"2026-01-01T%s:00Z","body":"%s"}' "$1" "$2" "$3"
+  }
+  oc_pr() {  # oc_pr <acción> <texto> <reviews> <comments> [mergeable]
+    oc_limpiar
+    printf '{"headRefOid":"abc4","mergeable":"%s","reviews":[%s],"comments":[%s]}' \
+      "${5:-MERGEABLE}" "$3" "$4" >"$oc/pr-view.json"
+    oc_gh
+    check "--ocioso: PR abierto en $1 sale 1 y lo nombra" \
+      "1 hay trabajo: PR #208 de DEVKIT-501 $2" "$oc_rc $oc_salida"
+  }
+  rm -f "$oc/mergeado"
+  oc_pr revisar "por revisar" "" ""
+  oc_pr fix "por corregir" "$(oc_rev abc4 CAMBIOS 01:00)" ""
+  oc_pr fix-humano "por corregir" "$(oc_rev abc4 OK 01:00)" "$(oc_com humano 02:00 cambia)"
+  oc_pr mezclar "por mezclar con main" "" "" CONFLICTING
+  oc_pr documentar "por documentar" "$(oc_rev abc4 OK 01:00)" ""
+  # Tres ciclos respondidos y otro CAMBIOS sobre el head vigente.
+  oc_pr bloquear "por bloquear" \
+    "$(oc_rev abc1 CAMBIOS 01:00),$(oc_rev abc2 CAMBIOS 03:00),$(oc_rev abc3 CAMBIOS 05:00),$(oc_rev abc4 CAMBIOS 07:00)" \
+    "$(oc_com bot 02:00 '<!-- devkit-fix sha=abc2 review=abc1 -->'),$(oc_com bot 04:00 '<!-- devkit-fix sha=abc3 review=abc2 -->'),$(oc_com bot 06:00 '<!-- devkit-fix sha=abc4 review=abc3 -->')"
+
+  # El respaldo del `case`: una acción sin texto propio, que `decide` no tiene.
+  printf '%s\n' "printf 'pr\tDEVKIT-501\tnueva #208\n'" >"$oc/watch-nueva"
+  oc_limpiar; oc_gh DEVKIT_WATCH_BIN="$oc/watch-nueva"
+  check "--ocioso: PR con una acción sin texto propio sale 1 y la nombra" \
+    "1 hay trabajo: PR #208 de DEVKIT-501 con nueva pendiente" "$oc_rc $oc_salida"
 
   # DEVKIT-81 H1: el aviso de duplicado también debe encontrar el log de una
   # línea "lanzando" del formato viejo, sin modelo/esfuerzo/ronda, que puede

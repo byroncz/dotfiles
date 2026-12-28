@@ -159,8 +159,9 @@ vuelve la cuenta a cero:
   (cerrar, corregir, revisar). Una Épica `En progreso` no cuenta: cuentan sus
   hijas.
 
-Si Notion o Docker no responden, el contenedor está caído o un proyecto tiene
-una versión sin `--ocioso`, la VM **no** se apaga. El motivo queda en el log:
+Si Notion, GitHub o Docker no responden, el contenedor está caído o un proyecto
+tiene una versión sin `--ocioso`, la VM **no** se apaga. El motivo queda en el
+log:
 
 ```sh
 sudo journalctl -u devkit-apagado.service
