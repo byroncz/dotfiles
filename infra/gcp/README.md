@@ -74,7 +74,7 @@ En un segundo proyecto, ajusta también los valores del workflow y
 `TF_VAR_github_repository` y `TF_VAR_github_repository_id`.
 
 Con la VM creada, el orden es: primer arranque (solo), entrar por SSH, escribir
-el token y `devkit recreate`.
+el token y reiniciar el proyecto con `devkit stop` y `devkit up`.
 
 ### El primer arranque
 
@@ -108,17 +108,27 @@ token (el comando lo pide y no lo muestra ni lo guarda en el historial):
 read -rsp 'Token: ' token && printf '%s' "$token" > ~/.devkit/bws-token; unset token
 ```
 
-Después, recrea el proyecto para que el contenedor lea los secretos (`devkit` es
-el valor de `TF_VAR_devkit_project`):
+Después, detén el proyecto y vuelve a levantarlo para que el contenedor lea los
+secretos (`devkit` es el valor de `TF_VAR_devkit_project`):
 
 ```sh
 chmod 600 ~/.devkit/bws-token
-~/.devkit/bin/devkit recreate devkit
+~/.devkit/bin/devkit stop devkit
+~/.devkit/bin/devkit up devkit
 ```
+
+No uses `recreate` en este paso, aunque el aviso del log lo sugiera: antes de
+recrear lee `.devkit/devkit.toml` del repositorio clonado, y un repositorio
+privado aún no está clonado porque el primer arranque corrió sin secretos.
+
+`up` no aplica `apt` ni `domains`. Si el `.devkit/devkit.toml` de tu repositorio
+declara alguno, entra con `~/.devkit/bin/devkit shell devkit`, que espera a que
+el arranque termine, sal con `exit` y corre `~/.devkit/bin/devkit recreate
+devkit`.
 
 La identidad de git nace con los valores de ejemplo. Para usar otra, cambia
 `GIT_USER_NAME` y `GIT_USER_EMAIL` en `~/.devkit/<proyecto>/devkit.env` antes del
-`recreate`.
+`up`.
 
 ### Si la cuenta aún no existe
 
@@ -138,8 +148,9 @@ Luego repite el arranque:
 sudo google_metadata_script_runner startup
 ```
 
-Ahora instala el proyecto y lo levanta ya con secretos: no hace falta
-`recreate`. Para usar `docker` sin `sudo`, sal y vuelve a entrar.
+Ahora instala el proyecto y lo levanta ya con secretos: no hace falta `stop` ni
+`up`. Si tu repositorio declara `apt` o `domains`, aplícalos con `recreate`, como
+arriba. Para usar `docker` sin `sudo`, sal y vuelve a entrar.
 
 ### Un proyecto ya instalado
 
