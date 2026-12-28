@@ -82,9 +82,9 @@ Si falla alguna, no sigas: sin cron, una Spot expulsada no vuelve hasta el
 siguiente merge o un encendido a mano (el 2026-12-28 no corría: DEVKIT-548).
 
 Ten a mano el token de Bitwarden y [desactiva el
-vigilante](#desactivarlo-y-reactivarlo) (`gh workflow disable`); si abandonas,
-reactívalo y, en la VM, corre `dr --reanudar`. Si la VM está en `TERMINATED` no
-hay nada corriendo:
+vigilante](#desactivarlo-y-reactivarlo) (`gh workflow disable`); si no llegas al
+`apply`, [deshaz los preparativos](#si-abandonas-antes-del-apply). Si la VM está
+en `TERMINATED` no hay nada corriendo:
 [enciéndela](#ciclo-de-ahorro-apagar-y-encender) para respaldar y [entra por
 SSH](#entrar-por-iap):
 
@@ -152,6 +152,19 @@ gcloud compute snapshots describe devkit-antes-de-recrear --project=devkit-dcz \
 La instantánea cobra por `storageBytes`, no por los 50 GB: como referencia, 0,05
 a 0,065 USD por GB al mes (menos de 1 USD con 10 GB); confírmalo en la [página de
 precios](https://cloud.google.com/compute/disks-image-pricing).
+
+#### Si abandonas antes del `apply`
+
+Reactiva el vigilante (`gh workflow enable`). Si la VM quedó detenida,
+[enciéndela](#ciclo-de-ahorro-apagar-y-encender). En la VM:
+
+- `sudo systemctl start devkit-apagado.timer`: sin él no se apaga sola y sigue
+  cobrando.
+- Si no corriste el paso 2, `dr --reanudar` en cada contenedor que pausaste.
+- Si lo corriste, arranca cada proyecto detenido con
+  `docker start devkit-<p>-proxy devkit-<p>`; la pausa se borró al detenerlo. No
+  uses `devkit up`: puede recrear el contenedor y, sin volumen, borrar
+  `/workspace`.
 
 ### 3. Un solo `apply`: Spot y 15 GB juntos
 
