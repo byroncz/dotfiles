@@ -325,16 +325,17 @@ rm -f "$ESTADO/sin-demonio"
 
 # Instalación de Docker (DEVKIT-527).
 apt="apt-get -o DPkg::Lock::Timeout=600"
+actualizar="$apt -o APT::Update::Error-Mode=any update"
 llave="$raiz/etc/apt/keyrings/docker.asc"
 lista="$raiz/etc/apt/sources.list.d/docker.sources"
 marca="$raiz/var/lib/devkit-docker.pendiente"
 sufijo='-1~debian.13~trixie'
 paquetes="docker-ce=5:29.10.2$sufijo docker-ce-cli=5:29.10.2$sufijo containerd.io=2.4.3$sufijo docker-buildx-plugin docker-compose-plugin=5.8.1$sufijo docker-ce-rootless-extras=5:29.10.2$sufijo"
 instalar="dpkg --configure -a
-$apt update
+$actualizar
 $apt install -y ca-certificates curl
 curl -fsSL --max-time 60 https://download.docker.com/linux/debian/gpg -o $llave.tmp
-$apt update
+$actualizar
 $apt install -y $paquetes"
 alta="usermod -aG docker dev"
 vm_nueva() {  # vm_nueva <estado>...: sin repositorio, marca ni estado anterior
@@ -407,10 +408,10 @@ $levantar"
 
 # Un candado pasajero en cualquiera de los dos `update` se resuelve sin reiniciar.
 vm_nueva sin-docker
-repetido="$apt update
-$apt update"
+repetido="$actualizar
+$actualizar"
 APT_CANDADO="1 3" caso "update con el candado tomado: repite y termina" "" 0 \
-  "${instalar//$apt update/$repetido}
+  "${instalar//"$actualizar"/$repetido}
 $levantar"
 
 vm_nueva sin-docker

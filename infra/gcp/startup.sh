@@ -153,14 +153,15 @@ instalacion_completa() {
 apt_get() { DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 "$@"; }
 
 # Ese tiempo es para el candado de dpkg; otro apt puede tener el de las listas.
-# Por eso `update` se repite antes de darlo por fallido.
+# Por eso `update` se repite antes de darlo por fallido. Sin `Error-Mode=any`,
+# `update` sale con 0 aunque no haya podido bajar un índice.
 actualizar_indices() {
   local intento
   for intento in 1 2 3 4; do
-    apt_get update && return 0
+    apt_get -o APT::Update::Error-Mode=any update && return 0
     sleep 15
   done
-  apt_get update
+  apt_get -o APT::Update::Error-Mode=any update
 }
 
 fallar_docker() {
