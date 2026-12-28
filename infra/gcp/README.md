@@ -288,8 +288,8 @@ ningún proceso suyo.
 | Manual | `gh workflow run encender-vm -R byroncz/dotfiles`. |
 
 El cron no es puntual: GitHub puede retrasarlo varios minutos cuando tiene mucha
-carga. Además, lo [desactiva solo](#desactivarlo-y-reactivarlo) tras 60 días sin
-actividad en un repo público.
+carga. Además, lo [desactiva por su cuenta](#desactivarlo-y-reactivarlo) tras 60
+días sin actividad en un repo público.
 
 ### Qué pregunta
 
@@ -300,9 +300,16 @@ Cada ejecución es una pasada, sin memoria entre ellas:
    apagándose, la pasada siguiente la encuentra `TERMINATED`.
 2. Pregunta `watch.sh --pendiente`: ¿qué haría el bucle en su siguiente pasada?
    Hay trabajo si Notion tiene una card en `En progreso` o `Revisión automática`
-   (las Épicas no cuentan), una card en cola o una Épica en `Lista` por
+   (las Épicas no cuentan), una Tarea en la cola o una Épica en `Lista` por
    planificar; o si no, si hay un PR por cerrar, corregir, revisar, mezclar con
    `main`, documentar o bloquear. Los PRs en borrador no cuentan.
+
+   La **cola** son las Tareas de `Lista` **y también de `Backlog`** que el bucle
+   puede tomar. Quedan fuera las de `Agente` `humano`, las que esperan una
+   dependencia (`Depende de`) que no está `Hecha` y, solo en `Backlog`, las que no
+   tienen Criterios de aceptación definidos. Una hija depende además de su Épica:
+   en `Lista` cuenta con la Épica en `Lista` o `En progreso`; en `Backlog`, también
+   con la Épica en `Backlog`. `Por refinar` nunca cuenta.
 3. Con trabajo, corre `gcloud compute instances start`. No crea VMs. Con la VM ya
    encendida, la pasada siguiente sale en el paso 1.
 
@@ -350,8 +357,8 @@ incluido, a cambio de encender más tarde.
 | Dejar las ejecuciones omitidas | `gh variable delete GCP_WIF_PROVIDER -R byroncz/dotfiles` | El `gh variable set` de [Ponerlo en marcha](#ponerlo-en-marcha-una-sola-vez). |
 | Cortar el acceso a GCP | [Desactivar el pool](#revocar-el-acceso) | Reactivar el pool. |
 
-GitHub desactiva solo el cron de un repo público tras 60 días sin actividad. Se
-reactiva con el mismo `gh workflow enable`.
+GitHub desactiva por su cuenta el cron de un repo público tras 60 días sin
+actividad. Se reactiva con el mismo `gh workflow enable`.
 
 ### Qué permisos pide
 
@@ -474,17 +481,18 @@ arranques() {
     --filter='operationType=start AND targetLink~/instances/devkit$' \
     --sort-by=~insertTime --limit=5 --format="table(insertTime,user,status)"
 }
-# Lo que dijo el vigilante en las últimas $1 ejecuciones.
+# Lo que dijo el vigilante en las ejecuciones creadas desde $1 (fecha UTC).
 pasadas() {
   for id in $(gh run list -R byroncz/dotfiles --workflow encender-vm.yml \
-    -L "$1" --json databaseId --jq '.[].databaseId'); do
+    --created ">=$1" -L 100 --json databaseId --jq '.[].databaseId'); do
     gh run view "$id" -R byroncz/dotfiles --log | grep 'devkit-vigilante:'
   done
 }
 ```
 
 **1. Una card enciende la VM.** Con la VM apagada (`estado` dice `TERMINATED`),
-mueve una Tarea a `Lista` y corre enseguida:
+mueve a `Lista` una Tarea que entre en la [cola](#qué-pregunta) y corre
+enseguida:
 
 ```sh
 inicio=$(date +%s)
@@ -495,15 +503,23 @@ echo "$(( $(date +%s) - inicio )) s"; arranques
 Esperado: menos de 600 s (hasta 5 minutos del cron, más el retraso de GitHub, más
 el arranque) y un arranque nuevo pedido por la identidad de GitHub, no por ti.
 
-**2. Sin trabajo no la enciende.** Con el tablero sin trabajo y la VM apagada,
-espera una hora:
+**2. Sin trabajo no la enciende.** Con la VM apagada y sin nada de lo que el
+vigilante cuenta como [trabajo](#qué-pregunta) (ojo con `Backlog`: ninguna Tarea
+de allí puede estar en la cola), anota la hora:
 
 ```sh
-estado; arranques; pasadas 12
+desde=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo "$desde"
 ```
 
-Esperado: `TERMINATED`, ningún arranque en esa hora y todas las pasadas dicen
-`no enciendo: no hay trabajo pendiente`.
+Espera una hora y corre:
+
+```sh
+estado; arranques; pasadas "$desde"
+```
+
+Esperado: `TERMINATED`, ningún arranque desde esa hora y todas las pasadas dicen
+`no enciendo: no hay trabajo pendiente`. Serán menos de 12 si el cron se retrasó;
+si no sale ninguna, la medición no vale: espera más y repite el último comando.
 
 **3. Una Épica en `Lista` sin hijas.** Con la VM apagada y sin otro trabajo:
 
