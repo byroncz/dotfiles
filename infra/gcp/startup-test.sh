@@ -38,12 +38,16 @@ printf '#!/bin/sh\necho "$*" >> "%s"\n[ "$*" != "restart docker" ] || echo "syst
 # Dobles de la instalación (DEVKIT-527). APT_FALLA: `update`, `install` (falla
 # sin instalar nada) o `a-medias` (deja los clientes puestos, sin `docker-ce`, y
 # falla). En $ESTADO: `sin-docker-ce`, y `sin-configurar` (`dpkg --audit` avisa).
+# APT_CANDADO: números de los `update` que fallan, como con el candado tomado.
 cat > "$tmp/bin/apt-get" <<'FIN'
 #!/usr/bin/env bash
 echo "apt-get $*" >> "$LLAMADAS"
 [ "${DEBIAN_FRONTEND:-}" = noninteractive ] || exit 9
 case "$*" in
-  *" update") [ "${APT_FALLA:-}" != update ] || exit 100 ;;
+  *" update")
+    echo . >> "$ESTADO/updates"
+    case " ${APT_CANDADO:-} " in *" $(grep -c . "$ESTADO/updates") "*) exit 100 ;; esac
+    [ "${APT_FALLA:-}" != update ] || exit 100 ;;
   *docker-ce=*)
     [ "${APT_FALLA:-}" != install ] || exit 100
     rm -f "$ESTADO/sin-docker" "$ESTADO/sin-compose"
@@ -94,6 +98,7 @@ cat > "$tmp/bin/usermod" <<'FIN'
 echo "usermod $*" >> "$LLAMADAS"
 rm -f "$ESTADO/sin-grupo"
 FIN
+printf '#!/bin/sh\necho "sleep $*" >> "$CONSULTAS"\n' > "$tmp/bin/sleep"
 chmod +x "$tmp/bin/"* "$tmp/home/.devkit/bin/devkit"
 apagado_b64="$(base64 < "$aqui/apagado.sh" | tr -d '\n')"
 
@@ -306,10 +311,10 @@ mv "$tmp/devkit" "$tmp/home/.devkit/bin/devkit"
 # Sin Docker instalado: un PATH con solo lo que startup.sh usa y sin `apt-get`.
 # Falla al instalar, así que prueba también que daemon.json se escribe antes.
 mkdir -p "$tmp/sin-docker"
-for c in base64 cat chmod cmp cut mkdir mv sleep; do
+for c in base64 cat chmod cmp cut mkdir mv; do
   ln -s "$(command -v "$c")" "$tmp/sin-docker/$c"
 done
-cp "$tmp/bin/getent" "$tmp/bin/systemctl" "$tmp/sin-docker/"
+cp "$tmp/bin/getent" "$tmp/bin/systemctl" "$tmp/bin/sleep" "$tmp/sin-docker/"
 falla_con_daemon "sin Docker" "$tmp/sin-docker" 'no se pudo instalar Docker'
 comprobar "sin Docker: no reinicia nada" sin_reinicio
 rm -f "$raiz/var/lib/devkit-docker.pendiente"
@@ -395,7 +400,17 @@ falla_instalando() {  # falla_instalando <nombre> <paso>; las variables van ante
 
 vm_nueva sin-docker
 APT_FALLA=update falla_instalando "falla apt-get update" 'actualizar los índices'
+comprobar "falla apt-get update: lo intenta 5 veces" \
+  test "$(grep -c ' update$' "$tmp/llamadas")" = 5
 caso "falla apt-get update: el reintento termina bien" "" 0 "$instalar
+$levantar"
+
+# Un candado pasajero en cualquiera de los dos `update` se resuelve sin reiniciar.
+vm_nueva sin-docker
+repetido="$apt update
+$apt update"
+APT_CANDADO="1 3" caso "update con el candado tomado: repite y termina" "" 0 \
+  "${instalar//$apt update/$repetido}
 $levantar"
 
 vm_nueva sin-docker

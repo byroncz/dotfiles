@@ -152,6 +152,17 @@ instalacion_completa() {
 # En el primer arranque otro proceso puede tener el candado de dpkg: se espera.
 apt_get() { DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 "$@"; }
 
+# Ese tiempo es para el candado de dpkg; otro apt puede tener el de las listas.
+# Por eso `update` se repite antes de darlo por fallido.
+actualizar_indices() {
+  local intento
+  for intento in 1 2 3 4; do
+    apt_get update && return 0
+    sleep 15
+  done
+  apt_get update
+}
+
 fallar_docker() {
   fallar "no se pudo instalar Docker, falló al $1; el próximo arranque reintenta"
 }
@@ -180,7 +191,7 @@ instalar_docker() {
     rm -f "$marca_docker"
     return 0
   fi
-  apt_get update || fallar_docker "actualizar los índices de apt"
+  actualizar_indices || fallar_docker "actualizar los índices de apt"
   apt_get install -y ca-certificates curl ||
     fallar_docker "instalar ca-certificates y curl"
 
@@ -194,7 +205,7 @@ instalar_docker() {
     printf '%s\n' 'Types: deb' "URIs: $url" "Suites: $codigo" 'Components: stable' \
       "Architectures: $arquitectura" "Signed-By: $llave" > "$lista.tmp" &&
     mv "$lista.tmp" "$lista" || fallar_docker "escribir la lista de apt"
-  apt_get update || fallar_docker "leer el repositorio de Docker"
+  actualizar_indices || fallar_docker "leer el repositorio de Docker"
 
   docker="$(version_apt docker-ce "$version_docker")"
   [ -n "$docker" ] || fallar_docker "buscar docker-ce $version_docker en el repositorio"
