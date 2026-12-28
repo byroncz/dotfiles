@@ -110,9 +110,9 @@ docker exec devkit-devkit sh -c '. /run/devkit/env 2>/dev/null; bash "${DEVKIT_S
 ~/.devkit/bin/devkit stop devkit
 mkdir -p -m 700 ~/respaldo && cd ~/respaldo
 v=/var/lib/docker/volumes
-sudo tar -C $v/workspace-devkit/_data -czf workspace.tgz .
-sudo tar -C $v/claude-devkit/_data -czf claude.tgz .
-sudo tar -C $v/history-devkit/_data -czf history.tgz .
+sudo tar --numeric-owner -C $v/workspace-devkit/_data -czf workspace.tgz .
+sudo tar --numeric-owner -C $v/claude-devkit/_data -czf claude.tgz .
+sudo tar --numeric-owner -C $v/history-devkit/_data -czf history.tgz .
 cp ~/.devkit/devkit/devkit.env devkit.env
 cp /etc/default/devkit-apagado apagado.conf
 cp /etc/docker/daemon.json daemon.json
@@ -121,7 +121,7 @@ sudo tar -C "$HOME" --exclude=./respaldo --exclude=./.devkit -czf home.tgz .
 for p in $(~/.devkit/bin/devkit ls | grep -vx devkit); do
   ~/.devkit/bin/devkit stop "$p"
   for n in workspace claude history; do
-    sudo tar -C "$v/$n-$p/_data" -czf "$n-$p.tgz" .
+    sudo tar --numeric-owner -C "$v/$n-$p/_data" -czf "$n-$p.tgz" .
   done
   cp ~/.devkit/"$p"/devkit.env "$p.devkit.env"
   cp ~/.devkit/"$p"/.env "$p.compose.env"      # versión y puerto, para reinstalar
@@ -197,9 +197,9 @@ En la VM (entra de nuevo si la sesión es anterior al fin del arranque):
 ~/.devkit/bin/devkit stop devkit
 cd ~/respaldo; v=/var/lib/docker/volumes
 sudo find $v/workspace-devkit/_data -mindepth 1 -delete   # borra el clon recién hecho
-sudo tar -C $v/workspace-devkit/_data -xzpf workspace.tgz
-sudo tar -C $v/claude-devkit/_data -xzpf claude.tgz
-sudo tar -C $v/history-devkit/_data -xzpf history.tgz
+sudo tar --numeric-owner -C $v/workspace-devkit/_data -xzpf workspace.tgz
+sudo tar --numeric-owner -C $v/claude-devkit/_data -xzpf claude.tgz
+sudo tar --numeric-owner -C $v/history-devkit/_data -xzpf history.tgz
 cp devkit.env ~/.devkit/devkit/devkit.env
 sudo cp apagado.conf /etc/default/devkit-apagado
 mkdir -p ~/anterior && tar -C ~/anterior -xzf home.tgz    # copia de ahí lo que falte
@@ -218,7 +218,7 @@ for e in *.compose.env; do
   ~/.devkit/bin/devkit up "$p" && ~/.devkit/bin/devkit stop "$p" &&
     sudo find "$v/workspace-$p/_data" -mindepth 1 -delete &&
     for n in workspace claude history; do
-      sudo tar -C "$v/$n-$p/_data" -xzpf "$n-$p.tgz"
+      sudo tar --numeric-owner -C "$v/$n-$p/_data" -xzpf "$n-$p.tgz"
     done
 done
 ```
