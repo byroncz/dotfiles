@@ -641,13 +641,59 @@ Por eso una sola pregunta cubre todos los casos.
 | Apruebas o comentas un PR que esperaba | Sí | Al aprobar, auto-merge lo mergea y queda por cerrar; al comentar, queda por corregir. |
 | Desbloqueas una card | Sí | La card en cola (`Lista`) o en vuelo (`En progreso`). |
 | Hay que arrastrar una hija de `Backlog` a `Lista` | Sí | La hija en cola. |
-| Google apropia una Spot VM a mitad de trabajo | Sí | La card en vuelo. |
+| Google expulsa una Spot VM a mitad de trabajo | Sí | La card en vuelo. |
 
 - El comentario que cuenta es el del **PR en GitHub**. Un comentario en la card
   de Notion no enciende la VM.
 - En `En progreso` nadie relanza la card: la VM enciende y espera a que corras
-  `dk task-start <Clave>`. Le pasa lo mismo a una Spot VM apropiada a mitad de
+  `dk task-start <Clave>`. Le pasa lo mismo a una Spot VM expulsada a mitad de
   una card. Hoy la VM no es Spot.
+
+### Cuando Google expulsa la VM Spot
+
+Google puede expulsar una VM Spot en cualquier momento para recuperar esa
+capacidad. Con lo que declara `main.tf`:
+
+- La VM queda en `TERMINATED` y GCP no la vuelve a encender.
+- El disco se conserva, con `/workspace` incluido, porque la acción de expulsión
+  es `STOP`. Lo que estaba corriendo, como un agente, se corta.
+- El aviso previo es de 120 segundos. Nada en la VM reacciona todavía a él: no
+  cuentes con ese plazo para guardar trabajo.
+
+La enciende el [vigilante](#el-vigilante-que-la-enciende), en su siguiente
+pasada, si hay trabajo. Sin trabajo sigue apagada hasta que llegue. Si la zona
+no tiene capacidad Spot, el arranque falla, la ejecución queda en rojo y la
+siguiente pasada lo reintenta. Con el vigilante desactivado o fallando,
+[enciéndela a mano](#ciclo-de-ahorro-apagar-y-encender).
+
+Queda a mano la card que estaba `En progreso`: no se retoma sola (hasta
+DEVKIT-538). Con la VM encendida, [entra por SSH](#entrar-por-iap), abre
+`~/.devkit/bin/devkit shell devkit` y corre `dk task-start <Clave>`. Los cambios
+sin commit de su rama siguen en `/workspace`, y al relanzar quedan en un commit
+`wip(<Clave>)`. Hasta que la relances, la VM sigue encendida y cobrando.
+
+#### Volver a estándar
+
+La variable `provisioning_model` de `variables.tf` vale `SPOT` por defecto; el
+modelo estándar es `STANDARD`. **Cambiarla recrea la VM y borra su disco**, así
+que sigue [Recrear la VM](#recrear-la-vm) completa. El plan real que cita esa
+sección es el del sentido contrario (`STANDARD` a `SPOT`), donde esta variable
+fuerza el reemplazo. La vuelta no se ha medido: se espera lo mismo al revés.
+Cambia esto:
+
+- Paso 1: salta `capacity-history`, que solo mide expulsiones de Spot.
+- Paso 2: si aún existe la instantánea `devkit-antes-de-recrear` de una vez
+  anterior, la nueva no se crea. Usa otro nombre en todos los comandos que la
+  citan, o borra la vieja si ya no la necesitas.
+- Paso 3: agrega `-var="provisioning_model=STANDARD"` al `plan`. Espera
+  `2 to add, 0 to change, 2 to destroy`, con los mismos dos recursos,
+  `preemptible = true -> false`, `provisioning_model = "SPOT" -> "STANDARD"` y
+  sin cambio de `size`. Si dice otra cosa, no apliques.
+- Paso 5: `provisioningModel` debe decir `STANDARD`.
+
+Desde ahí, todo `apply` lleva ese `-var`: sin él, vuelve a Spot y borra el disco
+otra vez. Para no depender de recordarlo, cambia el `default` en `variables.tf`
+con un PR.
 
 ## El vigilante que la enciende
 
