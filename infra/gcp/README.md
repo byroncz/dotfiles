@@ -93,11 +93,11 @@ automático](#cómo-se-apaga):
 Tarda unos minutos. Para seguirlo, [entra por SSH](#entrar-por-iap):
 
 ```sh
-sudo journalctl -u google-startup-scripts.service
+sudo journalctl -f -u google-startup-scripts.service
 ```
 
-Si algo falla, el motivo está en ese log, en una línea `devkit-startup:`, y el
-siguiente arranque reintenta.
+Se sale con Ctrl-C. Si algo falla, el motivo está en ese log, en una línea
+`devkit-startup:`, y el siguiente arranque reintenta.
 
 ### El paso manual: el token de Bitwarden
 
@@ -109,9 +109,9 @@ read -rsp 'Token: ' token && printf '%s' "$token" > ~/.devkit/bws-token; unset t
 ```
 
 Después, detén el proyecto y vuelve a levantarlo para que el contenedor lea los
-secretos (`devkit` es el valor de `TF_VAR_devkit_project`). Si abriste la sesión SSH mientras corría el
-primer arranque, antes sal y vuelve a entrar: la sesión vieja no tiene el grupo
-`docker` y `devkit` falla con `permission denied`.
+secretos (`devkit` es el valor de `TF_VAR_devkit_project`). Si abriste la sesión
+SSH mientras corría el primer arranque, antes sal y vuelve a entrar: la sesión
+vieja no tiene el grupo `docker` y `devkit` falla con `permission denied`.
 
 ```sh
 chmod 600 ~/.devkit/bws-token
