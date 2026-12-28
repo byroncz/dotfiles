@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Prueba de startup.sh sin VM ni Docker: `docker`, `getent`, `runuser`,
 # `apt-get`, `curl`, `usermod`, `id` y compañía son dobles que anotan cada
-# llamada. Uso: bash infra/gcp/startup-test.sh
+# llamada. `new-project.sh` es el del repo, con una descarga falsa del template.
+# Uso: bash infra/gcp/startup-test.sh
 set -u
 aqui="$(cd "$(dirname "$0")" && pwd)"
 tmp="$(mktemp -d)"
@@ -29,8 +30,28 @@ case "$1 ${2:-}" in
 esac
 FIN
 printf '#!/bin/sh\necho "dev:x:1000:1000::%s:/bin/sh"\n' "$tmp/home" > "$tmp/bin/getent"
-printf '#!/bin/sh\nshift 3\nexec "$@"\n' > "$tmp/bin/runuser"
-printf '#!/bin/sh\necho "devkit $*" >> "$LLAMADAS"\n' > "$tmp/home/.devkit/bin/devkit"
+printf '#!/bin/sh\necho "runuser $*" >> "$CONSULTAS"\nshift 3\nexec "$@"\n' > "$tmp/bin/runuser"
+# El doble de `devkit` anota también el repositorio que ve al levantar.
+cat > "$tmp/devkit-doble" <<'FIN'
+#!/bin/sh
+echo "devkit $*" >> "$LLAMADAS"
+grep '^DEVKIT_REPO=' "$HOME/.devkit/$2/devkit.env" > "$ESTADO/repo-al-levantar"
+FIN
+# El proyecto ya instalado, del que parten los casos que no prueban instalarlo.
+proyecto="$tmp/home/.devkit/p"
+mkdir -p "$proyecto"
+cp "$tmp/devkit-doble" "$tmp/home/.devkit/bin/devkit"
+echo 'DEVKIT_REPO=https://github.com/otro/humano.git' > "$proyecto/devkit.env"
+: > "$proyecto/compose.yaml"
+# Lo que baja `new-project.sh`: un template mínimo con el `devkit.env.example` real.
+mkdir -p "$tmp/fuente/dotfiles/devkit/host"
+cp "$aqui/../../devkit/devkit.env.example" "$tmp/fuente/dotfiles/devkit/"
+cp "$tmp/devkit-doble" "$tmp/fuente/dotfiles/devkit/host/devkit.sh"
+: > "$tmp/fuente/dotfiles/devkit/compose.yaml"
+tar -czf "$tmp/template.tar.gz" -C "$tmp/fuente" dotfiles
+export INSTALADOR="$aqui/../../new-project.sh" TARBALL="$tmp/template.tar.gz"
+# Lo que declara Terraform; el repositorio difiere del de ejemplo.
+export DEVKIT_VERSION=1.2.3 DEVKIT_REPO='https://github.com/acme/datos.git?a=1&b=|2'
 # `systemctl` se anota aparte: no es parte de levantar los contenedores. El
 # reinicio de Docker se anota además con ellos, para probar que va antes.
 printf '#!/bin/sh\necho "$*" >> "%s"\n[ "$*" != "restart docker" ] || echo "systemctl $*" >> "$LLAMADAS"\n' \
@@ -70,11 +91,16 @@ for v in $versiones; do
   echo " $2 | $epoca$v-1~debian.13~trixie | https://download.docker.com/linux/debian trixie/stable arm64 Packages"
 done
 FIN
-# CURL_FALLA: deja el archivo a medias y sale como sin red.
+# CURL_FALLA: sale como sin red; con la llave, deja además el archivo a medias.
+# TARBALL_FALLA: falla la descarga del template que pide `new-project.sh`.
 cat > "$tmp/bin/curl" <<'FIN'
 #!/usr/bin/env bash
 echo "curl $*" >> "$LLAMADAS"
-echo "llave" > "${!#}"
+case "${!#}" in
+  */new-project.sh) [ -n "${CURL_FALLA:-}" ] || cat "$INSTALADOR" ;;
+  *.tar.gz) [ -z "${TARBALL_FALLA:-}" ] || exit 22; cat "$TARBALL" ;;
+  *) echo "llave" > "${!#}" ;;
+esac
 [ -z "${CURL_FALLA:-}" ] || exit 6
 FIN
 cat > "$tmp/bin/dpkg" <<'FIN'
@@ -99,7 +125,7 @@ echo "usermod $*" >> "$LLAMADAS"
 rm -f "$ESTADO/sin-grupo"
 FIN
 printf '#!/bin/sh\necho "sleep $*" >> "$CONSULTAS"\n' > "$tmp/bin/sleep"
-chmod +x "$tmp/bin/"* "$tmp/home/.devkit/bin/devkit"
+chmod +x "$tmp/bin/"* "$tmp/home/.devkit/bin/devkit" "$tmp/fuente/dotfiles/devkit/host/devkit.sh"
 apagado_b64="$(base64 < "$aqui/apagado.sh" | tr -d '\n')"
 
 fallos=0
@@ -304,10 +330,6 @@ printf '#!/bin/sh\nexit 2\n' > "$tmp/sin-usuario/getent"
 chmod +x "$tmp/sin-usuario/getent"
 falla_con_daemon "sin usuario" "$tmp/sin-usuario:$tmp/bin:$PATH" 'no existe el usuario'
 
-mv "$tmp/home/.devkit/bin/devkit" "$tmp/devkit"
-falla_con_daemon "sin proyecto" "$tmp/bin:$PATH" 'instala el proyecto'
-mv "$tmp/devkit" "$tmp/home/.devkit/bin/devkit"
-
 # Sin Docker instalado: un PATH con solo lo que startup.sh usa y sin `apt-get`.
 # Falla al instalar, así que prueba también que daemon.json se escribe antes.
 mkdir -p "$tmp/sin-docker"
@@ -448,6 +470,126 @@ caso "instalado a mano tras un fallo: no llama a apt-get" "" 0 "$auditar
 $levantar"
 comprobar "instalado a mano tras un fallo: quita la marca" test ! -e "$marca"
 vm_nueva
+
+# Instalación del proyecto (DEVKIT-529).
+marca_p="$raiz/var/lib/devkit-proyecto-p.pendiente"
+bajar="curl -fsSL --max-time 60 https://raw.githubusercontent.com/byroncz/dotfiles/main/new-project.sh"
+etiqueta="curl -fsSL https://github.com/byroncz/dotfiles/archive/refs/tags/v1.2.3.tar.gz"
+rama="curl -fsSL https://github.com/byroncz/dotfiles/archive/refs/heads/main.tar.gz"
+instalar_p="$bajar
+$etiqueta
+$levantar"
+sin_proyecto() { rm -rf "$tmp/home/.devkit" "$marca_p"; : > "$CONSULTAS"; }
+como_usuario() {  # como_usuario <argumentos de new-project.sh>
+  grep -qx "runuser -u dev -- env HOME=$tmp/home sh -s -- $1" "$CONSULTAS"
+}
+repo_declarado() {  # repo_declarado <archivo>
+  [ "$(grep '^DEVKIT_REPO=' "$1")" = "DEVKIT_REPO=$DEVKIT_REPO" ]
+}
+
+sin_proyecto
+caso "sin proyecto: instala la versión declarada y levanta" "" 0 "$instalar_p"
+comprobar "sin proyecto: corre como el usuario con --version" como_usuario 'p --version 1.2.3'
+comprobar "sin proyecto: devkit.env tiene el repositorio declarado" repo_declarado "$proyecto/devkit.env"
+comprobar "sin proyecto: ya lo tenía al levantar" repo_declarado "$ESTADO/repo-al-levantar"
+comprobar "sin proyecto: conserva el resto de devkit.env" grep -qx 'DEVKIT_PROJECT=p' "$proyecto/devkit.env"
+comprobar "sin proyecto: no deja la marca" test ! -e "$marca_p"
+
+sin_proyecto
+DEVKIT_VERSION=dev caso "dev: instala desde main" "" 0 "$bajar
+$rama
+$levantar"
+comprobar "dev: corre con --ref main" como_usuario 'p --ref main'
+comprobar "dev: devkit.env sigue main" grep -qx 'DEVKIT_REPO_REF=main' "$proyecto/devkit.env"
+comprobar "dev: devkit.env tiene el repositorio declarado" repo_declarado "$proyecto/devkit.env"
+
+# Ya instalado: ni descargas ni cambios, aunque Terraform declare otro repo.
+cp "$proyecto/devkit.env" "$tmp/antes"
+: > "$CONSULTAS"
+DEVKIT_REPO=https://github.com/acme/nuevo.git \
+  caso "ya instalado: no descarga nada" "" 0 "$levantar"
+comprobar "ya instalado: devkit.env queda igual" cmp "$tmp/antes" "$proyecto/devkit.env"
+no_instala() { ! grep -q ' sh -s ' "$CONSULTAS"; }
+comprobar "ya instalado: no llama a new-project.sh" no_instala
+
+# Falta una pieza: reinstala, y el `devkit.env` que ya estaba no se toca.
+for pieza in "$proyecto/compose.yaml" "$tmp/home/.devkit/bin/devkit"; do
+  rm "$pieza"
+  caso "sin ${pieza##*/}: reinstala" "" 0 "$instalar_p"
+  comprobar "sin ${pieza##*/}: devkit.env queda igual" cmp "$tmp/antes" "$proyecto/devkit.env"
+done
+rm "$proyecto/devkit.env"
+caso "sin devkit.env: reinstala" "" 0 "$instalar_p"
+comprobar "sin devkit.env: nace con el repositorio declarado" repo_declarado "$proyecto/devkit.env"
+
+falla_proyecto() {  # falla_proyecto <nombre> <paso>; las variables van antes
+  : > "$tmp/llamadas"
+  if PATH="$tmp/bin:$PATH" LLAMADAS="$tmp/llamadas" EXISTEN="" DEVKIT_USER=dev \
+       DEVKIT_PROJECT=p DEVKIT_RAIZ="$raiz" DEVKIT_APAGADO_B64="$apagado_b64" \
+       bash "$aqui/startup.sh" >"$tmp/salida" 2>&1; then
+    echo "FALLA $1: debía salir con error"; fallos=1; return
+  fi
+  comprobar "$1: dice qué paso falló" \
+    grep -q "^devkit-startup: no se pudo instalar el proyecto p, falló al $2" "$tmp/salida"
+  sin_levantar() { ! grep -q '^devkit up' "$tmp/llamadas"; }
+  comprobar "$1: no levanta" sin_levantar
+}
+
+sin_proyecto
+CURL_FALLA=1 falla_proyecto "falla la descarga del instalador" 'descargar new-project.sh'
+caso "falla la descarga del instalador: el reintento termina bien" "" 0 "$instalar_p"
+comprobar "falla la descarga del instalador: queda el repositorio" repo_declarado "$proyecto/devkit.env"
+
+sin_proyecto
+TARBALL_FALLA=1 falla_proyecto "falla new-project.sh" 'correr new-project.sh'
+caso "falla new-project.sh: el reintento termina bien" "" 0 "$instalar_p"
+comprobar "falla new-project.sh: queda el repositorio" repo_declarado "$proyecto/devkit.env"
+
+# Falla después de escribir `devkit.env` (`.env` es un directorio): están las
+# tres piezas y aun así el siguiente arranque termina el trabajo.
+sin_proyecto
+mkdir -p "$proyecto/.env"
+falla_proyecto "falla tras crear devkit.env" 'correr new-project.sh'
+comprobar "falla tras crear devkit.env: devkit.env ya existe" test -f "$proyecto/devkit.env"
+rmdir "$proyecto/.env"
+caso "falla tras crear devkit.env: el reintento termina bien" "" 0 "$instalar_p"
+comprobar "falla tras crear devkit.env: queda el repositorio" repo_declarado "$proyecto/devkit.env"
+comprobar "falla tras crear devkit.env: quita la marca" test ! -e "$marca_p"
+
+# Falló y alguien lo instaló a mano, con su propio repositorio: la marca se
+# quita sin descargar ni tocar nada.
+sin_proyecto
+CURL_FALLA=1 falla_proyecto "falla y se instala el proyecto a mano" 'descargar new-project.sh'
+PATH="$tmp/bin:$PATH" LLAMADAS="$tmp/llamadas" HOME="$tmp/home" \
+  sh "$INSTALADOR" p --version 1.2.3 >"$tmp/salida" 2>&1
+sed 's|^DEVKIT_REPO=.*|DEVKIT_REPO=https://github.com/acme/a-mano.git|' \
+  "$proyecto/devkit.env" > "$tmp/antes"
+cp "$tmp/antes" "$proyecto/devkit.env"
+: > "$CONSULTAS"
+caso "proyecto a mano tras un fallo: no descarga nada" "" 0 "$levantar"
+comprobar "proyecto a mano: devkit.env queda igual" cmp "$tmp/antes" "$proyecto/devkit.env"
+comprobar "proyecto a mano: no llama a new-project.sh" no_instala
+comprobar "proyecto a mano: quita la marca" test ! -e "$marca_p"
+
+# Corte entre el instalador y la escritura del repositorio: están todas las
+# piezas, pero `DEVKIT_REPO` sigue siendo el de ejemplo.
+ejemplo="$(grep '^DEVKIT_REPO=' "$aqui/../../devkit/devkit.env.example")"
+sed "s|^DEVKIT_REPO=.*|$ejemplo|" "$tmp/antes" > "$proyecto/devkit.env"
+: > "$marca_p"
+caso "corte antes de escribir el repositorio: reinstala" "" 0 "$instalar_p"
+comprobar "corte antes de escribir el repositorio: queda el declarado" \
+  repo_declarado "$proyecto/devkit.env"
+
+# Corte mientras se escribía `devkit.env`: quedó vacío y con la marca puesta.
+sin_proyecto
+mkdir -p "$proyecto"
+: > "$proyecto/devkit.env"
+: > "$marca_p"
+caso "devkit.env vacío con la marca: reinstala" "" 0 "$instalar_p"
+comprobar "devkit.env vacío: nace con el repositorio declarado" repo_declarado "$proyecto/devkit.env"
+comprobar "devkit.env vacío: nace completo" grep -qx 'DEVKIT_PROJECT=p' "$proyecto/devkit.env"
+comprobar "devkit.env vacío: quita la marca" test ! -e "$marca_p"
+comprobar "devkit.env vacío: no deja el temporal" test ! -e "$proyecto/devkit.env.tmp"
 
 rm -rf "$raiz/etc/docker"
 printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/systemctl"
