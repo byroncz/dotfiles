@@ -92,13 +92,17 @@
 #     ¿Se puede apagar la máquina? (DEVKIT-459). Responde con el código de
 #     salida y una sola línea con el porqué:
 #       0  ocioso: sin agentes vivos, sin cards En progreso ni en Revisión
-#          automática, y cola vacía. Una Épica En progreso no cuenta: cuentan
-#          sus hijas (DEVKIT-511).
-#       1  hay trabajo: un agente vivo, una card en vuelo sin agente (atascada)
-#          o una card en cola.
-#       2  no se pudo saber (Notion o `ps` no respondieron).
-#     Junta la detección de `--agentes-vivos` con `cola.sh --pendiente`; no
-#     mueve ninguna card. Desde fuera del contenedor se invoca así, leyendo
+#          automática, cola vacía y ningún PR por atender. Una Épica En
+#          progreso no cuenta: cuentan sus hijas (DEVKIT-511).
+#       1  hay trabajo: un agente vivo, una card en vuelo sin agente (atascada),
+#          una card en cola o un PR con una acción pendiente del bucle (cerrar,
+#          corregir, revisar...).
+#       2  no se pudo saber (Notion, GitHub o `ps` no respondieron).
+#     Junta la detección de `--agentes-vivos` con `watch.sh --pendiente`, la
+#     misma pregunta que hace el vigilante que enciende la VM: lo que la
+#     enciende no la deja apagarse (DEVKIT-533). Sin GH_TOKEN o sin .git el
+#     bucle no mira los PRs y la pregunta es `cola.sh --pendiente`. No mueve
+#     ninguna card. Desde fuera del contenedor se invoca así, leyendo
 #     /run/devkit/env para que en modo dev corra la versión del workspace:
 #
 #       docker exec "devkit-<proyecto>" sh -c '. /run/devkit/env 2>/dev/null; "${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/devkit-run.sh" --ocioso'
@@ -318,6 +322,7 @@ GH_BIN="${DEVKIT_GH_BIN:-gh}"
 # La siguiente card por la estrategia fija de la cola (DEVKIT-119). Sustituible
 # por un doble en la autoprueba, mismo motivo que NOTION_BIN.
 COLA_BIN="${DEVKIT_COLA_BIN:-$HERE/cola.sh}"
+WATCH_BIN="${DEVKIT_WATCH_BIN:-$HERE/watch.sh}"
 # El worker (`nohup ... &`) nace en el mismo grupo de proceso que este script
 # (comprobado: sin `set -m`, un `&` no crea grupo propio), así que una señal
 # real de la terminal -Ctrl-C- lo alcanzaría igual que a este proceso, aunque
@@ -3154,9 +3159,10 @@ agentes_vivos() {
 
 # `devkit-run --ocioso` (DEVKIT-459, ver la cabecera). Los agentes van primero:
 # es local, y así "atascada" solo se dice de una card sin ningún agente vivo.
-# Solo un `nada` explícito de cola.sh sale con 0.
+# Solo un `nada` explícito sale con 0.
 ocioso() {
-  local filas salida rc pid clave paso tipo estado vuelo="" cola=""
+  local filas salida rc pid clave paso tipo estado vuelo="" cola="" prs="" que
+  local -a pregunta=(bash "$WATCH_BIN")  # watch.sh no es ejecutable
   if ! filas=$(filas_agentes_vivos); then
     echo "no sé si hay trabajo: no pude listar los procesos"
     return 2
@@ -3169,7 +3175,10 @@ ocioso() {
     echo "hay trabajo: agente vivo: $salida"
     return 1
   fi
-  salida=$("$COLA_BIN" --pendiente 2>&1); rc=$?
+  # La misma condición que `hay_github` en watch.sh. Sin ella `watch.sh
+  # --pendiente` sale con 1, y un proyecto sin GitHub no se apagaría nunca.
+  [ -n "${GH_TOKEN:-}" ] && [ -d "$WS/.git" ] || pregunta=("$COLA_BIN")
+  salida=$("${pregunta[@]}" --pendiente 2>&1); rc=$?
   if [ "$rc" -eq 0 ]; then
     if [ "$salida" = nada ]; then
       echo "ocioso: sin agentes vivos, sin cards en vuelo y cola vacía"
@@ -3179,6 +3188,17 @@ ocioso() {
       case "$tipo" in
         vuelo) vuelo="$vuelo${vuelo:+, }$clave está en $estado" ;;
         cola) cola="$clave ($estado)" ;;
+        pr) # el tercer campo es "<acción> #<número>"
+          case "${estado% *}" in
+            cerrar) que="por cerrar" ;;
+            fix|fix-humano) que="por corregir" ;;
+            mezclar) que="por mezclar con main" ;;
+            revisar) que="por revisar" ;;
+            documentar) que="por documentar" ;;
+            bloquear) que="por bloquear" ;;
+            *) que="con ${estado% *} pendiente" ;;
+          esac
+          prs="$prs${prs:+, }PR ${estado##* } de $clave $que" ;;
       esac
     done <<<"$salida"
     if [ -n "$vuelo" ]; then
@@ -3189,8 +3209,12 @@ ocioso() {
       echo "hay trabajo: en cola $cola"
       return 1
     fi
+    if [ -n "$prs" ]; then
+      echo "hay trabajo: $prs"
+      return 1
+    fi
   fi
-  echo "no sé si hay trabajo (cola.sh rc=$rc): $(printf '%s' "$salida" | tr '\n\t' '  ')"
+  echo "no sé si hay trabajo (${pregunta[-1]##*/} rc=$rc): $(printf '%s' "$salida" | tr '\n\t' '  ')"
   return 2
 }
 
@@ -11373,6 +11397,100 @@ FIN
   check "--ocioso: cola.sh sin respuesta (salida vacía) sale 2" 2 "$oc_rc"
   oc_correr DEVKIT_PS_BIN=/bin/false
   check "--ocioso: si ps falla sale 2" 2 "$oc_rc"
+
+  # DEVKIT-533: con GitHub, la pregunta es `watch.sh --pendiente`. watch.sh y
+  # cola.sh reales; el doble de `gh` aplica el `--jq` de watch.sh sobre JSON.
+  mkdir -p "$oc/gh-ws/.devkit" "$oc/gh-ws/.git" "$oc/bin"
+  cp "$oc/ws/.devkit/devkit.toml" "$oc/gh-ws/.devkit/"
+  cat >"$oc/bin/gh" <<'FIN'
+#!/usr/bin/env bash
+echo "$1 $2" >>"$OC_DIR/gh-llamadas"
+[ ! -f "$OC_DIR/falla-gh" ] || exit 1
+case "$1 $2" in
+  "api user") echo bot ;;
+  "pr list") case "$*" in
+      *"--state merged"*)
+        if [ -f "$OC_DIR/mergeado" ]; then
+          printf '[{"number":207,"title":"DEVKIT-500 x","url":"u","mergedAt":"%s"}]' "$(date -u +%FT%TZ)"
+        else echo '[]'; fi | jq -r "${@: -1}" ;;
+      *)
+        if [ -f "$OC_DIR/pr-view.json" ]; then
+          echo '[{"number":208,"title":"DEVKIT-501 y","url":"u","isDraft":false}]'
+        else echo '[]'; fi | jq -r "${@: -1}" ;;
+    esac ;;
+  "pr view") cat "$OC_DIR/pr-view.json" 2>/dev/null || echo '{"comments":[]}' ;;
+  *) exit 1 ;;
+esac
+FIN
+  chmod +x "$oc/bin/gh"
+  oc_gh() {  # oc_gh [VAR=valor...]; como oc_correr, con GitHub a la vista
+    rm -f "$oc/gh-llamadas"
+    oc_correr PATH="$oc/bin:$PATH" GH_TOKEN=x DEVKIT_WS="$oc/gh-ws" DEVKIT_WATCH_BOT= \
+      DEVKIT_WATCH_BIN="$HERE/watch.sh" DEVKIT_WATCH_MAX_CYCLES=3 "$@"
+  }
+
+  oc_limpiar; rm -f "$oc/mergeado"; oc_gh
+  check "--ocioso: sin trabajo en Notion ni PRs sale 0" "0 $oc_nada" "$oc_rc $oc_salida"
+  check "--ocioso: y para decirlo miró los PRs" 2 "$(grep -c '^pr list' "$oc/gh-llamadas")"
+
+  : >"$oc/mergeado"; oc_gh
+  check "--ocioso: PR mergeado sin cerrar sale 1 y lo nombra" \
+    "1 hay trabajo: PR #207 de DEVKIT-500 por cerrar" "$oc_rc $oc_salida"
+
+  : >"$oc/falla-gh"; oc_gh
+  check "--ocioso: si GitHub no responde sale 2" 2 "$oc_rc"
+  rm -f "$oc/falla-gh"
+
+  oc_limpiar; echo "$oc_suelta" >"$oc/sueltas.json"; oc_gh
+  check "--ocioso: con GitHub, la cola responde igual" \
+    "1 hay trabajo: en cola DEVKIT-90 (Lista)" "$oc_rc $oc_salida"
+  oc_limpiar; echo '[{"clave":"DEVKIT-70","estado":"En progreso"}]' >"$oc/activas.json"; oc_gh
+  check "--ocioso: con GitHub, la card en vuelo responde igual" \
+    "1 hay trabajo atascado, sin agente vivo: DEVKIT-70 está en En progreso" "$oc_rc $oc_salida"
+
+  : >"$oc/watch-mudo"; echo "exit 1" >"$oc/watch-falla"
+  oc_limpiar; oc_gh DEVKIT_WATCH_BIN="$oc/watch-mudo"
+  check "--ocioso: watch.sh sin respuesta (salida vacía) sale 2" 2 "$oc_rc"
+  oc_gh DEVKIT_WATCH_BIN="$oc/watch-falla"
+  check "--ocioso: si watch.sh falla sale 2" 2 "$oc_rc"
+
+  # Sin GH_TOKEN el bucle no mira los PRs: responde Notion, como antes.
+  : >"$oc/mergeado"; oc_gh GH_TOKEN=
+  check "--ocioso: sin GH_TOKEN no mira los PRs y sale 0" "0 $oc_nada:" \
+    "$oc_rc $oc_salida:$(cat "$oc/gh-llamadas" 2>/dev/null)"
+
+  # Un PR abierto y una acción de `decide` por caso: la fija el JSON de
+  # `gh pr view`. El head vigente es siempre `abc4`.
+  oc_rev() {  # oc_rev <sha> <veredicto> <hora>
+    printf '{"author":{"login":"bot"},"state":"COMMENTED","submittedAt":"2026-01-01T%s:00Z","body":"<!-- devkit-review sha=%s verdict=%s -->"}' "$3" "$1" "$2"
+  }
+  oc_com() {  # oc_com <login> <hora> <texto>
+    printf '{"author":{"login":"%s"},"createdAt":"2026-01-01T%s:00Z","body":"%s"}' "$1" "$2" "$3"
+  }
+  oc_pr() {  # oc_pr <acción> <texto> <reviews> <comments> [mergeable]
+    oc_limpiar
+    printf '{"headRefOid":"abc4","mergeable":"%s","reviews":[%s],"comments":[%s]}' \
+      "${5:-MERGEABLE}" "$3" "$4" >"$oc/pr-view.json"
+    oc_gh
+    check "--ocioso: PR abierto en $1 sale 1 y lo nombra" \
+      "1 hay trabajo: PR #208 de DEVKIT-501 $2" "$oc_rc $oc_salida"
+  }
+  rm -f "$oc/mergeado"
+  oc_pr revisar "por revisar" "" ""
+  oc_pr fix "por corregir" "$(oc_rev abc4 CAMBIOS 01:00)" ""
+  oc_pr fix-humano "por corregir" "$(oc_rev abc4 OK 01:00)" "$(oc_com humano 02:00 cambia)"
+  oc_pr mezclar "por mezclar con main" "" "" CONFLICTING
+  oc_pr documentar "por documentar" "$(oc_rev abc4 OK 01:00)" ""
+  # Tres ciclos respondidos y otro CAMBIOS sobre el head vigente.
+  oc_pr bloquear "por bloquear" \
+    "$(oc_rev abc1 CAMBIOS 01:00),$(oc_rev abc2 CAMBIOS 03:00),$(oc_rev abc3 CAMBIOS 05:00),$(oc_rev abc4 CAMBIOS 07:00)" \
+    "$(oc_com bot 02:00 '<!-- devkit-fix sha=abc2 review=abc1 -->'),$(oc_com bot 04:00 '<!-- devkit-fix sha=abc3 review=abc2 -->'),$(oc_com bot 06:00 '<!-- devkit-fix sha=abc4 review=abc3 -->')"
+
+  # El respaldo del `case`: una acción sin texto propio, que `decide` no tiene.
+  printf '%s\n' "printf 'pr\tDEVKIT-501\tnueva #208\n'" >"$oc/watch-nueva"
+  oc_limpiar; oc_gh DEVKIT_WATCH_BIN="$oc/watch-nueva"
+  check "--ocioso: PR con una acción sin texto propio sale 1 y la nombra" \
+    "1 hay trabajo: PR #208 de DEVKIT-501 con nueva pendiente" "$oc_rc $oc_salida"
 
   # DEVKIT-81 H1: el aviso de duplicado también debe encontrar el log de una
   # línea "lanzando" del formato viejo, sin modelo/esfuerzo/ronda, que puede
