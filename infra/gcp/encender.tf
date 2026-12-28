@@ -53,6 +53,15 @@ resource "google_compute_instance_iam_member" "arrancar_vm" {
   instance_name = google_compute_instance.devkit.name
   role          = google_project_iam_custom_role.arrancar_vm.name
   member        = local.github_principal
+
+  # El permiso es una política de IAM de la instancia y se borra con ella. Al
+  # recrear la VM, `zone` e `instance_name` no cambian, así que Terraform no lo
+  # tocaría y el vigilante quedaría sin permiso hasta un segundo apply.
+  # `instance_id` solo cambia cuando la instancia se reemplaza: un cambio en
+  # sitio (por ejemplo de startup.sh) no recrea el permiso.
+  lifecycle {
+    replace_triggered_by = [google_compute_instance.devkit.instance_id]
+  }
 }
 
 # `gcloud` espera a que la operación de arranque termine, y las operaciones no

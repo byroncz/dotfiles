@@ -105,6 +105,18 @@ resource "google_compute_instance" "devkit" {
   # apply la detiene, la actualiza (sin recrear el disco) y la vuelve a encender.
   allow_stopping_for_update = true
 
+  # Spot cuesta menos, pero GCP puede expulsar la VM en cualquier momento. Con
+  # STOP la expulsión la apaga y conserva el disco, y el vigilante la vuelve a
+  # encender. Todo el bloque sale de var.provisioning_model: GCP no admite
+  # reinicio automático ni migración en una VM Spot.
+  scheduling {
+    provisioning_model          = var.provisioning_model
+    preemptible                 = var.provisioning_model == "SPOT"
+    automatic_restart           = var.provisioning_model != "SPOT"
+    on_host_maintenance         = var.provisioning_model == "SPOT" ? "TERMINATE" : "MIGRATE"
+    instance_termination_action = var.provisioning_model == "SPOT" ? "STOP" : null
+  }
+
   service_account {
     email = google_service_account.devkit.email
     # Segundo límite, además del rol: el token de la VM solo sirve para Storage.

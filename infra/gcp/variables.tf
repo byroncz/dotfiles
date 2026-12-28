@@ -58,6 +58,17 @@ variable "machine_type" {
   default     = "c4a-standard-2"
 }
 
+variable "provisioning_model" {
+  description = "Modelo de aprovisionamiento de la VM: SPOT (más barata, GCP puede expulsarla) o STANDARD."
+  type        = string
+  default     = "SPOT"
+
+  validation {
+    condition     = contains(["SPOT", "STANDARD"], var.provisioning_model)
+    error_message = "provisioning_model debe ser SPOT o STANDARD."
+  }
+}
+
 variable "boot_image" {
   description = "Imagen de arranque. Debe ser ARM64 si la máquina lo es."
   type        = string
@@ -67,7 +78,7 @@ variable "boot_image" {
 variable "boot_disk_size_gb" {
   description = "Tamaño del disco de arranque, en GB."
   type        = number
-  default     = 50
+  default     = 15
 }
 
 variable "boot_disk_type" {
