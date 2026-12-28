@@ -83,15 +83,16 @@ siguiente merge o un encendido a mano (el 2026-12-28 no corría: DEVKIT-548).
 
 Ten a mano el token de Bitwarden y [desactiva el
 vigilante](#desactivarlo-y-reactivarlo) (`gh workflow disable`); si abandonas,
-reactívalo. Si la VM está en `TERMINATED` no hay nada corriendo:
+reactívalo y, en la VM, corre `dr --reanudar`. Si la VM está en `TERMINATED` no
+hay nada corriendo:
 [enciéndela](#ciclo-de-ahorro-apagar-y-encender) para respaldar y [entra por
 SSH](#entrar-por-iap):
 
 ```sh
 sudo systemctl stop devkit-apagado.timer   # vuelve en el siguiente arranque
 dr() { docker exec devkit-devkit sh -c '. /run/devkit/env 2>/dev/null; "${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/devkit-run.sh" "$@"' sh "$@"; }
-dr --alto                       # el bucle no toma nada más
-dr --agentes-vivos              # esperado: sin agentes vivos (si hay, espera)
+dr --pausa                      # termina lo que está en curso; no toma cards nuevas
+dr --agentes-vivos              # esperado: sin agentes vivos (si hay, espera y repite)
 ~/.devkit/bin/devkit ls         # esperado: solo devkit
 ```
 
