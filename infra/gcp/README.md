@@ -246,8 +246,11 @@ up` o `devkit recreate` a mano. `/workspace` es un volumen y sobrevive aunque
 pushea antes los cambios que quieras aplicar.
 
 El script que corre la VM está en sus metadatos, no en el disco: un cambio en
-`startup.sh` o `apagado.sh` llega con `terraform apply`, que actualiza la VM sin
-recrearla, y se instala en el siguiente arranque.
+`startup.sh` o `apagado.sh` llega con `terraform apply` y se instala en el
+siguiente arranque. **No corras ese `apply` sin más:** desde DEVKIT-541 y hasta
+que la VM se haya recreado (la de `devkit-dcz`, en DEVKIT-546), cualquier
+`apply`, en toda VM desplegada desde este módulo, reemplaza la instancia y
+**borra su disco**. El procedimiento está en DEVKIT-544.
 
 Si tras unos minutos los contenedores no aparecen, mira el log desde la VM:
 
@@ -676,11 +679,15 @@ esta cuenta.
 
 ### Aplicarlo a una VM que ya existe
 
-`terraform apply` **apaga la VM** para ponerle la cuenta de servicio y la vuelve a
-encender (el disco no se toca): hazlo sin agentes en curso. Habilita antes la API
-(`gcloud services enable iam.googleapis.com`). Después, dentro de la VM,
-reconstruye los contenedores para que el proxy y la imagen traigan el cambio:
-`devkit recreate devkit`.
+**Cuidado:** desde DEVKIT-541 y hasta que la VM se haya recreado (la de
+`devkit-dcz`, en DEVKIT-546), cualquier `terraform apply`, en toda VM desplegada
+desde este módulo, reemplaza la instancia y **borra su disco**. El procedimiento
+está en DEVKIT-544.
+
+El `apply` le pone la cuenta de servicio a la VM: hazlo sin agentes en curso.
+Habilita antes la API (`gcloud services enable iam.googleapis.com`). Después,
+dentro de la VM, reconstruye los contenedores para que el proxy y la imagen
+traigan el cambio: `devkit recreate devkit`.
 
 ### Recuperar una versión anterior
 
