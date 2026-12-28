@@ -238,7 +238,53 @@ case " $(id -nG "$DEVKIT_USER") " in
     fallar "no se pudo agregar a $DEVKIT_USER al grupo docker" ;;
 esac
 devkit="$home/.devkit/bin/devkit"
-[ -x "$devkit" ] || fallar "no existe $devkit; instala el proyecto con new-project.sh"
+
+# Proyecto devkit (DEVKIT-529): si falta, se instala con lo que declara
+# Terraform. La marca queda desde que este script va a crear `devkit.env` hasta
+# que le pone el repositorio: sin ella, un corte entre ambos pasos dejaría el de
+# ejemplo para siempre. Un `devkit.env` que ya estaba es del humano.
+proyecto="$home/.devkit/$DEVKIT_PROJECT"
+marca_proyecto="${DEVKIT_RAIZ:-}/var/lib/devkit-proyecto-$DEVKIT_PROJECT.pendiente"
+
+# `devkit.env` es de lo último que escribe el instalador: que exista solo el
+# directorio no dice que haya terminado.
+archivos_del_proyecto() {
+  [ -f "$proyecto/devkit.env" ] && [ -f "$proyecto/compose.yaml" ] && [ -x "$devkit" ]
+}
+
+fallar_proyecto() {
+  fallar "no se pudo instalar el proyecto $DEVKIT_PROJECT, falló al $1; el próximo arranque reintenta"
+}
+
+instalar_proyecto() {
+  local url=https://raw.githubusercontent.com/byroncz/dotfiles/main/new-project.sh
+  local origen=(--version "$DEVKIT_VERSION")
+  local instalador
+  [ "$DEVKIT_VERSION" != dev ] || origen=(--ref main)
+
+  if [ ! -f "$proyecto/devkit.env" ]; then
+    mkdir -p "${marca_proyecto%/*}" && : > "$marca_proyecto" ||
+      fallar_proyecto "anotar la instalación pendiente"
+  fi
+  # A una variable y no `curl | sh`: el pipe ocultaría una descarga fallida.
+  instalador="$(curl -fsSL --max-time 60 "$url")" ||
+    fallar_proyecto "descargar new-project.sh"
+  printf '%s\n' "$instalador" |
+    runuser -u "$DEVKIT_USER" -- env HOME="$home" \
+      sh -s -- "$DEVKIT_PROJECT" "${origen[@]}" &&
+    archivos_del_proyecto || fallar_proyecto "correr new-project.sh"
+
+  [ -e "$marca_proyecto" ] || return 0
+  # Como el usuario, dueño del archivo. La URL va como argumento: dentro de un
+  # `sed`, sus caracteres se leerían como parte de la expresión.
+  runuser -u "$DEVKIT_USER" -- sh -c '
+    resto="$(grep -v "^DEVKIT_REPO=" "$1")" || exit 1
+    printf "%s\n" "$resto" "DEVKIT_REPO=$2" > "$1"' \
+    sh "$proyecto/devkit.env" "$DEVKIT_REPO" ||
+    fallar_proyecto "escribir DEVKIT_REPO en devkit.env"
+  rm -f "$marca_proyecto"
+}
+[ ! -e "$marca_proyecto" ] && archivos_del_proyecto || instalar_proyecto
 
 # El agente invitado puede lanzar este script antes de que Docker termine de
 # arrancar.
