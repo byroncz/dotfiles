@@ -41,7 +41,193 @@ cuenta de facturación).
 **Desde DEVKIT-541 y hasta que la VM se haya recreado (la de `devkit-dcz`, en
 DEVKIT-546), cualquier `terraform apply`, en toda VM desplegada desde este
 módulo, reemplaza la instancia y borra su disco.** El procedimiento está en
-DEVKIT-544.
+[Recrear la VM](#recrear-la-vm).
+
+## Recrear la VM
+
+El plan real (2026-12-28, `main` en `8a27b51`) reemplaza la instancia, con su
+disco de arranque, y el permiso del vigilante (`arrancar_vm`); nada más. Sigue
+los pasos en orden, en una sola pasada. En Cloud Shell, define:
+
+```sh
+VM='--project=devkit-dcz --zone=northamerica-south1-a'
+```
+
+### Qué vive solo en el disco de arranque
+
+| Qué y dónde | Lo crea | Al recrear |
+|---|---|---|
+| `/workspace` (volumen `workspace-devkit`): cambios sin commit, ramas sin push, stashes, `sandbox.local/`, `*.local`, `.devkit/costos.log` | `compose.yaml`, `entrypoint.sh` | **Respaldar**; solo lo pusheado se regenera |
+| `~/.claude` (volumen `claude-devkit`): `.credentials.json`, `.claude.json` | Claude Code | **Ya respaldados** en el [bucket](#respaldo-de-las-credenciales-de-claude) |
+| Resto de ese volumen: memoria de los agentes y transcripciones (`projects/`), `history.jsonl` | Claude Code | **Respaldar** |
+| `/commandhistory` (volumen `history-devkit`): historial de la shell | `Dockerfile` | **Respaldar** |
+| `~/.devkit/devkit/devkit.env`: identidad de git | `new-project.sh` | **Respaldar**: nace con valores de ejemplo |
+| `~/.devkit/bws-token` | tú | No se copia: ten el token o genera otro en Bitwarden |
+| `/etc/default/devkit-apagado`, `/etc/docker/daemon.json` | `startup.sh` | Se regeneran; **respaldar** lo que hayas editado |
+| Otros proyectos de `~/.devkit/` y sus volúmenes | `new-project.sh` | **Respaldar**: el arranque solo instala `devkit` |
+| Lo que dejaste a mano en tu carpeta del host | tú | **Respaldar** |
+| Resto de `~/.devkit/`, temporizador, Docker, imágenes, logs | `new-project.sh`, `startup.sh` | Se regeneran (los logs, vacíos) |
+
+### 1. Comprobar
+
+```sh
+# El cron del vigilante corre solo: debe haber `success` de la última hora.
+gh run list -R byroncz/dotfiles --workflow encender-vm.yml --event schedule -L 5
+# Expulsiones de Spot: cada preemptionRate debe ser 0.0.
+gcloud beta compute advice capacity-history $VM --machine-type=c4a-standard-2 \
+  --provisioning-model=SPOT --types=PREEMPTION,PRICE
+```
+
+Si falla alguna, no sigas: sin cron, una Spot expulsada no vuelve hasta el
+siguiente merge o un encendido a mano (el 2026-12-28 no corría: DEVKIT-548).
+
+Ten a mano el token de Bitwarden y [desactiva el
+vigilante](#desactivarlo-y-reactivarlo) (`gh workflow disable`); si abandonas,
+reactívalo. Si la VM está en `TERMINATED` no hay nada corriendo:
+[enciéndela](#ciclo-de-ahorro-apagar-y-encender) para respaldar y [entra por
+SSH](#entrar-por-iap):
+
+```sh
+sudo systemctl stop devkit-apagado.timer   # vuelve en el siguiente arranque
+dr() { docker exec devkit-devkit sh -c '. /run/devkit/env 2>/dev/null; "${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/devkit-run.sh" "$@"' sh "$@"; }
+dr --alto                       # el bucle no toma nada más
+dr --agentes-vivos              # esperado: sin agentes vivos (si hay, espera)
+~/.devkit/bin/devkit ls         # esperado: solo devkit
+```
+
+En Notion no debe quedar ninguna Tarea en `En progreso` ni en `Revisión
+automática`, salvo la de esta recreación. Si `ls` muestra más proyectos, respalda
+también sus volúmenes y su `devkit.env`.
+
+### 2. Respaldar
+
+En la VM. El primer comando pone al día el bucket: debe decir `subido` dos veces.
+
+```sh
+docker exec devkit-devkit sh -c '. /run/devkit/env 2>/dev/null; bash "${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/claude-respaldo.sh" subir'
+~/.devkit/bin/devkit stop devkit
+mkdir -p -m 700 ~/respaldo && cd ~/respaldo
+v=/var/lib/docker/volumes
+sudo tar -C $v/workspace-devkit/_data -czf workspace.tgz .
+sudo tar -C $v/claude-devkit/_data -czf claude.tgz .
+sudo tar -C $v/history-devkit/_data -czf history.tgz .
+cp ~/.devkit/devkit/devkit.env devkit.env
+cp /etc/default/devkit-apagado apagado.conf
+cp /etc/docker/daemon.json daemon.json
+sudo tar -C "$HOME" --exclude=./respaldo --exclude=./.devkit -czf home.tgz .
+sudo chown "$USER" ./*.tgz && chmod 600 ./*
+```
+
+En Cloud Shell, saca la copia, comprueba que se lee (cuatro `ok`) y, como red de
+seguridad para lo que el inventario no vea, toma una instantánea del disco:
+
+```sh
+gcloud compute scp --recurse devkit:respaldo ~/ $VM --tunnel-through-iap
+for f in ~/respaldo/*.tgz; do tar -tzf "$f" >/dev/null && echo "ok $f"; done
+gcloud compute instances stop devkit $VM
+gcloud compute disks snapshot devkit $VM --snapshot-names=devkit-antes-de-recrear
+gcloud compute snapshots describe devkit-antes-de-recrear --project=devkit-dcz \
+  --format='value(status,storageBytes)'     # esperado: READY y su tamaño
+```
+
+La instantánea cobra por `storageBytes`, no por los 50 GB: como referencia, 0,05
+a 0,065 USD por GB al mes (menos de 1 USD con 10 GB); confírmalo en la [página de
+precios](https://cloud.google.com/compute/disks-image-pricing).
+
+### 3. Un solo `apply`: Spot y 15 GB juntos
+
+Desde `infra/gcp/`, con `main` al día, las [tres variables](#vm-de-devkit-en-gcp)
+definidas y `terraform init` hecho:
+
+```sh
+terraform plan -out=/tmp/recrear.tfplan -var="project_id=devkit-dcz"
+terraform show -no-color /tmp/recrear.tfplan |
+  grep -E '^  # |forces replacement|~ size |^Plan:'
+```
+
+Debe decir esto (salvo el espaciado), sin más recursos:
+
+```text
+# google_compute_instance.devkit must be replaced
+~ preemptible = false -> true # forces replacement
+~ provisioning_model = "STANDARD" -> "SPOT" # forces replacement
+~ size = 50 -> 15
+# google_compute_instance_iam_member.arrancar_vm will be replaced due to changes in replace_triggered_by
+Plan: 2 to add, 0 to change, 2 to destroy.
+```
+
+**Si dice otra cosa, no apliques.** Si coincide:
+`terraform apply /tmp/recrear.tfplan`.
+
+**Si borra la VM y no puede crear la Spot** por falta de capacidad en la zona,
+repítelo en estándar; debe proponer `2 to add, 0 to change, 0 to destroy`:
+
+```sh
+terraform apply -var="project_id=devkit-dcz" -var="provisioning_model=STANDARD"
+```
+
+Desde ahí **todo `apply` lleva ese `-var`**: sin él, vuelve a borrar el disco.
+
+### 4. Restaurar y poner el token
+
+Espera a que termine [el primer arranque](#el-primer-arranque). Si [la cuenta
+aún no existe](#si-la-cuenta-aún-no-existe), repite el arranque como dice ahí,
+pero **sin escribir todavía el token**, para que el bucle no corra antes de
+restaurar. Luego, en Cloud Shell:
+
+```sh
+gcloud compute scp --recurse ~/respaldo devkit:. $VM --tunnel-through-iap
+```
+
+En la VM (entra de nuevo si la sesión es anterior al fin del arranque):
+
+```sh
+~/.devkit/bin/devkit stop devkit
+cd ~/respaldo; v=/var/lib/docker/volumes
+sudo find $v/workspace-devkit/_data -mindepth 1 -delete   # borra el clon recién hecho
+sudo tar -C $v/workspace-devkit/_data -xzpf workspace.tgz
+sudo tar -C $v/claude-devkit/_data -xzpf claude.tgz
+sudo tar -C $v/history-devkit/_data -xzpf history.tgz
+cp devkit.env ~/.devkit/devkit/devkit.env
+sudo cp apagado.conf /etc/default/devkit-apagado
+mkdir -p ~/anterior && tar -C ~/anterior -xzf home.tgz    # copia de ahí lo que falte
+# Solo si habías editado daemon.json:
+# sudo cp daemon.json /etc/docker/daemon.json && sudo systemctl restart docker
+```
+
+Sigue [el paso manual del token](#el-paso-manual-el-token-de-bitwarden),
+incluido el `recreate`: este repositorio declara `domains`.
+
+### 5. Comprobar
+
+```sh
+# En Cloud Shell
+gcloud compute instances describe devkit $VM \
+  --format='value(scheduling.provisioningModel)'                    # SPOT
+gcloud compute disks describe devkit $VM --format='value(sizeGb)'   # 15
+gcloud compute instances get-iam-policy devkit $VM \
+  --format='value(bindings.role)'   # projects/devkit-dcz/roles/devkitArrancarVm
+gh workflow enable encender-vm -R byroncz/dotfiles
+gh workflow run encender-vm -R byroncz/dotfiles
+# En su log: no enciendo: devkit está en RUNNING
+
+# En la VM
+systemctl is-active devkit-apagado.timer                  # active
+docker exec devkit-devkit git config --global user.name   # tu identidad
+docker exec devkit-devkit git -C /workspace status -sb    # tu rama y tus cambios
+docker exec devkit-devkit ls /home/dev/.claude/projects/-workspace/memory   # MEMORY.md
+```
+
+Si falta un archivo, sácalo de la instantánea: `gcloud compute disks create
+rescate $VM --type=hyperdisk-balanced --source-snapshot=devkit-antes-de-recrear`,
+`gcloud compute instances attach-disk devkit $VM --disk=rescate
+--device-name=rescate` y, en la VM, `sudo mount -o ro
+/dev/disk/by-id/google-rescate-part1 /mnt`. Después desmóntalo, `detach-disk` y
+`disks delete`.
+
+Tras una semana de uso normal, borra las copias, que incluyen credenciales:
+`gcloud compute snapshots delete devkit-antes-de-recrear --project=devkit-dcz`
+y `rm -rf ~/respaldo ~/anterior` donde existan.
 
 ## Desplegar desde cero
 
@@ -257,7 +443,7 @@ El script que corre la VM está en sus metadatos, no en el disco: un cambio en
 siguiente arranque. **No corras ese `apply` sin más:** desde DEVKIT-541 y hasta
 que la VM se haya recreado (la de `devkit-dcz`, en DEVKIT-546), cualquier
 `apply`, en toda VM desplegada desde este módulo, reemplaza la instancia y
-**borra su disco**. El procedimiento está en DEVKIT-544.
+**borra su disco**. El procedimiento está en [Recrear la VM](#recrear-la-vm).
 
 Si tras unos minutos los contenedores no aparecen, mira el log desde la VM:
 
@@ -696,7 +882,7 @@ esta cuenta.
 **Cuidado:** desde DEVKIT-541 y hasta que la VM se haya recreado (la de
 `devkit-dcz`, en DEVKIT-546), cualquier `terraform apply`, en toda VM desplegada
 desde este módulo, reemplaza la instancia y **borra su disco**. El procedimiento
-está en DEVKIT-544.
+está en [Recrear la VM](#recrear-la-vm).
 
 El `apply` le pone la cuenta de servicio a la VM: hazlo sin agentes en curso.
 Habilita antes la API (`gcloud services enable iam.googleapis.com`). Después,
