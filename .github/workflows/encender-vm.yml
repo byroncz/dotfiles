@@ -1,24 +1,35 @@
-# Enciende la VM de devkit al mergear un PR a main (DEVKIT-475): con la VM
-# apagada nadie corre task-close.sh. Permisos, puesta en marcha y revocación en
-# infra/gcp/README.md.
+# Corre el vigilante de la VM de devkit (infra/gcp/vigilante.sh) fuera de ella:
+# con la VM apagada nadie más puede notar que hay trabajo. Este archivo no decide
+# nada: solo da credenciales; si la VM se enciende lo decide el script. Permisos,
+# puesta en marcha y revocación en infra/gcp/README.md.
 #
-# `pull_request_target` y no `pull_request`: corre la versión del workflow que
-# está en main, que es la única a la que GCP le da token. Es seguro mientras no
-# haya `checkout` ni se ejecute nada del PR: no agregues ninguno de los dos.
+# No renombres este archivo ni la rama principal: GCP solo le da token a
+# `encender-vm.yml@refs/heads/main`.
 name: encender-vm
 
 on:
-  pull_request_target:
-    types: [closed]
+  schedule:
+    # Cada 5 minutos, el mínimo de GitHub. Sin el minuto 0: a las horas en punto
+    # los cron se retrasan más.
+    - cron: '3-59/5 * * * *'
+  push: # solo adelanta el reloj tras un merge
     branches: [main]
+  workflow_dispatch:
 
 permissions:
-  id-token: write # pedir el token OIDC; nada más sobre el repo
+  id-token: write # pedir el token OIDC para GCP
+  contents: read # checkout
+  pull-requests: read # el vigilante mira los PRs
+
+# Nunca dos pasadas a la vez, y la que va no se cancela.
+concurrency:
+  group: encender-vm
+  cancel-in-progress: false
 
 jobs:
   encender:
     # Sin la variable (Terraform sin aplicar) el job se salta en vez de fallar.
-    if: github.event.pull_request.merged == true && vars.GCP_WIF_PROVIDER != ''
+    if: vars.GCP_WIF_PROVIDER != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -26,7 +37,16 @@ jobs:
       PROYECTO: devkit-dcz
       ZONA: northamerica-south1-a
       INSTANCIA: devkit
+      # La cuenta máquina: el usuario del GH_TOKEN del contenedor. Con otro, sus
+      # comentarios en los PRs contarían como humanos.
+      DEVKIT_WATCH_BOT: byroncz-bot
     steps:
+      # Antes de `auth`: el checkout limpia el workspace, donde `auth` deja su
+      # archivo de credenciales.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with:
           project_id: ${{ env.PROYECTO }}
@@ -34,17 +54,24 @@ jobs:
 
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
 
-      # Con la VM encendida, `start` no hace nada. Con la VM a medio apagar
-      # falla: por eso los reintentos.
-      - name: Encender la VM
+      # En un paso aparte: así el secreto no queda en el entorno del vigilante
+      # ni de sus hijos. `printf` es de bash: no pasa por argumentos de proceso.
+      - name: Guardar el token de Notion
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN_LECTURA }}
+          DEVKIT_RUN_DIR: ${{ runner.temp }}/devkit
         run: |
-          for intento in 1 2 3 4 5; do
-            if gcloud compute instances start "$INSTANCIA" \
-                 --project="$PROYECTO" --zone="$ZONA"; then
-              exit 0
-            fi
-            echo "Intento $intento falló."
-            [ "$intento" -eq 5 ] || sleep 60
-          done
-          echo "::error::No se pudo encender la VM; enciéndela a mano."
-          exit 1
+          umask 077
+          mkdir -p "$DEVKIT_RUN_DIR"
+          printf '%s' "$NOTION_TOKEN" >"$DEVKIT_RUN_DIR/notion_token"
+
+      - name: Correr el vigilante
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEVKIT_WS: ${{ github.workspace }}
+          DEVKIT_RUN_DIR: ${{ runner.temp }}/devkit
+          DEVKIT_NOTION_TOKEN_FILE: ${{ runner.temp }}/devkit/notion_token
+          DEVKIT_GCP_PROJECT: ${{ env.PROYECTO }}
+          DEVKIT_GCP_ZONE: ${{ env.ZONA }}
+          DEVKIT_GCP_INSTANCE: ${{ env.INSTANCIA }}
+        run: bash infra/gcp/vigilante.sh
