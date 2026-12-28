@@ -71,15 +71,17 @@ VM='--project=devkit-dcz --zone=northamerica-south1-a'
 ### 1. Comprobar
 
 ```sh
-# El cron del vigilante corre solo: debe haber `success` de la última hora.
+# ¿Corre solo el cron del vigilante? Busca un `success` de la última hora.
 gh run list -R byroncz/dotfiles --workflow encender-vm.yml --event schedule -L 5
 # Expulsiones de Spot: cada preemptionRate debe ser 0.0.
 gcloud beta compute advice capacity-history $VM --machine-type=c4a-standard-2 \
   --provisioning-model=SPOT --types=PREEMPTION,PRICE
 ```
 
-Si falla alguna, no sigas: sin cron, una Spot expulsada no vuelve hasta el
-siguiente merge o un encendido a mano (el 2026-12-28 no corría: DEVKIT-548).
+Si `capacity-history` falla, no sigas. Un cron sin `success`, en cambio, no
+detiene el procedimiento, ni hacia Spot ni de vuelta a estándar: el 2026-12-28
+no corría (DEVKIT-548). Mientras siga así, una Spot expulsada no vuelve hasta el
+siguiente merge o un encendido a mano.
 
 Ten a mano el token de Bitwarden y [desactiva el
 vigilante](#desactivarlo-y-reactivarlo) (`gh workflow disable`); si no llegas al
@@ -666,6 +668,12 @@ no tiene capacidad Spot, el arranque falla, la ejecución queda en rojo y la
 siguiente pasada lo reintenta. Con el vigilante desactivado o fallando,
 [enciéndela a mano](#ciclo-de-ahorro-apagar-y-encender).
 
+Hay un tercer caso: el workflow está activo y sin ejecuciones en rojo, pero la
+pasada periódica no llega, porque GitHub no dispara el cron (DEVKIT-548). Al
+2026-12-28 solo despiertan al vigilante un merge o un disparo manual
+(`gh workflow run encender-vm -R byroncz/dotfiles`): no esperes a que la VM
+vuelva sola, dispáralo o enciéndela a mano.
+
 Queda a mano la card que estaba `En progreso`: no se retoma sola (hasta
 DEVKIT-538). Con la VM encendida, [entra por SSH](#entrar-por-iap), abre
 `~/.devkit/bin/devkit shell devkit` y corre `dk task-start <Clave>`. Los cambios
@@ -681,7 +689,8 @@ sección es el del sentido contrario (`STANDARD` a `SPOT`), donde esta variable
 fuerza el reemplazo. La vuelta no se ha medido: se espera lo mismo al revés.
 Cambia esto:
 
-- Paso 1: salta `capacity-history`, que solo mide expulsiones de Spot.
+- Paso 1: salta `capacity-history`, que solo mide expulsiones de Spot. Un cron
+  sin `success` tampoco te detiene.
 - Paso 2: si aún existe la instantánea `devkit-antes-de-recrear` de una vez
   anterior, la nueva no se crea. Usa otro nombre en todos los comandos que la
   citan, o borra la vieja si ya no la necesitas.
