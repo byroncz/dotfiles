@@ -14,6 +14,7 @@
 #   sin PR: Épica en Lista sin hijas (cola.sh --planificar) -> epic-plan
 #   sin PR: la misma Épica tras DEVKIT_WATCH_PLAN_INTENTOS   -> task-block.sh
 #   sin PR: Tarea En progreso sin nadie encima (--varada)   -> task-start (retoma, DEVKIT-551)
+#   sin PR: la misma Tarea tras DEVKIT_WATCH_RETOMAR_INTENTOS -> task-block.sh
 #
 # PR marcado draft en GitHub                                -> nada (DEVKIT-250)
 # mergeable=CONFLICTING en GitHub (con main)                -> task-fix "mezcla origin/main..."
@@ -65,8 +66,10 @@
 # Spot, que detendría la cola entera. Cuando la cola no entrega nada, pregunta
 # lo mismo que `--varada`; si la card sigue `varada` durante
 # `DEVKIT_WATCH_RETOMAR_ESPERA` segundos (600 por defecto; `0` no espera), la
-# relanza y task-begin.sh la reanuda sobre su rama. No tiene tope de retomas.
-# Ver `retomar_varada`.
+# relanza y task-begin.sh la reanuda sobre su rama. Tras
+# `DEVKIT_WATCH_RETOMAR_INTENTOS` retomas (2 por defecto) sin entregar, bloquea
+# la card (DEVKIT-552). La cuenta vive en `.devkit/retomas.local` del workspace
+# para que sobreviva a un reinicio. Ver `retomar_varada`.
 #
 # Antes de eso, cada pasada también corre `arrastrar_hijas` (DEVKIT-121): una
 # Épica en Lista o En progreso con hijas en Backlog -creadas a mano, o antes
@@ -276,6 +279,12 @@ PLAN_INTENTOS="${DEVKIT_WATCH_PLAN_INTENTOS:-2}"
 # Cuánto debe llevar una card `varada` sin interrupción antes de retomarla.
 # Un valor no numérico lo corrige `retomar_varada`.
 RETOMAR_ESPERA="${DEVKIT_WATCH_RETOMAR_ESPERA:-600}"
+# Retomas de una misma card antes de bloquearla (DEVKIT-552), y dónde se
+# cuentan. No va en RUN_DIR, que es tmpfs: con la VM Spot que se reinicia sola,
+# cada expulsión pondría la cuenta en cero. El nombre `*.local` lo deja fuera
+# de git; con otro, `motivo_de_espera` vería el workspace sucio.
+RETOMAR_INTENTOS="${DEVKIT_WATCH_RETOMAR_INTENTOS:-2}"
+RETOMAS_FILE="${DEVKIT_WATCH_RETOMAS_FILE:-$WS/.devkit/retomas.local}"
 # Cierre y bloqueo en bash (DEVKIT-55). MERGED_INTERVAL es el tick del bucle de
 # PRs mergeados: una consulta liviana a GitHub (una lista de PRs) cada 30 s
 # cabe de sobra en el límite de 5000 peticiones por hora del token.
@@ -1384,10 +1393,75 @@ cards_varadas() {
 # estarlo y en pausa, en alto o sin sesión, así que la espera empieza de nuevo.
 olvidar_varadas() { rm -f "$RUN_DIR"/varada-*; }
 
+# La cuenta de retomas (DEVKIT-552) es `Clave<TAB>n` por línea en
+# `$RETOMAS_FILE`. A diferencia de la espera, pausa, alto y la sesión caducada
+# la conservan: solo se olvida cuando la pregunta deja de nombrar la card, o
+# tras bloquearla. No cuenta lo que `devkit-run` cortó antes de correr (65, 69
+# y 71). Un corte de sesión a mitad de la retoma sí gasta un intento, a
+# propósito y a diferencia de DEVKIT-519: con la sesión caducada el humano ya
+# tiene que entrar a hacer `/login`.
+olvidar_retomas() { rm -f "$RETOMAS_FILE"; }
+
+retomas_de() {  # retomas_de <Clave>
+  local n=""
+  [ ! -f "$RETOMAS_FILE" ] \
+    || n=$(awk -F'\t' -v c="$1" '$1 == c && $2 ~ /^[0-9]+$/ {n = $2} END {print n + 0}' "$RETOMAS_FILE")
+  printf '%s\n' "${n:-0}"
+}
+
+# Reemplaza el archivo entero con `mv` y lo fuerza a disco: un apagado brusco
+# deja la cuenta anterior o la nueva, no un archivo a medias.
+reescribir_retomas() {  # reescribir_retomas <contenido>
+  local tmp="$RETOMAS_FILE.tmp.local"
+  [ -n "$1" ] || { rm -f "$RETOMAS_FILE"; return; }
+  mkdir -p "$(dirname "$RETOMAS_FILE")" && printf '%s\n' "$1" >"$tmp" || return 1
+  sync "$tmp" 2>/dev/null
+  mv -f "$tmp" "$RETOMAS_FILE" || return 1
+  sync "$(dirname "$RETOMAS_FILE")" 2>/dev/null
+  return 0
+}
+
+guardar_retomas() {  # guardar_retomas <Clave> <n>; con 0 borra la card
+  local resto=""
+  [ ! -f "$RETOMAS_FILE" ] || resto=$(awk -F'\t' -v c="$1" '$1 != c' "$RETOMAS_FILE") || return 1
+  [ "$2" -eq 0 ] || resto+="${resto:+$'\n'}$1"$'\t'"$2"
+  reescribir_retomas "$resto"
+}
+
+# Deja solo las cards que la pregunta todavía nombra, `varada` u `ocupada`.
+podar_retomas() {  # podar_retomas <salida de cards_varadas>
+  local clave n quedan=""
+  [ -f "$RETOMAS_FILE" ] || return 0
+  while IFS=$'\t' read -r clave n; do
+    ! grep -q $'\t'"$clave\$" <<<"$1" || quedan+="${quedan:+$'\n'}$clave"$'\t'"$n"
+  done <"$RETOMAS_FILE"
+  reescribir_retomas "$quedan"
+}
+
+# La card agotó sus retomas. Si task-block.sh falla, la cuenta y la espera
+# quedan y la pasada siguiente lo repite; si sale bien, se olvidan, así que una
+# card que el humano devuelve a `En progreso` empieza de cero.
+bloquear_varada() {  # bloquear_varada <n> <Clave> <retomas>
+  local n=$1 clave=$2 intentos=$3 logf out rc
+  # Tras un reinicio watch.log nace vacío; costos.log conserva la línea.
+  logf=$(sed -n "s|.* lanzando (origen=.*: \"/task-start $clave\" log=\([^ ]*\)\$|\1|p" \
+    "$WATCH_LOG_FILE" 2>/dev/null | tail -1)
+  out=$("$TASK_BLOCK" "$clave" "Qué intenté: retomar la card $intentos veces con task-start y sigue En progreso sin PR; log del último task-start: ${logf:-no está en watch.log, busca la línea en $COSTOS_LOG_FILE}. Qué necesito: revisa ese log, ajusta la card si hace falta y muévela a En progreso para que el bucle la retome desde cero." 2>&1)
+  rc=$?
+  printf '%s\n' "$out" >"$RUN_DIR/task-block-$clave.log"
+  if [ "$rc" -ne 0 ]; then
+    log "ALARMA: cola-$n: $clave sigue varada tras $intentos retomas y task-block.sh falló (rc=$rc), reintento en la pasada siguiente: $(printf '%s' "$out" | tail -1 | cut -c1-160)"
+    return
+  fi
+  rm -f "$RUN_DIR/varada-$clave"
+  guardar_retomas "$clave" 0
+  log "ALARMA: cola-$n: $clave sigue varada tras $intentos retomas; bloqueada"
+}
+
 # Sale con 0 si la pasada ya dijo o lanzó algo y con 1 si no hay qué retomar
 # todavía, o no se pudo saber.
 retomar_varada() {  # retomar_varada <n>
-  local n=$1 filas estado clave marca desde ahora vistas=" " lista="" motivo
+  local n=$1 filas estado clave marca desde ahora vistas=" " lista="" motivo intentos otros
   # Sin esto, un valor como `10m` hace fallar el `-lt` de abajo y la card se
   # retoma sin esperar. Se corrige aquí, y no al asignarlo, para que el aviso
   # salga una vez en watch.log y no en `--varada` ni `--pendiente`.
@@ -1395,7 +1469,12 @@ retomar_varada() {  # retomar_varada <n>
     log "cola-$n: DEVKIT_WATCH_RETOMAR_ESPERA='$RETOMAR_ESPERA' no es un número entero de segundos; se ignora y rigen 600 s"
     RETOMAR_ESPERA=600
   fi
+  if [[ ! $RETOMAR_INTENTOS =~ ^[0-9]{1,9}$ ]]; then
+    log "cola-$n: DEVKIT_WATCH_RETOMAR_INTENTOS='$RETOMAR_INTENTOS' no es un número entero; se ignora y rigen 2"
+    RETOMAR_INTENTOS=2
+  fi
   filas=$(cards_varadas 2>/dev/null) || return 1
+  podar_retomas "$filas"
   ahora=$(date +%s)
   while IFS=$'\t' read -r estado clave; do
     [ "$estado" = varada ] || continue
@@ -1413,6 +1492,16 @@ retomar_varada() {  # retomar_varada <n>
     [[ $vistas == *" ${marca##*/varada-} "* ]] || rm -f "$marca"
   done
   [ -n "$lista" ] || return 1
+  intentos=$(retomas_de "$lista")
+  if [ "$intentos" -ge "$RETOMAR_INTENTOS" ]; then
+    # Bloquear no necesita el workspace limpio, pero sí que nadie más corra.
+    if otros=$("$DEVKIT_RUN" --otros-agentes 2>&1); then
+      bloquear_varada "$n" "$lista" "$intentos"
+    else
+      avisar_espera_cola "$n" "otro agente: $(printf '%s' "$otros" | tr '\n' ' ')"
+    fi
+    return 0
+  fi
   motivo=$(motivo_de_espera "$lista")
   if [ -n "$motivo" ]; then
     avisar_espera_cola "$n" "$motivo"
@@ -1420,7 +1509,17 @@ retomar_varada() {  # retomar_varada <n>
   fi
   # Se lance o falle, la próxima retoma vuelve a esperar el plazo entero.
   rm -f "$RUN_DIR/varada-$lista"
+  # La retoma se anota antes de lanzar: un apagado a mitad no la pierde. Sin
+  # poder anotarla no se lanza, o el tope no regiría.
+  if ! guardar_retomas "$lista" $((intentos + 1)); then
+    log "ALARMA: cola-$n: no se pudo anotar la retoma de $lista en $RETOMAS_FILE; no se retoma"
+    return 0
+  fi
   lanzar_de_cola "$n" task-start "$lista" "retomada la card varada"
+  case $? in
+    65|69|71) guardar_retomas "$lista" "$intentos" ;;
+    *) log "cola-$n: retoma $((intentos + 1)) de $RETOMAR_INTENTOS de $lista" ;;
+  esac
   return 0
 }
 
@@ -1851,7 +1950,9 @@ planificar_epica() {  # planificar_epica <n>
     esac
   done <<<"$plan"
   [ -n "$epica" ] || return 1
-  olvidar_varadas # la cola solo ofrece una Épica sin ninguna Tarea En progreso
+  # La cola solo ofrece una Épica sin ninguna Tarea En progreso.
+  olvidar_varadas
+  olvidar_retomas
   if [ -f "$RUN_DIR/plan-$epica" ]; then
     IFS=$'\t' read -r intentos marca visto <"$RUN_DIR/plan-$epica"
     # La cola solo ofrece lo que está en Lista: si la bloquearon, ya volvió.
@@ -1917,6 +2018,7 @@ elegir_y_lanzar() {  # elegir_y_lanzar <n>; solo desde `lanzar_cola`
     return 0
   fi
   olvidar_varadas
+  olvidar_retomas
   motivo=$(motivo_de_espera "$siguiente")
   if [ -n "$motivo" ]; then
     avisar_espera_cola "$n" "$motivo"
