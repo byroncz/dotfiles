@@ -83,9 +83,9 @@
 #                                             (Lista, En progreso, Revisión
 #                                             automática, Lista para merge,
 #                                             Bloqueada) con Clave, Estado,
-#                                             Tipo y PR, en una sola consulta
-#                                             (tablero de `devkit-run
-#                                             --tablero`, DEVKIT-82)
+#                                             Tipo, Nivel, Agente y PR, en una
+#                                             sola consulta (`devkit-run
+#                                             --tablero`, DEVKIT-82; `watch.sh`)
 #   notion.sh epicas-abiertas <código>        Épicas del proyecto en Lista o
 #                                             En progreso, normalizadas (con
 #                                             id, para pedir después sus
