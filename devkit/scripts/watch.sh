@@ -524,12 +524,16 @@ if [ "${1:-}" = "--decide-merged" ]; then
   exit $?
 fi
 
-# `--pendiente` solo lee: no crea RUN_DIR ni `launched` (DEVKIT-532).
-if [ "${1:-}" != "--pendiente" ]; then
-  cd "$WS" 2>/dev/null || exit 0
-  mkdir -p "$RUN_DIR"
-  touch "$LAUNCHED"
-fi
+# `--pendiente` (DEVKIT-532) y `--varada` (DEVKIT-550) solo leen: no crean
+# RUN_DIR ni `launched`, y sin workspace no salen con 0 (sería un "nada" falso).
+case "${1:-}" in
+  --pendiente|--varada) ;;
+  *)
+    cd "$WS" 2>/dev/null || exit 0
+    mkdir -p "$RUN_DIR"
+    touch "$LAUNCHED"
+    ;;
+esac
 
 # ¿La línea (ya con fecha) es un lanzamiento o un cierre -exitoso o con
 # error- de una de las seis skills que mide `devkit-run --costos` (DEVKIT-89:
@@ -1328,6 +1332,37 @@ agentes_vivos() {
 project_code() {
   [ -f "$WS/.devkit/devkit.toml" ] || return 0
   sed -n 's/^project[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$WS/.devkit/devkit.toml" | head -1
+}
+
+# --- Card varada En progreso (DEVKIT-550) ------------------------------------
+# Una Tarea `En progreso` con `PR` vacío nunca terminó de entregarse:
+# task-submit.sh escribe `PR` junto con `Revisión automática`. Imprime
+# `varada<TAB>Clave` por cada una, o `ocupada<TAB>Clave` si alguien tiene
+# `skill.lock` o hay una sesión interactiva sobre el workspace. Las de
+# `Agente` = `humano` no salen: solo una persona puede hacerlas. Solo lee.
+# Sale con 1, sin nada en stdout, si no puede saberlo: un "no sé" no es
+# "ninguna".
+cards_varadas() {
+  local codigo activas claves clave estado=varada
+  codigo=$(project_code)
+  [ -n "$codigo" ] || { echo "watch.sh: sin código de proyecto en $WS/.devkit/devkit.toml" >&2; return 1; }
+  activas=$("$NOTION_BIN" activas "$codigo") || return 1
+  # Con la respuesta vacía `jq` sale con 0, así que se comprueba la forma antes.
+  jq -es 'length == 1 and (.[0] | type == "array")' >/dev/null 2>&1 <<<"$activas" \
+    || { echo "watch.sh: Notion no respondió una lista de cards" >&2; return 1; }
+  claves=$(jq -r '.[] | select(.nivel == "Tarea" and .estado == "En progreso"
+                              and (.pr // "") == "" and .agente != "humano") | .clave' <<<"$activas") || return 1
+  [ -n "$claves" ] || return 0
+  # Lectura, no escritura: abrir el candado con `>` le cambiaría la fecha, que
+  # es el reloj de actividad de la alarma de rama huérfana.
+  if [ -e "$LOCK" ] && exec 8<"$LOCK"; then
+    flock -n 8 || estado=ocupada
+    exec 8<&-
+  fi
+  [ "$estado" = ocupada ] || ! interactive_session_alive || estado=ocupada
+  while IFS= read -r clave; do
+    printf '%s\t%s\n' "$estado" "$clave"
+  done <<<"$claves"
 }
 
 # --- Card desbloqueada en Notion sin comentario (DEVKIT-288) -----------------
@@ -2294,6 +2329,8 @@ modo_pendiente() {
 #                           vez y no en cada una (DEVKIT-137)
 #   --espera-aprobacion     el aviso y la alarma de una card esperando una
 #                           aprobación (DEVKIT-470), sin el resto de la pasada
+#   --varada                las Tareas `En progreso` sin PR, como `varada` u
+#                           `ocupada` (DEVKIT-550); solo lee
 # Los tres primeros se apoyan en DEVKIT_CLAUDE_BIN y DEVKIT_RUN_DIR; los
 # siguientes, en un `gh` de mentira en PATH y DEVKIT_TASK_CLOSE_BIN,
 # DEVKIT_TASK_BLOCK_BIN o dobles de notion.sh y devkit-run.sh; `--fix`, en
@@ -2387,6 +2424,10 @@ case "${1:-}" in
     # sale una sola vez, no en cada una.
     for ((_pasada_n_i = 0; _pasada_n_i < ${2:-1}; _pasada_n_i++)); do pasada; done
     exit 0
+    ;;
+  --varada)
+    cards_varadas
+    exit $?
     ;;
   --espera-aprobacion)
     BOT="${DEVKIT_WATCH_BOT:-$(gh api user --jq .login 2>/dev/null)}"

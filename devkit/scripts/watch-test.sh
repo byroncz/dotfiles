@@ -3628,4 +3628,95 @@ check_igual "real: con hijas, otra pasada no la planifica" "1 1" \
 check_igual "real: el bucle no bloqueó la Épica ni dejó ALARMA" "0 0" \
   "$(cat "$REAL/bloqueos" 2>/dev/null | wc -l | tr -d ' ') $(grep -c 'ALARMA' "$REAL/run/watch.log")"
 
+# --- Card varada En progreso (DEVKIT-550) ------------------------------------
+# watch.sh real con un doble de notion.sh, un candado de verdad y, como sesión
+# interactiva, una copia de `bash` llamada `claude`. No de `sleep`: donde
+# coreutils es un binario multiuso (ubuntu-26.04), la copia muere porque no
+# reconoce ese nombre.
+VAR=$(mktemp -d "$TMP/varada.XXXXXX")
+VAR=$(cd "$VAR" && pwd -P) # interactive_session_alive compara rutas resueltas
+mkdir -p "$VAR/ws/.devkit" "$VAR/run" "$VAR/bin"
+printf 'project = "DEVKIT"\n' >"$VAR/ws/.devkit/devkit.toml"
+# Anota cada llamada: la prueba de "solo lee" mira que no haya otra que `activas`.
+cat >"$VAR/notion.sh" <<'FIN'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$VARADA_DIR/llamadas"
+[ -z "${VARADA_NOTION_RC:-}" ] || exit "$VARADA_NOTION_RC"
+cat "$VARADA_DIR/activas.json"
+FIN
+chmod +x "$VAR/notion.sh"
+cp "$(command -v bash)" "$VAR/bin/claude"
+mkfifo "$VAR/espera"
+
+var_card() {  # var_card <Clave> <Estado> <Nivel> <Agente> [PR]
+  jq -nc --arg c "$1" --arg e "$2" --arg n "$3" --arg a "$4" --arg p "${5:-}" \
+    '{clave: $c, estado: $e, nivel: $n, agente: $a, tipo: "feature", pr: $p}'
+}
+var_activas() { printf '[%s]\n' "$(join "$@")" >"$VAR/activas.json"; }
+var_run() {  # deja la salida en VAR_OUT y el código en VAR_RC
+  VAR_OUT=$(env VARADA_DIR="$VAR" DEVKIT_WS="$VAR/ws" DEVKIT_RUN_DIR="$VAR/run" \
+    DEVKIT_NOTION_BIN="$VAR/notion.sh" bash "$WATCH" --varada 2>"$VAR/err")
+  VAR_RC=$?
+}
+
+var_una=$(var_card DEVKIT-61 "En progreso" Tarea claude)
+var_activas "$var_una"; var_run
+check_igual "varada: sin candado ni sesión, la card está varada" $'0 varada\tDEVKIT-61' "$VAR_RC $VAR_OUT"
+check_igual "varada: sin skill.lock previo, no lo crea" no \
+  "$([ -e "$VAR/run/skill.lock" ] && echo si || echo no)"
+
+var_activas "$(var_card DEVKIT-63 "En progreso" Tarea codex)" "$var_una"; var_run
+check_igual "varada: una línea por card, en el orden de activas" \
+  $'varada\tDEVKIT-63\nvarada\tDEVKIT-61' "$VAR_OUT"
+
+var_activas "$(var_card DEVKIT-70 "En progreso" Épica claude)" \
+  "$(var_card DEVKIT-71 "En progreso" Tarea claude https://github.com/o/r/pull/7)" \
+  "$(var_card DEVKIT-72 "En progreso" Tarea humano)" \
+  "$(var_card DEVKIT-73 Lista Tarea claude)" \
+  "$(var_card DEVKIT-74 "Revisión automática" Tarea claude)" \
+  "$(var_card DEVKIT-75 "Lista para merge" Tarea claude)" \
+  "$(var_card DEVKIT-76 Bloqueada Tarea claude)"
+var_run
+check_igual "varada: Épica, con PR, de humano u otro Estado: nada, rc 0" "0 " "$VAR_RC $VAR_OUT"
+var_activas; var_run
+check_igual "varada: sin cards, nada y rc 0" "0 " "$VAR_RC $VAR_OUT"
+
+var_activas "$var_una"
+touch -d '2001-01-01T00:00:00Z' "$VAR/run/skill.lock"
+var_fecha=$(stat -c %Y "$VAR/run/skill.lock")
+var_run
+check_igual "varada: candado libre, sigue varada" $'varada\tDEVKIT-61' "$VAR_OUT"
+exec 9<"$VAR/run/skill.lock"; flock 9
+var_run
+exec 9<&-
+check_igual "varada: con skill.lock tomado, ocupada" $'0 ocupada\tDEVKIT-61' "$VAR_RC $VAR_OUT"
+check_igual "varada: no cambia la fecha de skill.lock" "$var_fecha" \
+  "$(stat -c %Y "$VAR/run/skill.lock")"
+
+# `exec` para que el pid sea el del propio `claude` y no el de un subshell.
+# Espera con `read` sobre un fifo sin escritor: no deja procesos hijos.
+(cd "$VAR/ws" && exec "$VAR/bin/claude" -c 'read -r -t 60 <>"$1"' _ "$VAR/espera") & var_sesion=$!
+for ((i = 0; i < 100; i++)); do
+  [ "$(ps -p "$var_sesion" -o comm= 2>/dev/null)" = claude ] && break
+  sleep 0.1
+done
+check_igual "varada: la sesión de mentira está viva" claude \
+  "$(ps -p "$var_sesion" -o comm= 2>/dev/null)"
+var_run
+kill "$var_sesion" 2>/dev/null; wait "$var_sesion" 2>/dev/null
+check_igual "varada: con una sesión interactiva, ocupada" $'0 ocupada\tDEVKIT-61' "$VAR_RC $VAR_OUT"
+var_run
+check_igual "varada: cerrada la sesión, varada otra vez" $'varada\tDEVKIT-61' "$VAR_OUT"
+
+VARADA_NOTION_RC=1 var_run
+check_igual "varada: Notion no responde, rc 1 y stdout vacío" "1 " "$VAR_RC $VAR_OUT"
+for var_mala in '' '{"object":"error"}' 'null' 'no es json' '["suelto"]'; do
+  printf '%s' "$var_mala" >"$VAR/activas.json"; var_run
+  check_igual "varada: respuesta «${var_mala:-vacía}», rc 1 y stdout vacío" "1 " "$VAR_RC $VAR_OUT"
+done
+
+check_igual "varada: solo consulta activas, no escribe en Notion" "activas DEVKIT" \
+  "$(sort -u "$VAR/llamadas")"
+check_igual "varada: no lanza nada ni escribe en RUN_DIR" skill.lock "$(ls -A "$VAR/run")"
+
 exit $fail
