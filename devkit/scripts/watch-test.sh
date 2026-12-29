@@ -3754,7 +3754,8 @@ printf '#!/usr/bin/env bash\nexit 0\n' >"$RET/ps-vacio"
 chmod +x "$RET/notion.sh" "$RET/devkit-run" "$RET/cola-doble" "$RET/ps-vacio"
 
 ret_env=(DEVKIT_WS="$RET/ws" DEVKIT_RUN_DIR="$RET/run" DEVKIT_NOTION_BIN="$RET/notion.sh"
-  DEVKIT_RUN_BIN="$RET/devkit-run" DEVKIT_PS_BIN="$RET/ps-vacio" DEVKIT_COSTOS_LOG="$RET/costos.log")
+  DEVKIT_RUN_BIN="$RET/devkit-run" DEVKIT_PS_BIN="$RET/ps-vacio" DEVKIT_COSTOS_LOG="$RET/costos.log"
+  DEVKIT_WATCH_RETOMAS_FILE="$RET/run/retomas.local") # ret_limpiar la borra (DEVKIT-552)
 ret_limpiar() {
   rm -rf "${RET:?}/run"
   rm -f "$RET/lanzamientos" "$RET/watch.log" "$RET/ocupado" "$RET/notion-falla" "$RET/cola" "$RET/ws/sin-commit.txt"
@@ -3854,5 +3855,150 @@ check_log "retoma: con espera no numérica rigen los 600 s" 'si sigue así, se r
 ret_limpiar
 ret_envejecer 700; : >"$RET/cola"; : >"$RET/notion-falla"; ret_pasada 1
 check_igual "retoma: si la pregunta falla no lanza, y conserva la espera" " si" "$RET_OUT $(ret_marca)"
+
+# --- Tope de retomas (DEVKIT-552) --------------------------------------------
+# Mismo montaje que DEVKIT-551, con un doble de task-block.sh que anota la Clave
+# y el motivo, y un devkit-run que además sale con lo que diga `run-rc`.
+cat >"$RET/task-block" <<FIN
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$RET/bloqueos"
+[ ! -f "$RET/block-falla" ] || { echo "Notion no responde" >&2; exit 1; }
+FIN
+cat >"$RET/devkit-run-rc" <<FIN
+#!/usr/bin/env bash
+"$RET/devkit-run" "\$@" || exit
+[ "\$1" = --otros-agentes ] || [ ! -f "$RET/run-rc" ] || exit "\$(cat "$RET/run-rc")"
+FIN
+chmod +x "$RET/task-block" "$RET/devkit-run-rc"
+tope_limpiar() {
+  ret_limpiar
+  rm -f "$RET/bloqueos" "$RET/block-falla" "$RET/run-rc" "$RET/ws/.devkit/retomas.local"
+}
+tope_pasada() {  # tope_pasada <n> [VAR=valor ...]; sin espera entre retomas
+  ret_pasada "$1" DEVKIT_WATCH_RETOMAR_ESPERA=0 DEVKIT_TASK_BLOCK_BIN="$RET/task-block" \
+    DEVKIT_RUN_BIN="$RET/devkit-run-rc" "${@:2}"
+}
+tope_cuenta() { cat "$RET/run/retomas.local" 2>/dev/null; }
+tope_bloqueos() { cat "$RET/bloqueos" 2>/dev/null | grep -c '^DEVKIT-61 '; }
+UNA=$'DEVKIT-61\t1'
+DOS=$'DEVKIT-61\t2'
+
+tope_limpiar
+tope_pasada 1
+check_igual "tope: la primera retoma queda contada" "$RETOMA|$UNA" "$RET_OUT|$(tope_cuenta)"
+tope_pasada 2
+check_igual "tope: la segunda también" "$RETOMA|$DOS" "$RET_OUT|$(tope_cuenta)"
+check_log "tope: watch.log dice qué retoma va" 'cola-2: retoma 2 de 2 de DEVKIT-61'
+echo '2026-01-01T00:00:00+00:00 task-start-3 lanzando (origen=bucle) modelo=m esfuerzo=e ronda=1: "/task-start DEVKIT-61" log=/run/devkit/task-start-3.log' \
+  >>"$RET/run/watch.log"
+tope_pasada 3
+check_igual "tope: con dos retomas no lanza la tercera" "|1" "$RET_OUT|$(tope_bloqueos)"
+check_igual "tope: el motivo dice cuántas retomas, con el formato y el log del último" si \
+  "$(grep -q '^DEVKIT-61 Qué intenté: retomar la card 2 veces .*/run/devkit/task-start-3\.log\. Qué necesito: ' "$RET/bloqueos" && echo si || echo no)"
+check_log "tope: deja la ALARMA" 'ALARMA: cola-3: DEVKIT-61 sigue varada tras 2 retomas; bloqueada'
+check_igual "tope: bloqueada, se olvida la cuenta" "" "$(tope_cuenta)"
+tope_pasada 4
+check_igual "tope: devuelta a En progreso, empieza de cero" "$RETOMA|$UNA" "$RET_OUT|$(tope_cuenta)"
+
+tope_limpiar
+printf '%s\n' "$DOS" >"$RET/run/retomas.local"
+ret_pasada 1 DEVKIT_TASK_BLOCK_BIN="$RET/task-block"
+check_igual "tope: con el tope, tampoco bloquea antes de la espera" "|0" "$RET_OUT|$(tope_bloqueos)"
+ret_envejecer 600; ret_pasada 2 DEVKIT_TASK_BLOCK_BIN="$RET/task-block"
+check_igual "tope: vencida la espera, bloquea" "|1" "$RET_OUT|$(tope_bloqueos)"
+check_igual "tope: sin log en watch.log, el motivo remite a costos.log" si \
+  "$(grep -q "busca la línea en $RET/costos.log" "$RET/bloqueos" && echo si || echo no)"
+
+tope_limpiar
+tope_pasada 1 DEVKIT_WATCH_RETOMAR_INTENTOS=1
+tope_pasada 2 DEVKIT_WATCH_RETOMAR_INTENTOS=1
+check_igual "tope: DEVKIT_WATCH_RETOMAR_INTENTOS=1 bloquea en la segunda" "|1" "$RET_OUT|$(tope_bloqueos)"
+tope_limpiar
+printf '%s\n' "$UNA" >"$RET/run/retomas.local"
+tope_pasada 1 DEVKIT_WATCH_RETOMAR_INTENTOS=dos
+check_igual "tope: con un tope no numérico rigen 2" "$RETOMA|0" "$RET_OUT|$(tope_bloqueos)"
+check_log "tope: y avisa que lo ignora" \
+  "DEVKIT_WATCH_RETOMAR_INTENTOS='dos' no es un número entero; se ignora y rigen 2"
+
+for tope_rc in 65 69 71; do
+  tope_limpiar
+  echo "$tope_rc" >"$RET/run-rc"
+  tope_pasada 1; tope_pasada 2; tope_pasada 3
+  check_igual "tope: salida $tope_rc no cuenta, sigue retomando sin bloquear" "$RETOMA||0" \
+    "$RET_OUT|$(tope_cuenta)|$(tope_bloqueos)"
+done
+tope_limpiar
+echo 70 >"$RET/run-rc"; tope_pasada 1
+check_igual "tope: otra salida de error sí cuenta" "$UNA" "$(tope_cuenta)"
+
+# Reinicio: la cuenta va en su sitio por defecto y RUN_DIR (tmpfs) se vacía.
+tope_limpiar
+echo '*.local' >>"$RET/ws/.git/info/exclude"
+tope_defecto=(DEVKIT_WATCH_RETOMAS_FILE=)
+tope_pasada 1 "${tope_defecto[@]}"
+rm -rf "${RET:?}/run"; mkdir -p "$RET/run"
+check_igual "tope: la cuenta vive en .devkit/retomas.local" "$UNA" "$(cat "$RET/ws/.devkit/retomas.local")"
+check_igual "tope: y no ensucia el workspace" "" "$(git -C "$RET/ws" status --porcelain --untracked-files=all)"
+tope_pasada 2 "${tope_defecto[@]}"
+check_igual "tope: tras el reinicio conserva la retoma anterior" "$RETOMA|$DOS" \
+  "$RET_OUT|$(cat "$RET/ws/.devkit/retomas.local")"
+rm -rf "${RET:?}/run"; mkdir -p "$RET/run"
+tope_pasada 3 "${tope_defecto[@]}"
+check_igual "tope: y tras otro reinicio bloquea" "|1" "$RET_OUT|$(tope_bloqueos)"
+check_igual "tope: el .gitignore del repo deja fuera la cuenta y su temporal" 2 \
+  "$(git -C "$HERE/../.." -c core.excludesFile=/dev/null check-ignore --no-index \
+    .devkit/retomas.local .devkit/retomas.local.tmp.local | grep -c retomas)"
+
+for tope_caso in Bloqueada Lista "Revisión automática" con-PR; do
+  tope_limpiar
+  tope_pasada 1
+  if [ "$tope_caso" = con-PR ]; then
+    printf '[%s]\n' "$(var_card DEVKIT-61 "En progreso" Tarea claude https://github.com/o/r/pull/7)"
+  else
+    printf '[%s]\n' "$(var_card DEVKIT-61 "$tope_caso" Tarea claude)"
+  fi >"$RET/activas.json"
+  tope_pasada 2
+  check_igual "tope: la pregunta ya no la nombra ($tope_caso), se olvida la cuenta" "" "$(tope_cuenta)"
+done
+
+# Con la card Bloqueada la cola ofrece otra: también ahí se olvida.
+tope_limpiar
+printf '%s\n' "$DOS" >"$RET/run/retomas.local"
+echo DEVKIT-90 >"$RET/cola"
+tope_pasada 1
+check_igual "tope: la cola ofrece otra card, se olvida la cuenta" "bucle task-start DEVKIT-90|" \
+  "$RET_OUT|$(tope_cuenta)"
+
+tope_limpiar
+printf '%s\n' "$UNA" >"$RET/run/retomas.local"
+exec 9>"$RET/run/skill.lock"; flock 9
+tope_pasada 1
+exec 9>&-
+check_igual "tope: con la card ocupada conserva la cuenta" "|$UNA" "$RET_OUT|$(tope_cuenta)"
+echo pausa >"$RET/run/modo"; tope_pasada 2; rm "$RET/run/modo"
+check_igual "tope: en pausa conserva la cuenta" "$UNA" "$(tope_cuenta)"
+: >"$RET/cola"; : >"$RET/notion-falla"; tope_pasada 3
+check_igual "tope: si la pregunta falla conserva la cuenta" "$UNA" "$(tope_cuenta)"
+
+tope_limpiar
+printf '%s\n' "$DOS" >"$RET/run/retomas.local"
+: >"$RET/block-falla"; tope_pasada 1
+check_igual "tope: si task-block falla conserva la cuenta" "|$DOS" "$RET_OUT|$(tope_cuenta)"
+check_log "tope: y deja la ALARMA del fallo" 'sigue varada tras 2 retomas y task-block.sh falló'
+tope_pasada 2
+check_igual "tope: lo reintenta en la pasada siguiente" "|2" "$RET_OUT|$(tope_bloqueos)"
+rm "$RET/block-falla"; tope_pasada 3
+check_igual "tope: cuando task-block responde, olvida la cuenta" "|3|" \
+  "$RET_OUT|$(tope_bloqueos)|$(tope_cuenta)"
+
+tope_limpiar
+printf '%s\n' "$DOS" >"$RET/run/retomas.local"
+: >"$RET/ocupado"; tope_pasada 1
+check_igual "tope: con otro agente vivo no bloquea" 0 "$(tope_bloqueos)"
+
+tope_limpiar
+tope_pasada 1 DEVKIT_WATCH_RETOMAS_FILE="$RET/notion.sh/retomas.local"
+check_igual "tope: si no puede anotar la retoma, no lanza" "" "$RET_OUT"
+check_log "tope: y lo dice" 'no se pudo anotar la retoma de DEVKIT-61'
 
 exit $fail
