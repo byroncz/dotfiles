@@ -3630,7 +3630,9 @@ check_igual "real: el bucle no bloqueó la Épica ni dejó ALARMA" "0 0" \
 
 # --- Card varada En progreso (DEVKIT-550) ------------------------------------
 # watch.sh real con un doble de notion.sh, un candado de verdad y, como sesión
-# interactiva, una copia de `sleep` llamada `claude`.
+# interactiva, una copia de `bash` llamada `claude`. No de `sleep`: donde
+# coreutils es un binario multiuso (ubuntu-26.04), la copia muere porque no
+# reconoce ese nombre.
 VAR=$(mktemp -d "$TMP/varada.XXXXXX")
 VAR=$(cd "$VAR" && pwd -P) # interactive_session_alive compara rutas resueltas
 mkdir -p "$VAR/ws/.devkit" "$VAR/run" "$VAR/bin"
@@ -3643,7 +3645,8 @@ printf '%s\n' "$*" >>"$VARADA_DIR/llamadas"
 cat "$VARADA_DIR/activas.json"
 FIN
 chmod +x "$VAR/notion.sh"
-cp "$(command -v sleep)" "$VAR/bin/claude"
+cp "$(command -v bash)" "$VAR/bin/claude"
+mkfifo "$VAR/espera"
 
 var_card() {  # var_card <Clave> <Estado> <Nivel> <Agente> [PR]
   jq -nc --arg c "$1" --arg e "$2" --arg n "$3" --arg a "$4" --arg p "${5:-}" \
@@ -3691,11 +3694,14 @@ check_igual "varada: no cambia la fecha de skill.lock" "$var_fecha" \
   "$(stat -c %Y "$VAR/run/skill.lock")"
 
 # `exec` para que el pid sea el del propio `claude` y no el de un subshell.
-(cd "$VAR/ws" && exec "$VAR/bin/claude" 60) & var_sesion=$!
+# Espera con `read` sobre un fifo sin escritor: no deja procesos hijos.
+(cd "$VAR/ws" && exec "$VAR/bin/claude" -c 'read -r -t 60 <>"$1"' _ "$VAR/espera") & var_sesion=$!
 for ((i = 0; i < 100; i++)); do
   [ "$(ps -p "$var_sesion" -o comm= 2>/dev/null)" = claude ] && break
   sleep 0.1
 done
+check_igual "varada: la sesión de mentira está viva" claude \
+  "$(ps -p "$var_sesion" -o comm= 2>/dev/null)"
 var_run
 kill "$var_sesion" 2>/dev/null; wait "$var_sesion" 2>/dev/null
 check_igual "varada: con una sesión interactiva, ocupada" $'0 ocupada\tDEVKIT-61' "$VAR_RC $VAR_OUT"
