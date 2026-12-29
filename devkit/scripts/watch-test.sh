@@ -3843,6 +3843,13 @@ check_log "retoma: con otro agente vivo deja cola-<n> espera" 'cola-1 espera: ot
 rm "$RET/ocupado"; ret_pasada 2
 check_igual "retoma: libre el workspace, lanza sin volver a esperar" "$RETOMA" "$RET_OUT"
 
+ret_limpiar
+ret_pasada 1 DEVKIT_WATCH_RETOMAR_ESPERA=10m
+check_igual "retoma: con espera no numérica la primera pasada no lanza" "" "$RET_OUT"
+check_log "retoma: con espera no numérica avisa que la ignora" \
+  "cola-1: DEVKIT_WATCH_RETOMAR_ESPERA='10m' no es un número entero de segundos; se ignora y rigen 600 s"
+check_log "retoma: con espera no numérica rigen los 600 s" 'si sigue así, se retoma en 600 s'
+
 # Con cola.sh doblado la pregunta se hace aunque Notion no responda.
 ret_limpiar
 ret_envejecer 700; : >"$RET/cola"; : >"$RET/notion-falla"; ret_pasada 1

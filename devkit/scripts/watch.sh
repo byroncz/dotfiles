@@ -274,6 +274,7 @@ APPROVAL_MAX_AGE="${DEVKIT_WATCH_APPROVAL_AGE:-1800}"
 # bloquearla (DEVKIT-519). Dos: con uno solo, una caída pasajera la bloquearía.
 PLAN_INTENTOS="${DEVKIT_WATCH_PLAN_INTENTOS:-2}"
 # Cuánto debe llevar una card `varada` sin interrupción antes de retomarla.
+# Un valor no numérico lo corrige `retomar_varada`.
 RETOMAR_ESPERA="${DEVKIT_WATCH_RETOMAR_ESPERA:-600}"
 # Cierre y bloqueo en bash (DEVKIT-55). MERGED_INTERVAL es el tick del bucle de
 # PRs mergeados: una consulta liviana a GitHub (una lista de PRs) cada 30 s
@@ -1387,6 +1388,13 @@ olvidar_varadas() { rm -f "$RUN_DIR"/varada-*; }
 # todavía, o no se pudo saber.
 retomar_varada() {  # retomar_varada <n>
   local n=$1 filas estado clave marca desde ahora vistas=" " lista="" motivo
+  # Sin esto, un valor como `10m` hace fallar el `-lt` de abajo y la card se
+  # retoma sin esperar. Se corrige aquí, y no al asignarlo, para que el aviso
+  # salga una vez en watch.log y no en `--varada` ni `--pendiente`.
+  if [[ ! $RETOMAR_ESPERA =~ ^[0-9]{1,9}$ ]]; then
+    log "cola-$n: DEVKIT_WATCH_RETOMAR_ESPERA='$RETOMAR_ESPERA' no es un número entero de segundos; se ignora y rigen 600 s"
+    RETOMAR_ESPERA=600
+  fi
   filas=$(cards_varadas 2>/dev/null) || return 1
   ahora=$(date +%s)
   while IFS=$'\t' read -r estado clave; do
