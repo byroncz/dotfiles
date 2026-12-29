@@ -3729,6 +3729,7 @@ RET=$(cd "$RET" && pwd -P)
 mkdir -p "$RET/ws/.devkit"
 printf 'project = "DEVKIT"\n' >"$RET/ws/.devkit/devkit.toml"
 git init -q "$RET/ws"
+git -C "$RET/ws" symbolic-ref HEAD refs/heads/main # el init de CI crea master
 git -C "$RET/ws" add .devkit/devkit.toml
 git -C "$RET/ws" -c user.name=test -c user.email=test@example.com commit -q --no-gpg-sign -m init
 cat >"$RET/notion.sh" <<FIN
