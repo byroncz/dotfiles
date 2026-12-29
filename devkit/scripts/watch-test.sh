@@ -3719,4 +3719,132 @@ check_igual "varada: solo consulta activas, no escribe en Notion" "activas DEVKI
   "$(sort -u "$VAR/llamadas")"
 check_igual "varada: no lanza nada ni escribe en RUN_DIR" skill.lock "$(ls -A "$VAR/run")"
 
+# --- Retoma de la card varada (DEVKIT-551) -----------------------------------
+# watch.sh y cola.sh reales, con dobles de notion.sh y de devkit-run.sh. El de
+# devkit-run anota cada lanzamiento con su DEVKIT_ORIGEN; con `ocupado`, hay
+# otro agente vivo. Sin `cola`, corre cola.sh; con él, un doble que imprime su
+# contenido.
+RET=$(mktemp -d "$TMP/retoma.XXXXXX")
+RET=$(cd "$RET" && pwd -P)
+mkdir -p "$RET/ws/.devkit"
+printf 'project = "DEVKIT"\n' >"$RET/ws/.devkit/devkit.toml"
+git init -q "$RET/ws"
+git -C "$RET/ws" add .devkit/devkit.toml
+git -C "$RET/ws" -c user.name=test -c user.email=test@example.com commit -q --no-gpg-sign -m init
+cat >"$RET/notion.sh" <<FIN
+#!/usr/bin/env bash
+[ "\$1" = activas ] || { echo '[]'; exit 0; }
+[ ! -f "$RET/notion-falla" ] || exit 1
+cat "$RET/activas.json"
+FIN
+cat >"$RET/devkit-run" <<FIN
+#!/usr/bin/env bash
+if [ "\$1" = --otros-agentes ]; then
+  [ ! -f "$RET/ocupado" ] || { echo "4242 claude -p /pr-review 9"; exit 1; }
+  exit 0
+fi
+printf '%s %s\n' "\${DEVKIT_ORIGEN:-sin-origen}" "\$*" >>"$RET/lanzamientos"
+FIN
+cat >"$RET/cola-doble" <<FIN
+#!/usr/bin/env bash
+[ "\${1:-}" = --planificar ] || cat "$RET/cola"
+FIN
+printf '#!/usr/bin/env bash\nexit 0\n' >"$RET/ps-vacio"
+chmod +x "$RET/notion.sh" "$RET/devkit-run" "$RET/cola-doble" "$RET/ps-vacio"
+
+ret_env=(DEVKIT_WS="$RET/ws" DEVKIT_RUN_DIR="$RET/run" DEVKIT_NOTION_BIN="$RET/notion.sh"
+  DEVKIT_RUN_BIN="$RET/devkit-run" DEVKIT_PS_BIN="$RET/ps-vacio" DEVKIT_COSTOS_LOG="$RET/costos.log")
+ret_limpiar() {
+  rm -rf "${RET:?}/run"
+  rm -f "$RET/lanzamientos" "$RET/watch.log" "$RET/ocupado" "$RET/notion-falla" "$RET/cola" "$RET/ws/sin-commit.txt"
+  git -C "$RET/ws" symbolic-ref HEAD refs/heads/main
+  printf '[%s]\n' "$var_una" >"$RET/activas.json"
+  mkdir -p "$RET/run"
+}
+ret_pasada() {  # ret_pasada <n> [VAR=valor ...]; deja en RET_OUT lo que lanzó solo ella
+  local n=$1 cola=()
+  shift
+  [ ! -f "$RET/cola" ] || cola=(DEVKIT_COLA_BIN="$RET/cola-doble")
+  rm -f "$RET/lanzamientos"
+  env "${ret_env[@]}" "${cola[@]}" "$@" bash "$WATCH" --intentar-lanzar-cola "$n" >>"$RET/watch.log" 2>&1
+  RET_OUT=$(cat "$RET/lanzamientos" 2>/dev/null)
+}
+# Como si el bucle llevara <s> segundos viendo la card varada.
+ret_envejecer() { echo $(($(date +%s) - $1)) >"$RET/run/varada-DEVKIT-61"; }
+ret_marca() { [ -f "$RET/run/varada-DEVKIT-61" ] && echo si || echo no; }
+ret_avisos() { grep -c 'DEVKIT-61 varada En progreso' "$RET/watch.log"; }
+OUT="$RET/watch.log"
+RETOMA="bucle task-start DEVKIT-61"
+
+ret_limpiar
+ret_pasada 1
+check_igual "retoma: la primera pasada no lanza" "" "$RET_OUT"
+check_log "retoma: avisa la Clave y cuánto falta" \
+  'cola-1: DEVKIT-61 varada En progreso sin nadie trabajándola; si sigue así, se retoma en 600 s'
+ret_pasada 2
+check_igual "retoma: la segunda tampoco lanza ni repite el aviso" " 1" "$RET_OUT $(ret_avisos)"
+ret_envejecer 590; ret_pasada 3
+check_igual "retoma: antes de los 600 s no lanza" "" "$RET_OUT"
+ret_envejecer 600; ret_pasada 4
+check_igual "retoma: a los 600 s lanza task-start con origen bucle" "$RETOMA" "$RET_OUT"
+check_log "retoma: la línea terminado nombra la retoma, task-start y la Clave" \
+  'cola-4 terminado: bash, retomada la card varada: task-start DEVKIT-61'
+ret_pasada 5
+check_igual "retoma: tras lanzar, la espera empieza de nuevo" " 2" "$RET_OUT $(ret_avisos)"
+
+ret_limpiar
+ret_pasada 1 DEVKIT_WATCH_RETOMAR_ESPERA=0
+check_igual "retoma: con espera 0 lanza en la primera pasada" "$RETOMA" "$RET_OUT"
+check_igual "retoma: con espera 0 no avisa cuánto falta" 0 "$(ret_avisos)"
+ret_limpiar
+ret_envejecer 101; ret_pasada 1 DEVKIT_WATCH_RETOMAR_ESPERA=100
+check_igual "retoma: la espera es configurable" "$RETOMA" "$RET_OUT"
+
+ret_limpiar
+ret_envejecer 700
+exec 9>"$RET/run/skill.lock"; flock 9
+ret_pasada 1
+exec 9>&-
+check_igual "retoma: ocupada no lanza y olvida la espera" " no" "$RET_OUT $(ret_marca)"
+ret_pasada 2
+check_igual "retoma: varada otra vez, la espera empieza de cero" " 1" "$RET_OUT $(ret_avisos)"
+
+for ret_estado in Bloqueada Lista; do
+  ret_limpiar
+  ret_envejecer 700
+  printf '[%s]\n' "$(var_card DEVKIT-61 "$ret_estado" Tarea claude)" >"$RET/activas.json"
+  [ "$ret_estado" != Lista ] || echo DEVKIT-90 >"$RET/cola"
+  ret_pasada 1
+  check_igual "retoma: la card pasa a $ret_estado, se olvida la espera" no "$(ret_marca)"
+done
+
+ret_limpiar
+ret_envejecer 700; echo pausa >"$RET/run/modo"; ret_pasada 1
+check_igual "retoma: en pausa no lanza y olvida la espera" " no" "$RET_OUT $(ret_marca)"
+ret_envejecer 700; echo alto >"$RET/run/modo"; ret_pasada 2
+check_igual "retoma: en alto no lanza" "" "$RET_OUT"
+rm "$RET/run/modo"
+ret_envejecer 700; printf '1\tcaducada\n' >"$RET/run/sesion-caducada"; ret_pasada 3
+check_igual "retoma: con la sesión caducada no lanza" "" "$RET_OUT"
+
+ret_limpiar
+ret_envejecer 700; : >"$RET/ws/sin-commit.txt"; ret_pasada 1
+check_igual "retoma: con el workspace sucio no lanza" "" "$RET_OUT"
+check_log "retoma: con el workspace sucio deja cola-<n> espera" 'cola-1 espera: workspace sucio'
+git -C "$RET/ws" symbolic-ref HEAD refs/heads/fix/DEVKIT-61-a-medias
+ret_pasada 2
+check_igual "retoma: sucio en la rama de la propia card, lanza" "$RETOMA" "$RET_OUT"
+
+ret_limpiar
+ret_envejecer 700; : >"$RET/ocupado"; ret_pasada 1
+check_igual "retoma: con otro agente vivo no lanza" "" "$RET_OUT"
+check_log "retoma: con otro agente vivo deja cola-<n> espera" 'cola-1 espera: otro agente: 4242'
+rm "$RET/ocupado"; ret_pasada 2
+check_igual "retoma: libre el workspace, lanza sin volver a esperar" "$RETOMA" "$RET_OUT"
+
+# Con cola.sh doblado la pregunta se hace aunque Notion no responda.
+ret_limpiar
+ret_envejecer 700; : >"$RET/cola"; : >"$RET/notion-falla"; ret_pasada 1
+check_igual "retoma: si la pregunta falla no lanza, y conserva la espera" " si" "$RET_OUT $(ret_marca)"
+
 exit $fail

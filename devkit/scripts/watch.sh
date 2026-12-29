@@ -13,6 +13,7 @@
 #   PR mergeado, sin marcador devkit-closed                 -> task-close.sh
 #   sin PR: Épica en Lista sin hijas (cola.sh --planificar) -> epic-plan
 #   sin PR: la misma Épica tras DEVKIT_WATCH_PLAN_INTENTOS   -> task-block.sh
+#   sin PR: Tarea En progreso sin nadie encima (--varada)   -> task-start (retoma, DEVKIT-551)
 #
 # PR marcado draft en GitHub                                -> nada (DEVKIT-250)
 # mergeable=CONFLICTING en GitHub (con main)                -> task-fix "mezcla origin/main..."
@@ -58,6 +59,14 @@
 # hijas, se relanza hasta `DEVKIT_WATCH_PLAN_INTENTOS` veces (2 por defecto) y
 # después se bloquea la Épica (DEVKIT-519); las que no tienen Criterios de
 # aceptación solo dejan un aviso en watch.log. Ver `planificar_epica`.
+#
+# El bucle también lanza `task-start` para retomar una card varada (DEVKIT-551):
+# una `En progreso` sin PR y sin agente, por ejemplo tras la expulsión de una VM
+# Spot, que detendría la cola entera. Cuando la cola no entrega nada, pregunta
+# lo mismo que `--varada`; si la card sigue `varada` durante
+# `DEVKIT_WATCH_RETOMAR_ESPERA` segundos (600 por defecto; `0` no espera), la
+# relanza y task-begin.sh la reanuda sobre su rama. No tiene tope de retomas.
+# Ver `retomar_varada`.
 #
 # Antes de eso, cada pasada también corre `arrastrar_hijas` (DEVKIT-121): una
 # Épica en Lista o En progreso con hijas en Backlog -creadas a mano, o antes
@@ -264,6 +273,8 @@ APPROVAL_MAX_AGE="${DEVKIT_WATCH_APPROVAL_AGE:-1800}"
 # Lanzamientos de `epic-plan` sobre una Épica que sigue sin hijas antes de
 # bloquearla (DEVKIT-519). Dos: con uno solo, una caída pasajera la bloquearía.
 PLAN_INTENTOS="${DEVKIT_WATCH_PLAN_INTENTOS:-2}"
+# Cuánto debe llevar una card `varada` sin interrupción antes de retomarla.
+RETOMAR_ESPERA="${DEVKIT_WATCH_RETOMAR_ESPERA:-600}"
 # Cierre y bloqueo en bash (DEVKIT-55). MERGED_INTERVAL es el tick del bucle de
 # PRs mergeados: una consulta liviana a GitHub (una lista de PRs) cada 30 s
 # cabe de sobra en el límite de 5000 peticiones por hora del token.
@@ -1365,6 +1376,46 @@ cards_varadas() {
   done <<<"$claves"
 }
 
+# --- Retoma de la card varada (DEVKIT-551) -----------------------------------
+# `cola.sh` no entrega nada mientras haya una Tarea `En progreso`, así que una
+# que quedó sin nadie encima detiene el proyecto. `$RUN_DIR/varada-<Clave>`
+# guarda desde cuándo el bucle la ve `varada`; se borra en cuanto deja de
+# estarlo y en pausa, en alto o sin sesión, así que la espera empieza de nuevo.
+olvidar_varadas() { rm -f "$RUN_DIR"/varada-*; }
+
+# Sale con 0 si la pasada ya dijo o lanzó algo y con 1 si no hay qué retomar
+# todavía, o no se pudo saber.
+retomar_varada() {  # retomar_varada <n>
+  local n=$1 filas estado clave marca desde ahora vistas=" " lista="" motivo
+  filas=$(cards_varadas 2>/dev/null) || return 1
+  ahora=$(date +%s)
+  while IFS=$'\t' read -r estado clave; do
+    [ "$estado" = varada ] || continue
+    vistas+="$clave "
+    marca="$RUN_DIR/varada-$clave"
+    if [ ! -f "$marca" ]; then
+      printf '%s\n' "$ahora" >"$marca"
+      [ "$RETOMAR_ESPERA" -eq 0 ] \
+        || log "cola-$n: $clave varada En progreso sin nadie trabajándola; si sigue así, se retoma en $RETOMAR_ESPERA s"
+    fi
+    desde=$(<"$marca")
+    [ -n "$lista" ] || [ $((ahora - desde)) -lt "$RETOMAR_ESPERA" ] || lista=$clave
+  done <<<"$filas"
+  for marca in "$RUN_DIR"/varada-*; do
+    [[ $vistas == *" ${marca##*/varada-} "* ]] || rm -f "$marca"
+  done
+  [ -n "$lista" ] || return 1
+  motivo=$(motivo_de_espera "$lista")
+  if [ -n "$motivo" ]; then
+    avisar_espera_cola "$n" "$motivo"
+    return 0
+  fi
+  # Se lance o falle, la próxima retoma vuelve a esperar el plazo entero.
+  rm -f "$RUN_DIR/varada-$lista"
+  lanzar_de_cola "$n" task-start "$lista" "retomada la card varada"
+  return 0
+}
+
 # --- Card desbloqueada en Notion sin comentario (DEVKIT-288) -----------------
 # `decide` solo lee el PR: mover la card a `Revisión automática` no levanta el
 # bloqueo, lo levanta el comentario. Mientras falte, queda un archivo por
@@ -1792,6 +1843,7 @@ planificar_epica() {  # planificar_epica <n>
     esac
   done <<<"$plan"
   [ -n "$epica" ] || return 1
+  olvidar_varadas # la cola solo ofrece una Épica sin ninguna Tarea En progreso
   if [ -f "$RUN_DIR/plan-$epica" ]; then
     IFS=$'\t' read -r intentos marca visto <"$RUN_DIR/plan-$epica"
     # La cola solo ofrece lo que está en Lista: si la bloquearon, ya volvió.
@@ -1848,12 +1900,15 @@ elegir_y_lanzar() {  # elegir_y_lanzar <n>; solo desde `lanzar_cola`
     return
   fi
   if [ -z "$siguiente" ]; then
+    # Con una Tarea En progreso la cola sale vacía: aquí se ve si quedó varada.
+    retomar_varada "$n" && return 0
     if [ -n "$LANZAR_COLA_ULTIMO_MOTIVO" ]; then
       log "cola-$n sin cards: la cola no tiene qué lanzar, ya no rige el motivo de espera anterior"
       LANZAR_COLA_ULTIMO_MOTIVO=""
     fi
     return 0
   fi
+  olvidar_varadas
   motivo=$(motivo_de_espera "$siguiente")
   if [ -n "$motivo" ]; then
     avisar_espera_cola "$n" "$motivo"
@@ -1898,10 +1953,10 @@ lanzar_cola() {  # lanzar_cola <n>
 # H1 de la revisión).
 intentar_lanzar_cola() {  # intentar_lanzar_cola <n>
   case "$(modo_actual)" in
-    pausa) return 75 ;;
-    alto) return 76 ;;
+    pausa) olvidar_varadas; return 75 ;;
+    alto) olvidar_varadas; return 76 ;;
   esac
-  [ ! -f "$SESION_FILE" ] || return 77
+  [ ! -f "$SESION_FILE" ] || { olvidar_varadas; return 77; }
   lanzar_cola "$1"
   return 0
 }
