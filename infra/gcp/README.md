@@ -558,9 +558,9 @@ vuelve la cuenta a cero:
   a `devkit-run --ocioso`: sin agentes, sin cards `En progreso` ni en `Revisión
   automática`, cola vacía y ningún PR con una acción pendiente del bucle
   (cerrar, corregir, revisar). Una Épica `En progreso` no cuenta: cuentan sus
-  hijas. Una card en `En progreso` sin agente (atascada) sí cuenta: el bucle no
-  la relanza, así que la VM sigue encendida y cobrando hasta que la relances o
-  la saques de ese estado.
+  hijas. Una card en `En progreso` sin agente (atascada) sí cuenta: la VM sigue
+  encendida y cobrando mientras el bucle [la retoma](#la-card-que-quedó-en-progreso)
+  o, si es de las que no retoma, hasta que la saques de ese estado.
 
 Si Notion, GitHub o Docker no responden, el contenedor está caído o un proyecto
 tiene una versión sin `--ocioso`, la VM **no** se apaga. El motivo queda en el
@@ -647,9 +647,9 @@ Por eso una sola pregunta cubre todos los casos.
 
 - El comentario que cuenta es el del **PR en GitHub**. Un comentario en la card
   de Notion no enciende la VM.
-- En `En progreso` nadie relanza la card: la VM enciende y espera a que corras
-  `dk task-start <Clave>`. Le pasa lo mismo a una Spot VM expulsada a mitad de
-  una card. Hoy la VM no es Spot.
+- Con la VM encendida, el bucle [retoma solo la card que quedó `En
+  progreso`](#la-card-que-quedó-en-progreso), también la que cortó una expulsión
+  de Spot. Hoy la VM no es Spot.
 
 ### Cuando Google expulsa la VM Spot
 
@@ -674,11 +674,44 @@ pasada periódica no llega, porque GitHub no dispara el cron (DEVKIT-548). Al
 (`gh workflow run encender-vm -R byroncz/dotfiles`): no esperes a que la VM
 vuelva sola, dispáralo o enciéndela a mano.
 
-Queda a mano la card que estaba `En progreso`: no se retoma sola (hasta
-DEVKIT-538). Con la VM encendida, [entra por SSH](#entrar-por-iap), abre
-`~/.devkit/bin/devkit shell devkit` y corre `dk task-start <Clave>`. Los cambios
-sin commit de su rama siguen en `/workspace`, y al relanzar quedan en un commit
-`wip(<Clave>)`. Hasta que la relances, la VM sigue encendida y cobrando.
+#### La card que quedó `En progreso`
+
+Con la VM encendida, el bucle la retoma solo: no hace falta entrar por SSH. Vale
+para toda Tarea `En progreso` sin PR y sin nadie trabajándola, la haya cortado
+Google u otra cosa.
+
+1. Espera 10 minutos (`DEVKIT_WATCH_RETOMAR_ESPERA`, 600 segundos por defecto) y
+   relanza `task-start` sobre su rama. Los cambios sin commit de esa rama, que
+   siguen en `/workspace`, quedan en un commit `wip(<Clave>)`.
+2. Si vuelve a quedar sin nadie, repite, hasta 2 retomas
+   (`DEVKIT_WATCH_RETOMAR_INTENTOS`, 2 por defecto). La cuenta sobrevive a un
+   reinicio de la VM.
+3. Si las agota sin abrir el PR, tras otra espera la deja `Bloqueada`, con el
+   motivo en la card. Cuando la devuelvas a `En progreso`, la cuenta empieza de
+   cero.
+
+No retoma las cards con `Agente` `humano` ni las que ya tienen PR. Tampoco
+mientras el workspace tenga cambios sin commit ajenos a la rama de la card, corra
+otro agente, la sesión de Claude esté caducada o el bucle esté en `--pausa` o
+`--alto`.
+
+**Cuánto sigue encendida la VM.** Mientras la card espera o se retoma cuenta como
+trabajo, así que la VM sigue encendida y cobrando. Si nunca llega a entregar, son
+tres esperas de 10 minutos más lo que duren las dos retomas. Una vez
+`Bloqueada` deja de contar: sin otro trabajo, el [apagado
+automático](#cómo-se-apaga) puede apagarla.
+
+**Trabajarla a mano.** Para que el bucle no la retome, haz una de estas dos cosas
+antes de que venza la espera. Para ambas, [entra por SSH](#entrar-por-iap) y abre
+`~/.devkit/bin/devkit shell devkit`.
+
+- Abre una sesión interactiva sobre el workspace: `cd /workspace && claude`.
+  Mientras siga abierta no hay retoma; al cerrarla, la espera empieza de cero.
+- Corre `dk --pausa`. El bucle no retoma la card ni toma cards nuevas, pero sigue
+  revisando y corrigiendo los PRs abiertos, hasta que corras `dk --reanudar`. La
+  pausa se borra si el contenedor o la VM se reinician.
+
+En los dos casos la card sigue `En progreso`, así que la VM no se apaga sola.
 
 #### Volver a estándar
 
