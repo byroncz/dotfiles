@@ -1397,7 +1397,9 @@ olvidar_varadas() { rm -f "$RUN_DIR"/varada-*; }
 # `$RETOMAS_FILE`. A diferencia de la espera, pausa, alto y la sesión caducada
 # la conservan: solo se olvida cuando la pregunta deja de nombrar la card, o
 # tras bloquearla. No cuenta lo que `devkit-run` cortó antes de correr (65, 69
-# y 71).
+# y 71). Un corte de sesión a mitad de la retoma sí gasta un intento, a
+# propósito y a diferencia de DEVKIT-519: con la sesión caducada el humano ya
+# tiene que entrar a hacer `/login`.
 olvidar_retomas() { rm -f "$RETOMAS_FILE"; }
 
 retomas_de() {  # retomas_de <Clave>
