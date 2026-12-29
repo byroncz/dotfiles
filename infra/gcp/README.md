@@ -707,9 +707,9 @@ antes de que venza la espera. Para ambas, [entra por SSH](#entrar-por-iap) y abr
 
 - Abre una sesión interactiva sobre el workspace: `cd /workspace && claude`.
   Mientras siga abierta no hay retoma; al cerrarla, la espera empieza de cero.
-- Corre `dk --pausa`. Detiene todo el bucle, que tampoco toma cards nuevas, hasta
-  que corras `dk --reanudar`. La pausa se borra si el contenedor o la VM se
-  reinician.
+- Corre `dk --pausa`. El bucle no retoma la card ni toma cards nuevas, pero sigue
+  revisando y corrigiendo los PRs abiertos, hasta que corras `dk --reanudar`. La
+  pausa se borra si el contenedor o la VM se reinician.
 
 En los dos casos la card sigue `En progreso`, así que la VM no se apaga sola.
 
