@@ -1,0 +1,29 @@
+# Construye la imagen del vigilante y la prueba como servicio y como job
+# (DEVKIT-564). Aparte de `autopruebas` porque necesita Docker y solo interesa
+# cuando cambia la imagen. Sin secretos: GCP se reemplaza con dobles.
+name: imagen-vigilante
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - infra/gcp/vigilante/**
+      - .github/workflows/imagen-vigilante.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  humo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Construir y probar la imagen
+        run: bash infra/gcp/vigilante/humo.sh
