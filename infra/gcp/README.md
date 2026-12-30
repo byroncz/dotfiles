@@ -143,7 +143,7 @@ vuelve a pausarlo como en el [paso 1](#1-comprobar).
     sudo tar --numeric-owner -C $v/workspace-devkit/_data -czf workspace.tgz .
   else   # sin volumen, /workspace vive dentro del contenedor
     docker cp devkit-devkit:/workspace - >workspace-capa.tar
-    gzip -c workspace-capa.tar >workspace-capa.tgz
+    gzip -nc workspace-capa.tar >workspace-capa.tgz
     rm workspace-capa.tar
   fi
   sudo tar --numeric-owner -C $v/claude-devkit/_data -czf claude.tgz .
@@ -164,7 +164,7 @@ vuelve a pausarlo como en el [paso 1](#1-comprobar).
       sudo tar --numeric-owner -C "$v/workspace-$p/_data" -czf "workspace-$p.tgz" .
     else   # sin volumen (hasta la 1.2.0), /workspace vive dentro del contenedor
       docker cp "devkit-$p:/workspace" - >"capa-$p.tar"
-      gzip -c "capa-$p.tar" >"capa-$p.tgz"
+      gzip -nc "capa-$p.tar" >"capa-$p.tgz"
       rm "capa-$p.tar"
     fi
     cp ~/.devkit/"$p"/devkit.env "$p.devkit.env"
