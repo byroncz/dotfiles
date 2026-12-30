@@ -184,3 +184,9 @@ variable "watch_bot" {
     error_message = "watch_bot debe ser un login de GitHub."
   }
 }
+
+variable "notion_propiedad_estado" {
+  description = "Id de la propiedad Estado de la base Tareas de Notion, codificado para URL. No es un secreto. La puerta lanza una pasada cuando un aviso dice que cambió."
+  type        = string
+  default     = "Vo%60%3A"
+}
