@@ -59,11 +59,7 @@ a DEVKIT-541 o para [volver a estándar](#volver-a-estándar), lee este aviso:
 > **Sin el volumen `workspace-devkit`, el paso 4 pide un cambio a mano.** El
 > paso 2 deja entonces `workspace-capa.tgz` en vez de `workspace.tgz`. En el paso
 > 4, en el comando que extrae `workspace.tgz`, pon ese nombre y agrega
-> `--strip-components=1`.
->
-> Haya o no volumen, revisa los tamaños con `ls -l ~/respaldo` antes del
-> `apply`: una copia vacía pesa unas decenas de bytes. Corregir esto está
-> pendiente en
+> `--strip-components=1`. Corregir esto está pendiente en
 > [DEVKIT-558](https://app.notion.com/p/44627957d23d81b89611dbd78654fe5c).
 
 El plan real (2026-12-28, `main` en `8a27b51`) reemplaza la instancia, con su
@@ -183,13 +179,32 @@ La copia de `/workspace` de `devkit` se llama `workspace.tgz` si salió del
 volumen y `workspace-capa.tgz` si salió del contenedor con `docker cp`. La de
 cada otro proyecto, `workspace-<p>.tgz` o `capa-<p>.tgz`.
 
-En Cloud Shell, saca la copia, comprueba que se lee (cuatro `ok`, más tres por
-cada otro proyecto) y, como red de seguridad para lo que el inventario no vea,
-toma una instantánea del disco:
+En Cloud Shell, saca la copia y revisa cada `.tgz`. Debe salir un `ok` por copia:
+cuatro, más tres por cada otro proyecto.
 
 ```sh
 gcloud compute scp --recurse devkit:respaldo ~/ $VM --tunnel-through-iap
-for f in ~/respaldo/*.tgz; do tar -tzf "$f" >/dev/null && echo "ok $f"; done
+for f in ~/respaldo/*.tgz; do
+  n=$(stat -c %s "$f")
+  if [ "$n" -ge 120 ] && tar -tzf "$f" >/dev/null; then echo "ok $f ($n bytes)"
+  else echo "SOSPECHOSA $f ($n bytes)"; fi
+done
+```
+
+Una copia sale `SOSPECHOSA` si pesa menos de 120 bytes o si `tar` no la puede
+leer. El tamaño se mira aparte porque `tar -tzf` sale bien, sin listar nada, ante
+una copia de 0 o de 20 bytes. El umbral sale de medidas con GNU tar 1.35: un
+`tar` que falla puede dejar 0 o 20 bytes; uno sin entradas pesa 45 y el de un
+directorio vacío, unos 100. Con un solo archivo dentro, aunque esté vacío, ya
+pasa de 130.
+
+**Con una copia `SOSPECHOSA`, o si falta alguna, no sigas hasta rehacerla:**
+repite en la VM el bloque de arriba, como tras un fallo, y vuelve a correr este.
+
+Con todas en `ok`, detén la VM y, como red de seguridad para lo que el inventario
+no vea, toma una instantánea del disco:
+
+```sh
 gcloud compute instances stop devkit $VM
 gcloud compute disks snapshot devkit $VM --snapshot-names=devkit-antes-de-recrear
 gcloud compute snapshots describe devkit-antes-de-recrear --project=devkit-dcz \
