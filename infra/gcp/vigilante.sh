@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # El vigilante de la VM de devkit (DEVKIT-534). Corre fuera de la VM, en un
-# runner: sin /run/devkit, sin Docker y sin procesos del devkit. Cada corrida
-# es una pasada: con la VM en TERMINATED y trabajo pendiente en el bucle, la
-# enciende. No guarda nada entre pasadas: con la VM ya encendida no hace nada.
+# runner de GitHub o en un job de Cloud Run (`vigilante/pasada.sh`): sin
+# /run/devkit, sin Docker y sin procesos del devkit. Cada corrida es una pasada:
+# con la VM en TERMINATED y trabajo pendiente en el bucle, la enciende. No
+# guarda nada entre pasadas: con la VM ya encendida no hace nada.
 # De gcloud usa solo `instances describe` e `instances start`: no puede crear
 # una VM.
 #
