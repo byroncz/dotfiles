@@ -19,8 +19,11 @@
 #
 # Alta de la suscripción de Notion: manda una vez, sin firma, un cuerpo con
 # `verification_token`, que es la clave con la que firma sus avisos. La puerta
-# la guarda como versión nueva del secreto solo si este no tiene un valor
-# vigente. Para renovarla, destruye antes la versión guardada.
+# la guarda como versión nueva del secreto solo si este no tiene versiones o la
+# más reciente está destruida. Para renovarla, destruye antes la versión
+# guardada; desactivarla no basta, porque se puede volver a activar. Para
+# distinguir los dos casos, la identidad del servicio necesita leer el estado de
+# la versión (`roles/secretmanager.viewer` sobre ese secreto).
 #
 # Respuestas:
 #   202  lanzó una pasada
@@ -202,12 +205,20 @@ guardar_token() {
   if pedir "$url/versions/latest:access" -H "@$tmp/auth"; then
     responder "409 Conflict" "$no: el secreto $secreto ya tiene uno"
   fi
-  # Solo dos respuestas dicen que no hay un valor vigente: 404 (sin versiones) y
-  # FAILED_PRECONDITION (la versión más reciente, que es `latest`, está destruida
-  # o desactivada). Con cualquier otra no se sabe, y no se escribe.
+  # Se escribe solo si no hay valor y no puede volver: 404 (sin versiones) o la
+  # versión más reciente, que es `latest`, destruida. FAILED_PRECONDITION también
+  # llega con una versión desactivada, que se puede reactivar, así que se
+  # consulta su estado. Con cualquier otra respuesta no se sabe.
   estado="$(jq -r '.error.status // empty' "$tmp/respuesta" 2>/dev/null)"
-  [ "$codigo" = 404 ] || [ "$codigo $estado" = "400 FAILED_PRECONDITION" ] ||
+  if [ "$codigo $estado" = "400 FAILED_PRECONDITION" ]; then
+    pedir "$url/versions/latest" -H "@$tmp/auth" ||
+      responder "503 Service Unavailable" "$no: no pude consultar el estado del secreto $secreto: $(motivo)"
+    estado="$(jq -r '.state // empty' "$tmp/respuesta" 2>/dev/null)"
+    [ "$estado" = DESTROYED ] ||
+      responder "503 Service Unavailable" "$no: la última versión del secreto $secreto no está destruida (estado ${estado:-desconocido})"
+  elif [ "$codigo" != 404 ]; then
     responder "503 Service Unavailable" "$no: no pude leer el secreto $secreto: $(motivo)"
+  fi
   jq -c '{payload: {data: (.verification_token | @base64)}}' "$tmp/cuerpo" >"$tmp/version" ||
     responder "500 Internal Server Error" "$no: no pude armar la petición"
   # Sin `motivo`: el mensaje de error de esta llamada podría citar el valor

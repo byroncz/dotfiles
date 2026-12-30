@@ -52,6 +52,9 @@ case "$url" in
     [ "${ADD_CODIGO:-200}" = 200 ] || contestar "$ADD_CODIGO" \
       "{\"error\":{\"status\":\"PERMISSION_DENIED\",\"message\":$(jq -c .payload.data "$VERSION")}}"
     contestar 200 '{"name":"projects/p/secrets/clave-notion/versions/1"}' ;;
+  https://secretmanager.googleapis.com/*/versions/latest)
+    [ "${ESTADO_CODIGO:-200}" = 200 ] || contestar "$ESTADO_CODIGO" "$error"
+    contestar 200 "{\"state\":\"${ESTADO_VERSION:-DESTROYED}\"}" ;;
   https://secretmanager.googleapis.com/*)
     [ "${SECRETO_CODIGO:-200}" = 200 ] || contestar "$SECRETO_CODIGO" "${SECRETO_ERROR:-$error}"
     [ -z "${SECRETO_CUERPO:-}" ] || contestar 200 "$SECRETO_CUERPO"
@@ -255,6 +258,15 @@ fi
 destruida='{"error":{"code":400,"status":"FAILED_PRECONDITION","message":"Secret Version is in DESTROYED state."}}'
 avisar_notion "" SECRETO_CODIGO=400 SECRETO_ERROR="$destruida"
 guardado "alta tras destruir el token: lo guarda" 200 1 "guardé"
+if grep -qxF 'GET https://secretmanager.googleapis.com/v1/projects/p/secrets/clave-notion/versions/latest Authorization: Bearer token-de-prueba;' "$tmp/llamadas"; then
+  ok "el estado de la versión se consulta con su cabecera"
+else
+  falla "el estado de la versión se consulta con su cabecera"
+fi
+avisar_notion "" SECRETO_CODIGO=400 SECRETO_ERROR="$destruida" ESTADO_VERSION=DISABLED
+guardado "alta con el token desactivado: no escribe" 503 0 "no está destruida (estado DISABLED)"
+avisar_notion "" SECRETO_CODIGO=400 SECRETO_ERROR="$destruida" ESTADO_CODIGO=403
+guardado "alta sin poder consultar el estado: no escribe" 503 0 "no pude consultar el estado"
 avisar_notion ""
 guardado "alta con token guardado: no lo reemplaza" 409 0 "ya tiene uno"
 avisar_notion "$(firmar "$tmp/cuerpo" otro-token)"
