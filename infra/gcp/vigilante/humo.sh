@@ -142,4 +142,20 @@ for linea in 'devkit-puerta: lancé una pasada (pull_request)' \
   fi
 done
 
+# Junto a puerta.sh viven otros scripts, y lighttpd ejecuta como CGI todo `.sh`:
+# pedirlos por su nombre tiene que llegar igual a la puerta. Se miran solo las
+# líneas nuevas: las de los avisos a la raíz ya están en el log.
+base="$url"
+for script in pasada.sh entorno.sh; do
+  antes="$(docker logs "$contenedor" 2>&1 | wc -l)"
+  url="$base$script"
+  aviso "aviso firmado a /$script" 202 "$tmp/cuerpo" -H "$(firmar "$tmp/cuerpo")"
+  nuevo="$(docker logs "$contenedor" 2>&1 | tail -n "+$((antes + 1))")"
+  if [ "$nuevo" = 'devkit-puerta: lancé una pasada (pull_request)' ]; then
+    ok "/$script lo atiende la puerta"
+  else
+    falla "salida del contenedor ante /$script" "$nuevo"
+  fi
+done
+
 exit "$fallos"
