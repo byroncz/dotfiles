@@ -39,15 +39,16 @@ cuenta de facturación).
 ## Antes de un `apply` sobre una VM que ya existe
 
 La VM de `devkit-dcz` ya es Spot con 15 GB (se recreó el 2026-12-29). **Un
-`apply` que reemplaza la instancia borra su disco.** Ocurre en dos casos:
+`apply` que reemplaza la instancia borra su disco.** Los dos casos conocidos:
 
 - Una VM desplegada desde este módulo antes de DEVKIT-541 y no recreada: un
   `apply` con los valores por defecto la pasa a Spot, y eso la reemplaza.
 - Cualquier VM, si el `apply` cambia `provisioning_model`, también por olvidar el
   `-var` con el que se creó.
 
-Antes de aplicar, corre `terraform plan`: si propone reemplazar la instancia
-(`must be replaced`), no apliques y sigue [Recrear la VM](#recrear-la-vm).
+Puede haber otros, así que decide el `plan`. Antes de aplicar, corre `terraform
+plan`: si propone reemplazar la instancia (`must be replaced`), no apliques y
+sigue [Recrear la VM](#recrear-la-vm).
 
 ## Recrear la VM
 
