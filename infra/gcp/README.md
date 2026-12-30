@@ -128,39 +128,55 @@ los pasos 2 y 4 los respaldan y restauran.
 
 En la VM. El primer comando pone al día el bucket: debe decir `subido` dos veces.
 
+El bloque se detiene en el primer comando que falla y termina con `respaldo:
+FALLÓ`; sigue solo si termina con `respaldo: todos los comandos terminaron
+bien`. Para repetirlo tras un fallo, arranca cada proyecto que haya quedado
+detenido (`docker start devkit-<p>-proxy devkit-<p>`), espera a que esté listo y
+vuelve a pausarlo como en el [paso 1](#1-comprobar).
+
 ```sh
-docker exec devkit-devkit sh -c '. /run/devkit/env 2>/dev/null; bash "${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/claude-respaldo.sh" subir'
-~/.devkit/bin/devkit stop devkit
-mkdir -p -m 700 ~/respaldo && cd ~/respaldo
-v=/var/lib/docker/volumes
-if docker volume inspect workspace-devkit >/dev/null 2>&1; then
-  sudo tar --numeric-owner -C $v/workspace-devkit/_data -czf workspace.tgz .
-else   # sin volumen, /workspace vive dentro del contenedor
-  docker cp devkit-devkit:/workspace - >workspace-capa.tar &&
-    gzip -c workspace-capa.tar >workspace-capa.tgz && rm workspace-capa.tar
-fi
-sudo tar --numeric-owner -C $v/claude-devkit/_data -czf claude.tgz .
-sudo tar --numeric-owner -C $v/history-devkit/_data -czf history.tgz .
-cp ~/.devkit/devkit/devkit.env devkit.env
-cp /etc/default/devkit-apagado apagado.conf
-cp /etc/docker/daemon.json daemon.json
-sudo tar -C "$HOME" --exclude=./respaldo --exclude=./.devkit -czf home.tgz .
-# Los demás proyectos (si solo está devkit, no hace nada)
-for p in $(~/.devkit/bin/devkit ls | grep -vx devkit); do
-  ~/.devkit/bin/devkit stop "$p"
-  for n in claude history; do
-    sudo tar --numeric-owner -C "$v/$n-$p/_data" -czf "$n-$p.tgz" .
-  done
-  if docker volume inspect "workspace-$p" >/dev/null 2>&1; then
-    sudo tar --numeric-owner -C "$v/workspace-$p/_data" -czf "workspace-$p.tgz" .
-  else   # sin volumen (hasta la 1.2.0), /workspace vive dentro del contenedor
-    docker cp "devkit-$p:/workspace" - >"capa-$p.tar" &&
-      gzip -c "capa-$p.tar" >"capa-$p.tgz" && rm "capa-$p.tar"
+(   # en una subshell: un fallo corta el respaldo sin cerrar tu sesión SSH
+  set -e
+  trap '[ $? = 0 ] && echo "respaldo: todos los comandos terminaron bien" || echo "respaldo: FALLÓ; el error está arriba. No sigas."' EXIT
+  docker exec devkit-devkit sh -c '. /run/devkit/env 2>/dev/null; bash "${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/claude-respaldo.sh" subir'
+  ~/.devkit/bin/devkit stop devkit
+  mkdir -p -m 700 ~/respaldo
+  cd ~/respaldo
+  v=/var/lib/docker/volumes
+  if docker volume inspect workspace-devkit >/dev/null 2>&1; then
+    sudo tar --numeric-owner -C $v/workspace-devkit/_data -czf workspace.tgz .
+  else   # sin volumen, /workspace vive dentro del contenedor
+    docker cp devkit-devkit:/workspace - >workspace-capa.tar
+    gzip -c workspace-capa.tar >workspace-capa.tgz
+    rm workspace-capa.tar
   fi
-  cp ~/.devkit/"$p"/devkit.env "$p.devkit.env"
-  cp ~/.devkit/"$p"/.env "$p.compose.env"      # versión y puerto, para reinstalar
-done
-sudo chown "$USER" ./*.tgz && chmod 600 ./*
+  sudo tar --numeric-owner -C $v/claude-devkit/_data -czf claude.tgz .
+  sudo tar --numeric-owner -C $v/history-devkit/_data -czf history.tgz .
+  cp ~/.devkit/devkit/devkit.env devkit.env
+  cp /etc/default/devkit-apagado apagado.conf
+  if [ -e /etc/docker/daemon.json ]; then cp /etc/docker/daemon.json daemon.json; fi
+  sudo tar -C "$HOME" --exclude=./respaldo --exclude=./.devkit -czf home.tgz .
+  # Los demás proyectos (si solo está devkit, no hace nada)
+  proyectos=$(~/.devkit/bin/devkit ls)   # en la línea del `for`, su fallo no cortaría
+  for p in $proyectos; do
+    [ "$p" != devkit ] || continue
+    ~/.devkit/bin/devkit stop "$p"
+    for n in claude history; do
+      sudo tar --numeric-owner -C "$v/$n-$p/_data" -czf "$n-$p.tgz" .
+    done
+    if docker volume inspect "workspace-$p" >/dev/null 2>&1; then
+      sudo tar --numeric-owner -C "$v/workspace-$p/_data" -czf "workspace-$p.tgz" .
+    else   # sin volumen (hasta la 1.2.0), /workspace vive dentro del contenedor
+      docker cp "devkit-$p:/workspace" - >"capa-$p.tar"
+      gzip -c "capa-$p.tar" >"capa-$p.tgz"
+      rm "capa-$p.tar"
+    fi
+    cp ~/.devkit/"$p"/devkit.env "$p.devkit.env"
+    cp ~/.devkit/"$p"/.env "$p.compose.env"      # versión y puerto, para reinstalar
+  done
+  sudo chown "$USER" ./*.tgz
+  chmod 600 ./*
+)
 ```
 
 La copia de `/workspace` de `devkit` se llama `workspace.tgz` si salió del
