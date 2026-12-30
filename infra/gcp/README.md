@@ -1,8 +1,8 @@
 # VM de devkit en GCP
 
 Terraform de la máquina donde corre devkit: una red propia, una subred, una
-regla de firewall para IAP y una VM ARM64 (`c4a-standard-2`, Debian 13, disco
-`hyperdisk-balanced` de 50 GB), más un bucket para respaldar las credenciales de
+regla de firewall para IAP y una VM Spot ARM64 (`c4a-standard-2`, Debian 13, disco
+`hyperdisk-balanced` de 15 GB), más un bucket para respaldar las credenciales de
 Claude y la cuenta de servicio de la VM, que solo alcanza ese bucket. También
 declara la identidad con la que GitHub [enciende la VM cuando hay
 trabajo](#el-vigilante-que-la-enciende). Los valores están en `variables.tf`; por
@@ -38,14 +38,22 @@ cuenta de facturación).
 
 ## Antes de un `apply` sobre una VM que ya existe
 
-**Desde DEVKIT-541 y hasta que la VM se haya recreado (la de `devkit-dcz`, en
-DEVKIT-546), cualquier `terraform apply`, en toda VM desplegada desde este
-módulo, reemplaza la instancia y borra su disco.** El procedimiento está en
-[Recrear la VM](#recrear-la-vm).
+La VM de `devkit-dcz` ya es Spot con 15 GB (se recreó el 2026-12-29). **Un
+`apply` que reemplaza la instancia borra su disco.** Ocurre en dos casos:
+
+- Una VM desplegada desde este módulo antes de DEVKIT-541 y no recreada: un
+  `apply` con los valores por defecto la pasa a Spot, y eso la reemplaza.
+- Cualquier VM, si el `apply` cambia `provisioning_model`, también por olvidar el
+  `-var` con el que se creó.
+
+Antes de aplicar, corre `terraform plan`: si propone reemplazar la instancia
+(`must be replaced`), no apliques y sigue [Recrear la VM](#recrear-la-vm).
 
 ## Recrear la VM
 
-El plan real (2026-12-28, `main` en `8a27b51`) reemplaza la instancia, con su
+Con este procedimiento se recreó `devkit-dcz` el 2026-12-29; sirve para otra VM
+anterior a DEVKIT-541 o para [volver a estándar](#volver-a-estándar). El plan
+real (2026-12-28, `main` en `8a27b51`) reemplaza la instancia, con su
 disco de arranque, y el permiso del vigilante (`arrancar_vm`); nada más. Sigue
 los pasos en orden, en una sola pasada. En Cloud Shell, define:
 
@@ -522,10 +530,8 @@ pushea antes los cambios que quieras aplicar.
 
 El script que corre la VM está en sus metadatos, no en el disco: un cambio en
 `startup.sh` o `apagado.sh` llega con `terraform apply` y se instala en el
-siguiente arranque. **No corras ese `apply` sin más:** desde DEVKIT-541 y hasta
-que la VM se haya recreado (la de `devkit-dcz`, en DEVKIT-546), cualquier
-`apply`, en toda VM desplegada desde este módulo, reemplaza la instancia y
-**borra su disco**. El procedimiento está en [Recrear la VM](#recrear-la-vm).
+siguiente arranque. Antes, revisa [si ese `apply` borra el
+disco](#antes-de-un-apply-sobre-una-vm-que-ya-existe).
 
 Si tras unos minutos los contenedores no aparecen, mira el log desde la VM:
 
@@ -603,7 +609,7 @@ google_metadata_script_runner startup` o en el siguiente arranque.
 ### En una VM ya desplegada
 
 El temporizador y los cambios de sus valores de fábrica llegan con dos pasos.
-**Antes del primero:** hoy ese `apply` [borra el disco de la
+**Antes del primero:** revisa [si ese `apply` borra el disco de la
 VM](#antes-de-un-apply-sobre-una-vm-que-ya-existe).
 
 1. En Cloud Shell, desde `infra/gcp/`, con un clon al día:
@@ -649,7 +655,7 @@ Por eso una sola pregunta cubre todos los casos.
   de Notion no enciende la VM.
 - Con la VM encendida, el bucle [retoma solo la card que quedó `En
   progreso`](#la-card-que-quedó-en-progreso), también la que cortó una expulsión
-  de Spot. Hoy la VM no es Spot.
+  de Spot.
 
 ### Cuando Google expulsa la VM Spot
 
@@ -853,7 +859,7 @@ condición en `encender.tf`.
    ```
 
 2. En Cloud Shell, desde `infra/gcp/`, con un clon al día. **Antes:** sobre una
-   VM que ya existe, hoy este `apply` [borra su
+   VM que ya existe, revisa [si este `apply` borra su
    disco](#antes-de-un-apply-sobre-una-vm-que-ya-existe).
 
    ```sh
@@ -919,8 +925,8 @@ gcloud iam workload-identity-pools update devkit-github \
   --project=devkit-dcz --location=global --disabled
 ```
 
-**Antes de quitarlo del todo:** hoy el `terraform apply` de ese paso [borra el
-disco de la VM](#antes-de-un-apply-sobre-una-vm-que-ya-existe).
+**Antes de quitarlo del todo:** revisa [si el `terraform apply` de ese paso borra
+el disco de la VM](#antes-de-un-apply-sobre-una-vm-que-ya-existe).
 
 Para reactivarlo, el mismo comando con `--no-disabled`. Para quitarlo del todo,
 borra `encender.tf`, el workflow y `vigilante.sh` (con sus pruebas) en un PR,
@@ -1047,10 +1053,8 @@ esta cuenta.
 
 ### Aplicarlo a una VM que ya existe
 
-**Cuidado:** desde DEVKIT-541 y hasta que la VM se haya recreado (la de
-`devkit-dcz`, en DEVKIT-546), cualquier `terraform apply`, en toda VM desplegada
-desde este módulo, reemplaza la instancia y **borra su disco**. El procedimiento
-está en [Recrear la VM](#recrear-la-vm).
+**Cuidado:** antes, revisa [si el `apply` borra el disco de la
+VM](#antes-de-un-apply-sobre-una-vm-que-ya-existe).
 
 El `apply` le pone la cuenta de servicio a la VM: hazlo sin agentes en curso.
 Habilita antes la API (`gcloud services enable iam.googleapis.com`). Después,
