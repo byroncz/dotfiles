@@ -40,6 +40,10 @@
 #                             la rama, así que el corrector no puede abrirlo
 #                             y el ciclo se repetiría.
 #
+# Hallazgos abiertos (DEVKIT-499): un informe con un hallazgo `alta` o `media`
+# en devkit-findings tampoco sale OK, haya o no criterios sin verificar; con
+# hallazgos solo `baja`, sí. El Veredicto dice cuál de las dos reglas lo forzó.
+#
 # Último paso, siempre: `touch /run/devkit/poke` (DEVKIT-108), para que
 # watch.sh no espere el resto del intervalo antes de decidir sobre este PR
 # otra vez (CAMBIOS -> task-fix, OK -> documentar). Con el bucle mismo
@@ -144,25 +148,35 @@ filas_con() {
   awk -F'|' -v buscado="$1" "$normalizar_estado"' estado == buscado' <<<"$filas_criterios"
 }
 filas_permisos=$(filas_con 'No verificado (permisos)')
+# Umbral de severidad (DEVKIT-499), decidido a propósito: con un hallazgo
+# `alta` o `media` en devkit-findings el informe no puede salir OK; con
+# hallazgos solo `baja`, sí. Las filas ya llegan normalizadas (DEVKIT-261).
+hay_hallazgo=$(sed -n '/<!-- devkit-findings -->/,/<!-- \/devkit-findings -->/p' "$archivo" \
+  | grep -E '^H[0-9]+[[:space:]]*\|[[:space:]]*(alta|media)[[:space:]]*\|')
+
 bloquear_por_permisos=0
 if [ -n "$filas_permisos" ]; then
   hay_falla=$(filas_con Falla)
-  hay_hallazgo=$(sed -n '/<!-- devkit-findings -->/,/<!-- \/devkit-findings -->/p' "$archivo" \
-    | grep -E '^H[0-9]+[[:space:]]*\|[[:space:]]*(alta|media)[[:space:]]*\|')
   [ -n "$hay_falla$hay_hallazgo" ] || bloquear_por_permisos=1
-  if [ "$verdict" = OK ]; then
-    verdict=CAMBIOS
-    awk '
-      !marcado && sub(/verdict=OK -->/, "verdict=CAMBIOS -->") { marcado = 1 }
-      /^### Veredicto/ { print; en_veredicto = 1; next }
-      en_veredicto && NF {
-        print "**CAMBIOS** (puesto por review-publish.sh): hay criterios en `No verificado (permisos)`, así que no puede salir OK. El revisor había escrito:"
-        print ""
-        en_veredicto = 0
-      }
-      { print }
-    ' "$archivo" > "$archivo.norm" && mv "$archivo.norm" "$archivo"
-  fi
+fi
+
+# Dos reglas independientes impiden el OK; el informe dice cuál se cumplió, o
+# las dos. El bucle solo lee el marcador (watch.sh), no los hallazgos.
+motivo=""
+[ -z "$hay_hallazgo" ] || motivo="hay hallazgos \`alta\` o \`media\` abiertos en \`devkit-findings\`"
+[ -z "$filas_permisos" ] || motivo="$motivo${motivo:+ y }hay criterios en \`No verificado (permisos)\`"
+if [ "$verdict" = OK ] && [ -n "$motivo" ]; then
+  verdict=CAMBIOS
+  awk -v nota="**CAMBIOS** (puesto por review-publish.sh): $motivo, así que no puede salir OK. El revisor había escrito:" '
+    !marcado && sub(/verdict=OK -->/, "verdict=CAMBIOS -->") { marcado = 1 }
+    /^### Veredicto/ { print; en_veredicto = 1; next }
+    en_veredicto && NF {
+      print nota
+      print ""
+      en_veredicto = 0
+    }
+    { print }
+  ' "$archivo" > "$archivo.norm" && mv "$archivo.norm" "$archivo"
 fi
 
 # --- Publica la review --------------------------------------------------------
