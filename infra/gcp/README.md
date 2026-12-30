@@ -51,9 +51,25 @@ Antes de aplicar, corre `terraform plan`: si propone reemplazar la instancia
 
 ## Recrear la VM
 
-Con este procedimiento se recreó `devkit-dcz` el 2026-12-29; sirve para otra VM
-anterior a DEVKIT-541 o para [volver a estándar](#volver-a-estándar). El plan
-real (2026-12-28, `main` en `8a27b51`) reemplaza la instancia, con su
+Con este procedimiento se recreó `devkit-dcz` el 2026-12-29, salvo el respaldo
+de `/workspace`, que hubo que hacer aparte. Antes de usarlo en otra VM anterior
+a DEVKIT-541 o para [volver a estándar](#volver-a-estándar), lee este aviso:
+
+> **`/workspace` puede quedar sin respaldo.** Si en la VM `docker volume inspect
+> workspace-devkit` falla, `/workspace` vive dentro del contenedor: el `tar` del
+> paso 2 falla, el bloque sigue y `workspace.tgz` queda vacío. En ese caso:
+>
+> - Tras el paso 2, en la VM:
+>   `docker cp devkit-devkit:/workspace - | gzip -c >~/respaldo/workspace.tgz`.
+> - En el paso 4, agrega `--strip-components=1` al comando que extrae
+>   `workspace.tgz`.
+>
+> Haya o no volumen, revisa los tamaños con `ls -l ~/respaldo` antes del
+> `apply`: una copia vacía pesa unas decenas de bytes. Corregir los comandos está
+> pendiente en
+> [DEVKIT-558](https://app.notion.com/p/44627957d23d81b89611dbd78654fe5c).
+
+El plan real (2026-12-28, `main` en `8a27b51`) reemplaza la instancia, con su
 disco de arranque, y el permiso del vigilante (`arrancar_vm`); nada más. Sigue
 los pasos en orden, en una sola pasada. En Cloud Shell, define:
 
