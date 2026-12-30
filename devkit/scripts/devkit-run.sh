@@ -6474,6 +6474,39 @@ $3
   check "la etiqueta citada fuera de la columna Estado no convierte el OK (DEVKIT-471)" "1 1" \
     "$(grep -c 'verdict=OK -->' "$perm_dir/cuerpo-publicado") $(grep -c 'Lista para merge' "$perm_dir/notion-llamadas")"
 
+  # --- review-publish.sh de verdad: un hallazgo alta o media impide el OK,
+  # haya o no criterios sin verificar (DEVKIT-499) ----------------------------
+  # reglas_499: cinco cuentas, en orden: marcador OK, motivo "hallazgos",
+  # motivo "permisos", card a Lista para merge y card a Bloqueada.
+  reglas_499() {
+    local nota
+    nota=$(grep 'puesto por review-publish' "$perm_dir/cuerpo-publicado")
+    echo "$(grep -c 'verdict=OK -->' "$perm_dir/cuerpo-publicado")" \
+      "$(grep -cF 'hallazgos `alta` o `media` abiertos' <<<"$nota")" \
+      "$(grep -cF 'criterios en `No verificado (permisos)`' <<<"$nota")" \
+      "$(cat "$perm_dir/notion-llamadas" 2>/dev/null | grep -c 'Lista para merge')" \
+      "$(cat "$perm_dir/notion-llamadas" 2>/dev/null | grep -c 'Estado=Bloqueada')"
+  }
+  local media_499='H1 | media | a.sh:1 | falla | arreglar'
+  publicar_471 OK 'Verificado'
+  check "sin hallazgos ni permisos: sigue OK" "1 0 0 1 0" "$(reglas_499)"
+  publicar_471 OK 'Verificado' "$media_499"
+  check "hallazgo media sin permisos: CAMBIOS solo por hallazgos, sin bloquear" "0 1 0 0 0" \
+    "$(reglas_499)"
+  publicar_471 OK 'No verificado (permisos)'
+  check "permisos sin hallazgos: CAMBIOS solo por permisos, Bloqueada" "0 0 1 0 1" \
+    "$(reglas_499)"
+  publicar_471 OK 'No verificado (permisos)' "$media_499"
+  check "hallazgo media y permisos: CAMBIOS por las dos reglas, sin bloquear" "0 1 1 0 0" \
+    "$(reglas_499)"
+  publicar_471 OK 'Verificado' '| H1 | alta | a.sh:1 | falla | arreglar |'
+  check "hallazgo alta escrito como fila de tabla: también CAMBIOS" "0 1 0 0 0" \
+    "$(reglas_499)"
+  publicar_471 OK 'Verificado' 'H1 | baja | a.sh:1 | detalle | mejorar'
+  check "solo hallazgos baja: sigue OK" "1 0 0 1 0" "$(reglas_499)"
+  publicar_471 OK 'Verificado' ' '
+  check "bloque devkit-findings vacío: sigue OK" "1 0 0 1 0" "$(reglas_499)"
+
   # --- Ciclo limpio: review-publish.sh + task-submit.sh no dejan residuos
   # (DEVKIT-99, H3) -----------------------------------------------------------
   # Un informe de pr-review sin publicar (o publicado y sin borrar) y un
