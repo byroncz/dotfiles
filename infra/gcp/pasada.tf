@@ -37,6 +37,27 @@ resource "google_artifact_registry_repository" "vigilante" {
   location      = local.region_run
   format        = "DOCKER"
 
+  # Cada cambio en `vigilante/` es una imagen nueva y el almacenamiento se
+  # paga: quedan las 3 más recientes, para poder volver atrás. KEEP gana sobre
+  # DELETE; sin la primera regla, KEEP sola no borra nada.
+  cleanup_policy_dry_run = false
+
+  cleanup_policies {
+    id     = "borrar-las-demas"
+    action = "DELETE"
+    condition {
+      tag_state = "ANY"
+    }
+  }
+
+  cleanup_policies {
+    id     = "conservar-las-3-ultimas"
+    action = "KEEP"
+    most_recent_versions {
+      keep_count = 3
+    }
+  }
+
   depends_on = [google_project_service.vigilante]
 }
 
