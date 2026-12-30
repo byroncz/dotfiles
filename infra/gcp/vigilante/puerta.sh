@@ -22,8 +22,9 @@
 # la guarda como versión nueva del secreto solo si este no tiene versiones o la
 # más reciente está destruida. Para renovarla, destruye antes la versión
 # guardada; desactivarla no basta, porque se puede volver a activar. Para
-# distinguir los dos casos, la identidad del servicio necesita leer el estado de
-# la versión (`roles/secretmanager.viewer` sobre ese secreto).
+# distinguir los dos casos, la identidad del servicio necesita, sobre ese
+# secreto, el permiso `secretmanager.versions.get`, que no viene en
+# `roles/secretmanager.secretAccessor`.
 #
 # Respuestas:
 #   202  lanzó una pasada
