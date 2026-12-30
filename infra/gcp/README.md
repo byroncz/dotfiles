@@ -56,17 +56,13 @@ Con este procedimiento se recreó `devkit-dcz` el 2026-12-29, salvo el respaldo
 de `/workspace`, que hubo que hacer aparte. Antes de usarlo en otra VM anterior
 a DEVKIT-541 o para [volver a estándar](#volver-a-estándar), lee este aviso:
 
-> **`/workspace` puede quedar sin respaldo.** Si en la VM `docker volume inspect
-> workspace-devkit` falla, `/workspace` vive dentro del contenedor: el `tar` del
-> paso 2 falla, el bloque sigue y `workspace.tgz` queda vacío. En ese caso:
->
-> - Tras el paso 2, en la VM:
->   `docker cp devkit-devkit:/workspace - | gzip -c >~/respaldo/workspace.tgz`.
-> - En el paso 4, agrega `--strip-components=1` al comando que extrae
->   `workspace.tgz`.
+> **Sin el volumen `workspace-devkit`, el paso 4 pide un cambio a mano.** El
+> paso 2 deja entonces `workspace-capa.tgz` en vez de `workspace.tgz`. En el paso
+> 4, en el comando que extrae `workspace.tgz`, pon ese nombre y agrega
+> `--strip-components=1`.
 >
 > Haya o no volumen, revisa los tamaños con `ls -l ~/respaldo` antes del
-> `apply`: una copia vacía pesa unas decenas de bytes. Corregir los comandos está
+> `apply`: una copia vacía pesa unas decenas de bytes. Corregir esto está
 > pendiente en
 > [DEVKIT-558](https://app.notion.com/p/44627957d23d81b89611dbd78654fe5c).
 
@@ -137,7 +133,12 @@ docker exec devkit-devkit sh -c '. /run/devkit/env 2>/dev/null; bash "${DEVKIT_S
 ~/.devkit/bin/devkit stop devkit
 mkdir -p -m 700 ~/respaldo && cd ~/respaldo
 v=/var/lib/docker/volumes
-sudo tar --numeric-owner -C $v/workspace-devkit/_data -czf workspace.tgz .
+if docker volume inspect workspace-devkit >/dev/null 2>&1; then
+  sudo tar --numeric-owner -C $v/workspace-devkit/_data -czf workspace.tgz .
+else   # sin volumen, /workspace vive dentro del contenedor
+  docker cp devkit-devkit:/workspace - >workspace-capa.tar &&
+    gzip -c workspace-capa.tar >workspace-capa.tgz && rm workspace-capa.tar
+fi
 sudo tar --numeric-owner -C $v/claude-devkit/_data -czf claude.tgz .
 sudo tar --numeric-owner -C $v/history-devkit/_data -czf history.tgz .
 cp ~/.devkit/devkit/devkit.env devkit.env
@@ -162,10 +163,13 @@ done
 sudo chown "$USER" ./*.tgz && chmod 600 ./*
 ```
 
+La copia de `/workspace` de `devkit` se llama `workspace.tgz` si salió del
+volumen y `workspace-capa.tgz` si salió del contenedor con `docker cp`. La de
+cada otro proyecto, `workspace-<p>.tgz` o `capa-<p>.tgz`.
+
 En Cloud Shell, saca la copia, comprueba que se lee (cuatro `ok`, más tres por
-cada otro proyecto; el de su `/workspace` es `workspace-<p>.tgz` o
-`capa-<p>.tgz`) y, como red de seguridad para lo que el inventario no vea, toma
-una instantánea del disco:
+cada otro proyecto) y, como red de seguridad para lo que el inventario no vea,
+toma una instantánea del disco:
 
 ```sh
 gcloud compute scp --recurse devkit:respaldo ~/ $VM --tunnel-through-iap
