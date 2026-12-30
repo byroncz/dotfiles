@@ -109,8 +109,12 @@ lanzar() {
   [ -n "$region" ] && [ -n "$job" ] ||
     responder "500 Internal Server Error" "no lancé ($1): falta DEVKIT_GCP_REGION o DEVKIT_PUERTA_JOB"
   pedir "https://run.googleapis.com/v2/projects/$proyecto/locations/$region/jobs/${job}:run" \
-    -H "@$tmp/auth" -H 'Content-Type: application/json' --data '{}' ||
-    responder "500 Internal Server Error" "no lancé ($1): Cloud Run no aceptó: $(motivo)"
+    -H "@$tmp/auth" -H 'Content-Type: application/json' --data '{}' || {
+    local verbo="aceptó"
+    # Sin respuesta (000) no se sabe si Cloud Run recibió el pedido.
+    [ "${codigo:-000}" != 000 ] || verbo="confirmó"
+    responder "500 Internal Server Error" "no lancé ($1): Cloud Run no $verbo: $(motivo)"
+  }
   responder "202 Accepted" "lancé una pasada ($1)"
 }
 

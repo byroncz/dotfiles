@@ -196,7 +196,7 @@ espera "secreto guardado con echo: coincide igual" 202 1 "lancé"
 avisar pull_request "$buena" RUN_CODIGO=403
 espera "Cloud Run rechaza" 500 1 "Cloud Run no aceptó: código 403"
 avisar pull_request "$buena" RUN_CODIGO=000
-espera "Cloud Run no responde" 500 1 "Cloud Run no aceptó: código 000"
+espera "Cloud Run no responde" 500 1 "Cloud Run no confirmó: código 000"
 avisar pull_request "$buena" DEVKIT_PUERTA_JOB=
 espera "sin nombre del job" 500 0 "falta DEVKIT_GCP_REGION o DEVKIT_PUERTA_JOB"
 
