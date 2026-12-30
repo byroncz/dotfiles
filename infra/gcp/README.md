@@ -53,14 +53,8 @@ sigue [Recrear la VM](#recrear-la-vm).
 ## Recrear la VM
 
 Con este procedimiento se recreó `devkit-dcz` el 2026-12-29, salvo el respaldo
-de `/workspace`, que hubo que hacer aparte. Antes de usarlo en otra VM anterior
-a DEVKIT-541 o para [volver a estándar](#volver-a-estándar), lee este aviso:
-
-> **Sin el volumen `workspace-devkit`, el paso 4 pide un cambio a mano.** El
-> paso 2 deja entonces `workspace-capa.tgz` en vez de `workspace.tgz`. En el paso
-> 4, en el comando que extrae `workspace.tgz`, pon ese nombre y agrega
-> `--strip-components=1`. Corregir esto está pendiente en
-> [DEVKIT-558](https://app.notion.com/p/44627957d23d81b89611dbd78654fe5c).
+de `/workspace`, que hubo que hacer aparte. Sirve igual para otra VM anterior a
+DEVKIT-541 o para [volver a estándar](#volver-a-estándar).
 
 El plan real (2026-12-28, `main` en `8a27b51`) reemplaza la instancia, con su
 disco de arranque, y el permiso del vigilante (`arrancar_vm`); nada más. Sigue
@@ -284,8 +278,15 @@ En la VM (entra de nuevo si la sesión es anterior al fin del arranque):
 ```sh
 ~/.devkit/bin/devkit stop devkit
 cd ~/respaldo; v=/var/lib/docker/volumes
-sudo find $v/workspace-devkit/_data -mindepth 1 -delete   # borra el clon recién hecho
-sudo tar --numeric-owner -C $v/workspace-devkit/_data -xzpf workspace.tgz
+# /workspace: la copia del volumen (rutas ./) va tal cual; la de docker cp
+# (rutas workspace/) pierde ese primer directorio. Sin copia, no borra nada.
+if [ -f workspace.tgz ]; then copia=workspace.tgz; recorte=0
+elif [ -f workspace-capa.tgz ]; then copia=workspace-capa.tgz; recorte=1
+else copia=; echo "Falta la copia de /workspace en ~/respaldo: no sigas."
+fi
+[ -n "$copia" ] &&
+  sudo find $v/workspace-devkit/_data -mindepth 1 -delete &&   # borra el clon recién hecho
+  sudo tar --numeric-owner -C $v/workspace-devkit/_data -xzpf "$copia" --strip-components=$recorte
 sudo tar --numeric-owner -C $v/claude-devkit/_data -xzpf claude.tgz
 sudo tar --numeric-owner -C $v/history-devkit/_data -xzpf history.tgz
 cp devkit.env ~/.devkit/devkit/devkit.env
