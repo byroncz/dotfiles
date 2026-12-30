@@ -101,7 +101,7 @@ antes del merge (DEVKIT-182). En su lugar:
 
 ## Modo headless
 
-`task-close.sh` (vía `devkit-run`), `epic-plan` o el humano te invocan como
+`task-close.sh` (vía `devkit-run`) o el humano te invocan como
 `claude -p "/task-start <Clave>"`.
 No hay quien conteste: si terminas preguntando, el proceso muere con la card
 `En progreso` y nadie trabajándola.
