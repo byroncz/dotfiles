@@ -17,6 +17,11 @@
 #     sin resumen "terminado", imprime las últimas líneas del log y sale con
 #     70 (DEVKIT-57). Un `task-start` lanzado con el contenedor recién abierto
 #     imprimió su PID y nunca corrió, y nadie lo supo hasta ir a mirar.
+#     Corte sin credencial (DEVKIT-576): si quien llama no tiene
+#     CLAUDE_CODE_OAUTH_TOKEN -el Bash de una skill- y el contenedor sí tiene el
+#     secreto $RUN_DIR/claude_oauth_token, no lanza: sale con 71, lo dice en una
+#     línea por stderr y otra en watch.log, y no corre `claude` ni
+#     task-begin.sh. La card la toma el bucle en su siguiente pasada.
 #   devkit-run --seguir <skill> <Clave> [texto extra...]
 #     Lanza igual que el uso normal y, en vez de devolver el prompt, se queda
 #     mostrando `--estado` hasta que ESTE lanzamiento termine o hasta Ctrl-C
@@ -2460,6 +2465,22 @@ esperar_arranque() {  # esperar_arranque <prompt>
   printf '%s devkit-run "%s" ALARMA: arranque del contenedor sin terminar tras %ss; no se lanza\n' \
     "$(date +%FT%T%:z)" "$(prompt_en_linea "$1")" "$READY_TIMEOUT" >> "$WATCH_LOG" 2>/dev/null
   return 1
+}
+
+# DEVKIT-576: el Bash de una skill no trae CLAUDE_CODE_OAUTH_TOKEN -Claude Code
+# no se la entrega a sus herramientas-. Un `claude -p` lanzado desde ahí nace sin
+# credencial, falla al autenticarse y pasa por una sesión caducada. Si el
+# contenedor tiene el secreto no se lanza nada: el bucle sí trae la variable.
+# `-s` mira el tamaño del secreto, no lo lee. Sin secreto (un contenedor que
+# entra con /login) no hay corte. Devuelve 0 si cortó.
+cortar_sin_credencial() {  # cortar_sin_credencial <prompt>
+  [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ -s "$RUN_DIR/claude_oauth_token" ] || return 1
+  local prompt motivo
+  prompt=$(prompt_en_linea "$1")
+  motivo='este shell no trae CLAUDE_CODE_OAUTH_TOKEN (el Bash de una skill no la recibe); la card queda como está y la toma el bucle (a mano: `devkit shell`)'
+  printf 'dk: "%s" no lanzó: %s\n' "$prompt" "$motivo" >&2
+  printf '%s devkit-run "%s" no lanzó: %s\n' "$(date +%FT%T%:z)" "$prompt" "$motivo" >>"$WATCH_LOG" 2>/dev/null
+  return 0
 }
 
 # Ampliación de DEVKIT-63: en modo dev, `devkit-run` lee `roles.toml` y este
@@ -8313,6 +8334,64 @@ FIN
   check "arranque fallido: imprime las últimas líneas del log" 'error: token OAuth ausente' \
     "$(printf '%s' "$salida" | grep -oE 'error: token OAuth ausente' | head -1)"
 
+  # DEVKIT-576: lanzar desde un shell sin CLAUDE_CODE_OAUTH_TOKEN. El doble de
+  # `claude` falla al autenticarse cuando no recibe la variable, como el real.
+  local sc sc_env sc_rc caso
+  sc="$tmp/sin-credencial"
+  mkdir -p "$sc/run" "$sc/frontera"
+  : >"$sc/run/ready"
+  printf secreto >"$sc/run/claude_oauth_token"
+  cat >"$sc/claude" <<FIN
+#!/usr/bin/env bash
+case "\$*" in */usage*) exit 1 ;; esac
+echo x >>"$sc/llamadas"
+if [ -z "\${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+  printf '{"type":"result","is_error":true,"terminal_reason":"api_error","num_turns":1,"total_cost_usd":0,"result":"Failed to authenticate: OAuth session expired and could not be refreshed"}\n'
+  exit 1
+fi
+printf '{"result":"listo","total_cost_usd":0.02,"num_turns":3}\n'
+FIN
+  printf '#!/usr/bin/env bash\necho "$1" >>"%s"\necho "- Clave: $1"\n' "$sc/begin" >"$sc/task-begin"
+  chmod +x "$sc/claude" "$sc/task-begin"
+  sc_env=(DEVKIT_CLAUDE_BIN="$sc/claude" DEVKIT_TASK_BEGIN_BIN="$sc/task-begin" DEVKIT_TASK_BLOCK_BIN=/bin/true
+    DEVKIT_WS="$tmp" DEVKIT_ROLES_FILE="$tmp/roles.toml" DEVKIT_FRONTERA_CACHE_DIR="$sc/frontera"
+    DEVKIT_COSTOS_LOG="$sc/costos.log" DEVKIT_ARRANQUE_ESPERA=20)
+
+  # La caché de modelos sigue vacía: si el corte llegara tarde, la sonda
+  # llamaría a `claude`.
+  env -u CLAUDE_CODE_OAUTH_TOKEN "${sc_env[@]}" DEVKIT_RUN_DIR="$sc/run" \
+    bash "$HERE/devkit-run.sh" task-start DEVKIT-9576 >"$sc/out" 2>"$sc/err"; sc_rc=$?
+  check "sin credencial: sale con 71 y no imprime 'lanzado'" "71 " "$sc_rc $(cat "$sc/out")"
+  check "sin credencial: una sola línea en stderr" 1 "$(wc -l <"$sc/err" | tr -d ' ')"
+  check "sin credencial: stderr dice que no lanzó y que la toma el bucle" 1 \
+    "$(grep -c '^dk: "/task-start DEVKIT-9576" no lanzó: .*CLAUDE_CODE_OAUTH_TOKEN.*la toma el bucle' "$sc/err")"
+  check "sin credencial: una sola línea en watch.log, con prompt y motivo" "1 1" \
+    "$(wc -l <"$sc/run/watch.log" | tr -d ' ') $(grep -c '"/task-start DEVKIT-9576" no lanzó: .*la toma el bucle' "$sc/run/watch.log")"
+  check "sin credencial: watch.log sin ALARMA, 'lanzando' ni sesión caducada" 0 \
+    "$(grep -cE 'ALARMA|lanzando|sesión de Claude caducada' "$sc/run/watch.log")"
+  check "sin credencial: no corre claude ni task-begin.sh" "no no" \
+    "$([ -e "$sc/llamadas" ] && echo si || echo no) $([ -e "$sc/begin" ] && echo si || echo no)"
+  check "sin credencial: sin marca de sesión caducada" no \
+    "$([ -e "$sc/run/sesion-caducada" ] && echo si || echo no)"
+
+  # Solo ese caso: con la variable, sin el secreto o con el secreto vacío, el
+  # lanzamiento sigue y llega a `claude`.
+  for caso in modelo-barato modelo-medio modelo-fuerte; do printf si >"$sc/frontera/$caso"; done
+  CLAUDE_CODE_OAUTH_TOKEN=x env "${sc_env[@]}" DEVKIT_RUN_DIR="$sc/run" \
+    bash "$HERE/devkit-run.sh" task-start DEVKIT-9577 >/dev/null 2>&1; sc_rc=$?
+  check "con la variable y el secreto: lanza y llega a claude" "0 1" \
+    "$sc_rc $(wc -l <"$sc/llamadas" 2>/dev/null | tr -d ' ')"
+  for caso in sin-secreto secreto-vacio; do
+    mkdir -p "$sc/$caso"
+    : >"$sc/$caso/ready"
+    [ "$caso" != secreto-vacio ] || : >"$sc/$caso/claude_oauth_token"
+    rm -f "$sc/llamadas"
+    env -u CLAUDE_CODE_OAUTH_TOKEN "${sc_env[@]}" DEVKIT_RUN_DIR="$sc/$caso" \
+      bash "$HERE/devkit-run.sh" task-start DEVKIT-9578 >/dev/null 2>&1
+    check "$caso y sin variable: lanza y llega a claude" "1 1" \
+      "$(wc -l <"$sc/llamadas" 2>/dev/null | tr -d ' ') $(grep -c ' lanzando ' "$sc/$caso/watch.log")"
+  done
+
   # `avisar_atras_de_origin` (DEVKIT-63): repo real, porque lo que mide es
   # `git rev-list --count main..origin/main`, no algo que un doble simule.
   local atras
@@ -13231,6 +13310,10 @@ fi
 # Antes de resolver el modelo: la sonda de frontera también necesita el
 # token que el arranque todavía no terminó de cargar.
 esperar_arranque "$prompt" || exit 69
+# Después del arranque, que es quien escribe el secreto, y antes de la sonda de
+# modelo, que es un `claude -p` con este mismo entorno (DEVKIT-576). Con 71
+# watch.sh lo trata como un corte sin gasto.
+cortar_sin_credencial "$prompt" && exit 71
 avisar_atras_de_origin "$prompt"
 mkdir -p "$RUN_DIR"
 
