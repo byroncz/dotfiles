@@ -167,3 +167,20 @@ variable "wif_pool_id" {
   type        = string
   default     = "devkit-github"
 }
+
+variable "region_run" {
+  description = "Región de Cloud Run y de Artifact Registry. Sin valor, la de `region`; cámbiala si Cloud Run no está disponible allí."
+  type        = string
+  default     = null
+}
+
+variable "watch_bot" {
+  description = "Login de GitHub de la cuenta máquina, dueña del token de GitHub de la pasada. Con otro, sus comentarios en los PRs contarían como humanos."
+  type        = string
+  default     = "byroncz-bot"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9-]+$", var.watch_bot))
+    error_message = "watch_bot debe ser un login de GitHub."
+  }
+}
