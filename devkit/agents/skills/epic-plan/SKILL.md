@@ -1,6 +1,6 @@
 ---
 name: epic-plan
-description: Descompone una Épica aprobada (en Lista) en Tareas hijas ordenadas (de dos a ocho, sin relleno), las deja en Lista, publica el desglose como comentario y arranca la primera. Si el diseño da un solo cambio, no crea hijas: convierte la Épica en Tarea, la deja en Lista y lo explica en un comentario. Si da más de ocho hijas, parte la Épica: la original sigue y lo que sobra va a una Épica nueva en Por refinar; si no se puede partir limpio, bloquea. Úsala cuando el humano mueva una Épica a Lista o pida planificarla. Argumento: la Clave de la Épica, por ejemplo DEVKIT-1.
+description: Descompone una Épica aprobada (en Lista) en Tareas hijas ordenadas (de dos a ocho, sin relleno), las deja en Lista, publica el desglose como comentario; el bucle toma la primera. Si el diseño da un solo cambio, no crea hijas: convierte la Épica en Tarea, la deja en Lista y lo explica en un comentario. Si da más de ocho hijas, parte la Épica: la original sigue y lo que sobra va a una Épica nueva en Por refinar; si no se puede partir limpio, bloquea. Úsala cuando el humano mueva una Épica a Lista o pida planificarla. Argumento: la Clave de la Épica, por ejemplo DEVKIT-1.
 ---
 
 # epic-plan
@@ -105,22 +105,16 @@ Argumento: Clave de la Épica (`CÓDIGO-n`).
    línea con qué salió, la Clave nueva y que espera en Por refinar a que el
    humano la mueva a Lista. Máximo doce líneas.
 8. Mueve la Épica a `En progreso`.
-9. Pregunta a la cola qué arranca:
-   `"${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/cola.sh"`. Aplica el mismo
-   corte que el bucle: no imprime nada si hay una card en `En progreso` o
-   `Revisión automática`, o un `task-start` vivo, ni si las hijas dependen
-   de una card sin `Hecha` (una en `Lista para merge` frena solo a las que
-   la declaran en `Depende de`). Sin salida, no lances nada y termina: el
-   bucle toma la hija cuando se libere. Con una Clave
-   -normalmente, la primera hija nueva-, lánzala como proceso aparte y
-   termina aquí:
-   `"${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/devkit-run.sh" task-start
-   <Clave>`. Por ruta, no por el alias `devkit-run`: el alias solo existe en
-   `zshrc`, y esta skill corre en el Bash no interactivo de `claude -p`, que
-   no lo carga (DEVKIT-54). No la trabajes en esta misma ejecución: correría
+9. Termina aquí: no consultes la cola ni lances nada. Cierra diciendo que las
+   hijas quedaron en `Lista` y que el bucle toma la primera libre en su
+   siguiente pasada; no afirmes que alguna ya arrancó. Agrega que, si el
+   bucle no está tomando cards (está en pausa, o el contenedor no tiene
+   `GH_TOKEN`), el humano la lanza con `dk task-start <Clave>` desde su
+   terminal, con la Clave real de esa hija. No lances desde aquí: el Bash de
+   la skill no tiene la credencial de Claude y el lanzamiento fallaba siempre
+   (DEVKIT-556). Tampoco trabajes la hija en esta misma ejecución: correría
    con el rol `revisión` de `epic-plan` (modelo fuerte, esfuerzo alto) en vez
-   del rol `implementación` que le toca, que es lo que resuelve `devkit-run`
-   (DEVKIT-50).
+   del rol `implementación` que le toca (DEVKIT-50).
 
 ## Conversión en Tarea
 
