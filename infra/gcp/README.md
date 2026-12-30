@@ -176,7 +176,7 @@ gcloud compute snapshots describe devkit-antes-de-recrear --project=devkit-dcz \
   --format='value(status,storageBytes)'     # esperado: READY y su tamaño
 ```
 
-La instantánea cobra por `storageBytes`, no por los 50 GB: como referencia, 0,05
+La instantánea cobra por `storageBytes`, no por el tamaño del disco: como referencia, 0,05
 a 0,065 USD por GB al mes (menos de 1 USD con 10 GB); confírmalo en la [página de
 precios](https://cloud.google.com/compute/disks-image-pricing).
 
