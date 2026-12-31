@@ -1340,13 +1340,15 @@ Esperado: un arranque nuevo pedido por
 es la suma de:
 
 - hasta 600 s de espera al sondeo, si mueves la card justo después de una pasada;
-- lo que tarda esa pasada en decidir (la duración que muestra `pasadas`);
-- lo que tarda la VM en arrancar.
+- lo que tarda el job en iniciar desde que se crea la ejecución (`pasadas` no lo
+  muestra);
+- la duración que muestra `pasadas` para la pasada que enciende, que ya incluye el
+  arranque de la VM porque el vigilante espera a que termine.
 
 Para medir ese peor caso, espera a que `pasadas 1` muestre una ejecución nueva
 terminada en `bien` y mueve la card enseguida. Con la ejecución `en curso` no
 sirve: todavía puede consultar Notion, ver la card y encender la VM. La Épica (DEVKIT-579) pide 10 minutos o menos y el peor caso los
-supera por lo que tarden la pasada y el arranque. Si tu medición pasa de 600 s,
+supera por lo que tarden el job en iniciar y la pasada que enciende. Si tu medición pasa de 600 s,
 anótalo y decide: acortar el periodo (`cron_sondeo`) cuesta, y cada 5 minutos son
 unos 5 USD al mes.
 
