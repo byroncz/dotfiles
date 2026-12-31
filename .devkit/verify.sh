@@ -5,7 +5,8 @@
 # Las autopruebas las corre CI en cada PR (DEVKIT-488); aquí solo corren como
 # respaldo, si el repo no tiene un workflow de `pull_request` (DEVKIT-504). El
 # límite de tiempo lo pone verify-run.sh (`verify_timeout` en devkit.toml).
-# `terraform fmt` y `actionlint` solo corren en CI: la imagen no los trae.
+# `terraform fmt`, `terraform validate` y `actionlint` solo corren en CI: la
+# imagen no los trae.
 set -u
 fallo=0
 while IFS= read -r f; do

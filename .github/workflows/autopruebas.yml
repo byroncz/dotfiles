@@ -58,6 +58,14 @@ jobs:
           tar -xzf actionlint.tar.gz actionlint
       - name: terraform fmt -check
         run: '"$RUNNER_TEMP/terraform" fmt -check -recursive -diff'
+      # `-backend=false` no toca el estado ni pide credenciales de GCP: solo
+      # baja el proveedor. `-lockfile=readonly` exige la versión y las sumas de
+      # `.terraform.lock.hcl`. No comprueba roles ni permisos de GCP.
+      - name: terraform validate
+        if: success() || failure() # que un linter en rojo no tape a otro
+        run: |
+          "$RUNNER_TEMP/terraform" -chdir=infra/gcp init -no-color -backend=false -input=false -lockfile=readonly
+          "$RUNNER_TEMP/terraform" -chdir=infra/gcp validate -no-color
       - name: actionlint
-        if: success() || failure() # que un linter en rojo no tape al otro
+        if: success() || failure()
         run: '"$RUNNER_TEMP/actionlint" -color'
