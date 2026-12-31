@@ -1243,9 +1243,10 @@ crear antes en el mismo proyecto, recupéralos (`undelete`) e impórtalos.
 
 ## Comprobar que funciona
 
-Cuatro mediciones sobre la VM real, después de [ponerlo en
-marcha](#ponerlo-en-marcha-una-sola-vez). En Cloud Shell, con `gh` autenticado,
-define primero estos atajos:
+Seis mediciones sobre la VM real, después de [ponerlo en
+marcha](#ponerlo-en-marcha-una-sola-vez). La primera conviene tomarla antes,
+entre los pasos 2 y 4 de esa lista. En Cloud Shell, define primero estos
+atajos:
 
 ```sh
 estado() {
@@ -1258,72 +1259,163 @@ arranques() {
     --filter='operationType=start AND targetLink~/instances/devkit$' \
     --sort-by=~insertTime --limit=5 --format="table(insertTime,user,status)"
 }
-# Lo que dijo el vigilante en las ejecuciones creadas desde $1 (fecha UTC).
+# Las últimas ejecuciones del job (6, o las que pidas), las del sondeo y las
+# lanzadas a mano: hora de creación (UTC), resultado, duración y, debajo, lo que
+# dijo el vigilante.
 pasadas() {
-  for id in $(gh run list -R byroncz/dotfiles --workflow encender-vm.yml \
-    --created ">=$1" -L 100 --json databaseId --jq '.[].databaseId'); do
-    gh run view "$id" -R byroncz/dotfiles --log | grep 'devkit-vigilante:'
+  local id creada inicio fin bien resultado duracion
+  gcloud run jobs executions list --job=devkit-pasada --project=devkit-dcz \
+    --region=northamerica-south1 --sort-by=~metadata.creationTimestamp \
+    --limit="${1:-6}" \
+    --format='csv[no-heading](metadata.name,metadata.creationTimestamp,status.startTime,status.completionTime,status.succeededCount)' |
+  while IFS=, read -r id creada inicio fin bien; do
+    resultado=FALLIDA duracion='-'
+    [ "$bien" = 1 ] && resultado=bien
+    [ -n "$fin" ] || resultado='en curso'
+    [ -n "$inicio" ] && [ -n "$fin" ] &&
+      duracion="$(( $(date -d "$fin" +%s) - $(date -d "$inicio" +%s) )) s"
+    echo "$creada  $resultado  $duracion  $id"
+    gcloud logging read "resource.type=\"cloud_run_job\"
+      AND labels.\"run.googleapis.com/execution_name\"=\"$id\"
+      AND textPayload:\"devkit-vigilante:\"" \
+      --project=devkit-dcz --freshness=7d --format='value(textPayload)' \
+      </dev/null | tac | sed 's/^/    /'
   done
+}
+# Cronometra hasta que la VM esté en RUNNING y dice quién la arrancó.
+esperar() {
+  local inicio=$(date +%s)
+  until [ "$(estado)" = RUNNING ]; do sleep 10; done
+  echo "$(( $(date +%s) - inicio )) s"; arranques
 }
 ```
 
-**1. Una card enciende la VM.** Con la VM apagada (`estado` dice `TERMINATED`),
+El resultado y la duración salen de las ejecuciones del job, no de Cloud
+Scheduler, que solo sabe si GCP aceptó el lanzamiento. El log puede tardar unos
+segundos: si una ejecución sale sin líneas debajo, repite `pasadas`.
+
+**1. Una pasada que falla se ve, y la siguiente llega sola.** Recién hecho el
+`apply` y antes de dar valor a los secretos, toda pasada falla. Espera a que el
+sondeo lance dos (hasta 20 minutos) y corre:
+
+```sh
+pasadas 2
+```
+
+Esperado: dos ejecuciones `FALLIDA`, creadas con 10 minutos de diferencia y sin
+que lanzaras ninguna, cada una con `no enciendo: no pude leer el secreto
+devkit-notion-token: …`.
+
+Para repetirlo con los secretos ya cargados, desactiva la versión vigente de uno.
+Se deshace con `enable` y no toca la VM, pero mientras dure ninguna pasada del
+sondeo la enciende:
+
+```sh
+version=$(gcloud secrets versions describe latest --secret=devkit-notion-token \
+  --project=devkit-dcz --format='value(name.basename())')
+gcloud secrets versions disable "$version" --secret=devkit-notion-token \
+  --project=devkit-dcz
+```
+
+Espera las dos ejecuciones, mira `pasadas 2` (mismo esperado) y **reactiva la
+versión**, en la misma sesión de Cloud Shell:
+
+```sh
+gcloud secrets versions enable "$version" --secret=devkit-notion-token \
+  --project=devkit-dcz
+```
+
+La pasada siguiente debe salir `bien`.
+
+**2. Una card enciende la VM.** Con la VM apagada (`estado` dice `TERMINATED`),
 mueve a `Lista` una Tarea que entre en la [cola](#qué-pregunta) y corre
 enseguida:
 
 ```sh
-inicio=$(date +%s)
-until [ "$(estado)" = RUNNING ]; do sleep 20; done
-echo "$(( $(date +%s) - inicio )) s"; arranques
+esperar
 ```
 
-Esperado: menos de 600 s (hasta 5 minutos del cron, más el retraso de GitHub, más
-el arranque) y un arranque nuevo pedido por la identidad de GitHub, no por ti.
+Esperado: un arranque nuevo pedido por
+`devkit-pasada@devkit-dcz.iam.gserviceaccount.com`, no por ti. El tiempo límite
+es la suma de:
 
-**2. Sin trabajo no la enciende.** Con la VM apagada y sin nada de lo que el
-vigilante cuenta como [trabajo](#qué-pregunta) (ojo con `Backlog`: ninguna Tarea
-de allí puede estar en la cola), anota la hora:
+- hasta 600 s de espera al sondeo, si mueves la card justo después de una pasada;
+- lo que tarda el job en iniciar desde que se crea la ejecución (`pasadas` no lo
+  muestra);
+- la duración que muestra `pasadas` para la pasada que enciende, que ya incluye el
+  arranque de la VM porque el vigilante espera a que termine.
+
+Para medir ese peor caso, espera a que `pasadas 1` muestre una ejecución nueva
+terminada en `bien` y mueve la card enseguida. Con la ejecución `en curso` no
+sirve: todavía puede consultar Notion, ver la card y encender la VM. La Épica
+(DEVKIT-579) pide 10 minutos o menos y el peor caso los supera por lo que tarden
+el job en iniciar y la pasada que enciende. Si tu medición pasa de 600 s,
+anótalo y decide: acortar el periodo (`cron_sondeo`) cuesta, y cada 5 minutos son
+unos 5 USD al mes.
+
+Si `user` contiene `devkit-github`, la encendió el workflow (su cron o un merge)
+y la medición no vale: repítela.
+
+**3. Un merge a `main` la enciende sin esperar al sondeo.** Deja listo para
+mergear un PR cuyo título empiece por una Clave `DEVKIT-<n>`: el vigilante no
+cuenta los demás. Con la VM apagada, espera a que `pasadas 1` muestre una
+ejecución nueva terminada en `bien` (una `en curso` todavía puede ver el PR
+mergeado), para tener casi 10 minutos sin sondeo. Mergea el PR (el PR mergeado
+sin cerrar es el trabajo pendiente) y corre enseguida:
 
 ```sh
-desde=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo "$desde"
+esperar
+```
+
+Esperado: cerca de 60 s y un arranque nuevo cuyo `user` contiene `devkit-github`,
+la identidad federada de GitHub. Si lo pidió `devkit-pasada`, el sondeo llegó
+antes: repite.
+
+**4. Sin trabajo no la enciende.** Con la VM apagada y sin nada de lo que el
+vigilante cuenta como [trabajo](#qué-pregunta) (ojo con `Backlog`: ninguna Tarea
+de allí puede estar en la cola), anota la hora y lanza el job a mano:
+
+```sh
+date -u +%Y-%m-%dT%H:%M:%SZ
+gcloud run jobs execute devkit-pasada --project=devkit-dcz \
+  --region=northamerica-south1 --wait
 ```
 
 Espera una hora y corre:
 
 ```sh
-estado; arranques; pasadas "$desde"
+estado; arranques; pasadas 7
 ```
 
-Esperado: `TERMINATED`, ningún arranque desde esa hora y todas las pasadas dicen
-`no enciendo: no hay trabajo pendiente`. Serán menos de 12 si el cron se retrasó;
-si no sale ninguna, la medición no vale: espera más y repite el último comando.
+Esperado: `TERMINATED`, ningún arranque desde esa hora y 7 ejecuciones
+posteriores a ella (6 del sondeo y la tuya), todas `bien` con `no enciendo: no hay
+trabajo pendiente`. Si alguna es anterior a la hora anotada, el sondeo no está
+lanzando 6 por hora y la medición no vale.
 
-**3. Una Épica en `Lista` sin hijas.** Con la VM apagada y sin otro trabajo:
+**5. Una Épica en `Lista` sin hijas.** Con la VM apagada y sin otro trabajo:
 
 - Con Criterios de aceptación, `Agente` distinto de `humano` y sin dependencias
-  pendientes, muévela a `Lista`. Esperado: `arranques` muestra un solo arranque
-  nuevo y el bucle la planifica (hijas o comentario en la card).
+  pendientes, muévela a `Lista` y corre `esperar`. Esperado: un solo arranque
+  nuevo, pedido por `devkit-pasada`, y el bucle la planifica (hijas o comentario
+  en la card).
 - Sin Criterios de aceptación (repite con la VM apagada), muévela a `Lista` y
   espera una hora. Esperado: `estado` dice `TERMINATED` y ningún arranque nuevo.
 
-**4. No enciende dos veces.** Con trabajo pendiente y la VM en `RUNNING`, lanza
-tres ejecuciones, una tras otra (lanzadas a la vez, GitHub cancela la que queda
-en espera):
+**6. No enciende dos veces.** Con trabajo pendiente y la VM en `RUNNING`, lanza el
+job a mano tres veces seguidas:
 
 ```sh
 for i in 1 2 3; do
-  gh workflow run encender-vm -R byroncz/dotfiles
-  sleep 10
-  id=$(gh run list -R byroncz/dotfiles --workflow encender-vm.yml \
-    --event workflow_dispatch -L 1 --json databaseId --jq '.[0].databaseId')
-  gh run watch "$id" -R byroncz/dotfiles --exit-status
-  gh run view "$id" -R byroncz/dotfiles --log | grep 'devkit-vigilante:'
+  gcloud run jobs execute devkit-pasada --project=devkit-dcz \
+    --region=northamerica-south1 --wait
 done
+pasadas 3; arranques
 gcloud compute instances list --project=devkit-dcz
 ```
 
-Esperado: las tres dicen `no enciendo: devkit está en RUNNING`, ningún arranque
-nuevo y la lista muestra una sola instancia.
+Esperado: las tres dicen `no enciendo: devkit está en RUNNING` (igual que las del
+sondeo mientras tanto), ningún arranque nuevo y la lista muestra una sola
+instancia.
 
 ## Respaldo de las credenciales de Claude
 
