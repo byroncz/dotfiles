@@ -66,6 +66,11 @@ jobs:
         run: |
           "$RUNNER_TEMP/terraform" -chdir=infra/gcp init -no-color -backend=false -input=false -lockfile=readonly
           "$RUNNER_TEMP/terraform" -chdir=infra/gcp validate -no-color
+      # El plan completo queda en este log (DEVKIT-596). El script corre sin
+      # credenciales, sobre una copia con estado local vacío; nunca aplica.
+      - name: terraform plan
+        if: success() || failure()
+        run: TERRAFORM="$RUNNER_TEMP/terraform" bash infra/gcp/plan-sin-credenciales.sh
       - name: actionlint
         if: success() || failure()
         run: '"$RUNNER_TEMP/actionlint" -color'
