@@ -37,6 +37,10 @@ Diseño y decisiones en la base Documentación de Notion (proyecto `DEVKIT`).
   `.devkit/verify.sh`: `task-submit` lo corre antes de abrir el PR. Es código
   del proyecto, con sus linters y pruebas; lo creó el devkit con un `bash -n`
   de base.
+- En este repo, una autoprueba es un archivo `*-test.sh` o un script que
+  atiende `--test`, y `.devkit/autopruebas.sh` la encuentra sola: no hay lista
+  de nombres que actualizar. El workflow `autopruebas` la corre en cada PR. El
+  banco de pruebas de una card se versiona así.
 - Sin `sudo`. Si falta un paquete de sistema, se declara en
   `.devkit/devkit.toml` (`apt`) y se reconstruye la imagen con
   `devkit rebuild`.
