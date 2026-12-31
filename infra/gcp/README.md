@@ -84,22 +84,33 @@ VM='--project=devkit-dcz --zone=northamerica-south1-a'
 ### 1. Comprobar
 
 ```sh
-# ¿Corre solo el cron del vigilante? Busca un `success` de la última hora.
-gh run list -R byroncz/dotfiles --workflow encender-vm.yml --event schedule -L 5
+# ¿Corre el sondeo? Busca una ejecución de los últimos 10 minutos (hora UTC).
+date -u
+gcloud run jobs executions list --job=devkit-pasada \
+  --project=devkit-dcz --region=northamerica-south1 \
+  --sort-by=~metadata.creationTimestamp --limit=3
 # Expulsiones de Spot: cada preemptionRate debe ser 0.0.
 gcloud beta compute advice capacity-history $VM --machine-type=c4a-standard-2 \
   --provisioning-model=SPOT --types=PREEMPTION,PRICE
 ```
 
-Si `capacity-history` falla, no sigas. Un cron sin `success`, en cambio, no
-detiene el procedimiento, ni hacia Spot ni de vuelta a estándar: el 2026-12-28
-no corría (DEVKIT-548). Mientras siga así, una Spot expulsada no vuelve hasta el
-siguiente merge o un encendido a mano.
+Si `capacity-history` falla, no sigas. Un sondeo sin ejecuciones recientes, en
+cambio, no detiene el procedimiento, ni hacia Spot ni de vuelta a estándar.
+Mientras siga así, una Spot expulsada no vuelve hasta el siguiente merge o un
+encendido a mano.
 
 Ten a mano el token de Bitwarden y [desactiva el
-vigilante](#desactivarlo-y-reactivarlo) (`gh workflow disable`); si no llegas al
-`apply`, [deshaz los preparativos](#si-abandonas-antes-del-apply). Si la VM está
-en `TERMINATED` no hay nada corriendo:
+vigilante](#desactivarlo-y-reactivarlo) por los dos caminos; si no llegas al
+`apply`, [deshaz los preparativos](#si-abandonas-antes-del-apply). En Cloud
+Shell:
+
+```sh
+gcloud scheduler jobs pause devkit-sondeo --project=devkit-dcz \
+  --location=northamerica-south1
+gh workflow disable encender-vm -R byroncz/dotfiles
+```
+
+Si la VM está en `TERMINATED` no hay nada corriendo:
 [enciéndela](#ciclo-de-ahorro-apagar-y-encender) para respaldar y [entra por
 SSH](#entrar-por-iap):
 
@@ -213,7 +224,15 @@ precios](https://cloud.google.com/compute/disks-image-pricing).
 
 #### Si abandonas antes del `apply`
 
-Reactiva el vigilante (`gh workflow enable`). Si la VM quedó detenida,
+Reactiva el vigilante por los dos caminos, en Cloud Shell:
+
+```sh
+gcloud scheduler jobs resume devkit-sondeo --project=devkit-dcz \
+  --location=northamerica-south1
+gh workflow enable encender-vm -R byroncz/dotfiles
+```
+
+Si la VM quedó detenida,
 [enciéndela](#ciclo-de-ahorro-apagar-y-encender). En la VM:
 
 - `sudo systemctl start devkit-apagado.timer`: sin él no se apaga sola y sigue
@@ -238,31 +257,46 @@ definidas y `terraform init` hecho:
 ```sh
 terraform plan -out=/tmp/recrear.tfplan -var="project_id=devkit-dcz"
 terraform show -no-color /tmp/recrear.tfplan |
-  grep -E '^  # |forces replacement|~ size |^Plan:'
+  grep -E '^  # |forces replacement|~ size |~ paused |^Plan:'
 ```
 
 Debe decir esto (salvo el espaciado), sin más recursos:
 
 ```text
+# google_cloud_scheduler_job.sondeo will be updated in-place
+~ paused = true -> false
 # google_compute_instance.devkit must be replaced
 ~ preemptible = false -> true # forces replacement
 ~ provisioning_model = "STANDARD" -> "SPOT" # forces replacement
 ~ size = 50 -> 15
 # google_compute_instance_iam_member.arrancar_vm will be replaced due to changes in replace_triggered_by
-Plan: 2 to add, 0 to change, 2 to destroy.
+# google_compute_instance_iam_member.pasada_arrancar_vm will be replaced due to changes in replace_triggered_by
+Plan: 3 to add, 1 to change, 3 to destroy.
 ```
 
-**Si dice otra cosa, no apliques.** Si coincide:
-`terraform apply /tmp/recrear.tfplan`.
+Con la instancia se borran sus dos permisos, el del workflow (`arrancar_vm`) y
+el de la pasada (`pasada_arrancar_vm`), y se vuelven a dar. El cambio del sondeo
+sale de la pausa del paso 1: **`terraform apply` reanuda un sondeo pausado**,
+porque el Terraform no declara `paused`.
+
+**Si dice otra cosa, no apliques.** Si coincide, aplica y vuelve a pausarlo:
+
+```sh
+terraform apply /tmp/recrear.tfplan
+gcloud scheduler jobs pause devkit-sondeo --project=devkit-dcz \
+  --location=northamerica-south1
+```
 
 **Si borra la VM y no puede crear la Spot** por falta de capacidad en la zona,
-repítelo en estándar; debe proponer `2 to add, 0 to change, 0 to destroy`:
+repítelo en estándar; debe proponer `3 to add, 1 to change, 0 to destroy`:
 
 ```sh
 terraform apply -var="project_id=devkit-dcz" -var="provisioning_model=STANDARD"
 ```
 
-Desde ahí **todo `apply` lleva ese `-var`**: sin él, vuelve a borrar el disco.
+Al terminar, vuelve a pausar el sondeo con el mismo comando `gcloud scheduler
+jobs pause`. Desde ahí **todo `apply` lleva ese `-var`**: sin él, vuelve a borrar
+el disco.
 
 ### 4. Restaurar y poner el token
 
@@ -352,6 +386,11 @@ gcloud compute instances describe devkit $VM \
 gcloud compute disks describe devkit $VM --format='value(sizeGb)'   # 15
 gcloud compute instances get-iam-policy devkit $VM \
   --format='value(bindings.role)'   # projects/devkit-dcz/roles/devkitArrancarVm
+# Reactiva el vigilante por los dos caminos
+gcloud scheduler jobs resume devkit-sondeo --project=devkit-dcz \
+  --location=northamerica-south1
+gcloud run jobs execute devkit-pasada --project=devkit-dcz \
+  --region=northamerica-south1 --wait   # sin error: la pasada puede leer la VM
 gh workflow enable encender-vm -R byroncz/dotfiles
 gh workflow run encender-vm -R byroncz/dotfiles
 # En su log: no enciendo: devkit está en RUNNING
@@ -542,7 +581,16 @@ gcloud compute ssh devkit --project=devkit-dcz \
 
 Apagada, la VM no cobra cómputo; el disco sigue cobrando y conserva todo. Si la
 apagas a mano con trabajo pendiente, el [vigilante](#el-vigilante-que-la-enciende)
-la vuelve a encender en minutos: [desactívalo](#desactivarlo-y-reactivarlo) antes.
+la vuelve a encender en minutos. Antes,
+[desactívalo](#desactivarlo-y-reactivarlo) por los dos caminos:
+
+```sh
+gcloud scheduler jobs pause devkit-sondeo --project=devkit-dcz \
+  --location=northamerica-south1
+gh workflow disable encender-vm -R byroncz/dotfiles
+```
+
+Para apagarla o encenderla:
 
 ```sh
 # Apagar
@@ -554,8 +602,17 @@ gcloud compute instances start devkit --project=devkit-dcz \
   --zone=northamerica-south1-a
 ```
 
-No hace falta nada más. En cada encendido, el script de arranque (`startup.sh`)
-repasa esto, en orden. Lo que ya está instalado no se vuelve a instalar:
+Cuando quieras que vuelva a encenderse sola, reactiva los dos:
+
+```sh
+gcloud scheduler jobs resume devkit-sondeo --project=devkit-dcz \
+  --location=northamerica-south1
+gh workflow enable encender-vm -R byroncz/dotfiles
+```
+
+Para encenderla no hace falta nada más. En cada encendido, el script de arranque
+(`startup.sh`) repasa esto, en orden. Lo que ya está instalado no se vuelve a
+instalar:
 
 1. Instala el temporizador de [apagado automático](#cómo-se-apaga).
 2. Pone el tope de 512 MB a la caché de build en `/etc/docker/daemon.json`. En
@@ -781,15 +838,17 @@ sección es el del sentido contrario (`STANDARD` a `SPOT`), donde esta variable
 fuerza el reemplazo. La vuelta no se ha medido: se espera lo mismo al revés.
 Cambia esto:
 
-- Paso 1: salta `capacity-history`, que solo mide expulsiones de Spot. Un cron
-  sin `success` tampoco te detiene.
+- Paso 1: salta `capacity-history`, que solo mide expulsiones de Spot. Mira
+  igual si el sondeo corre; sin ejecuciones recientes tampoco te detienes.
 - Paso 2: si aún existe la instantánea `devkit-antes-de-recrear` de una vez
   anterior, la nueva no se crea. Usa otro nombre en todos los comandos que la
   citan, o borra la vieja si ya no la necesitas.
 - Paso 3: agrega `-var="provisioning_model=STANDARD"` al `plan`. Espera
-  `2 to add, 0 to change, 2 to destroy`, con los mismos dos recursos,
+  `3 to add, 1 to change, 3 to destroy`, con los mismos recursos (la instancia,
+  `arrancar_vm`, `pasada_arrancar_vm` y el sondeo pausado),
   `preemptible = true -> false`, `provisioning_model = "SPOT" -> "STANDARD"` y
-  sin cambio de `size`. Si dice otra cosa, no apliques.
+  sin cambio de `size`. Si dice otra cosa, no apliques. Tras el `apply`, vuelve a
+  pausar el sondeo.
 - Paso 5: `provisioningModel` debe decir `STANDARD`.
 
 Desde ahí, todo `apply` lleva ese `-var`: sin él, vuelve a Spot y borra el disco
@@ -871,7 +930,7 @@ Límites:
 - Mira solo el proyecto de este repositorio (`.devkit/devkit.toml`).
 - No mira el modo (`--pausa`, `--alto`), la sesión de Claude ni la cuota. Con
   trabajo que el bucle no puede atender, la VM enciende y no se apaga:
-  [desactiva el vigilante](#desactivarlo-y-reactivarlo).
+  [desactiva el vigilante](#desactivarlo-y-reactivarlo) (sondeo y workflow).
 - Con los dos disparadores desactivados o fallando, nadie enciende la VM: hazlo
   [a mano](#ciclo-de-ahorro-apagar-y-encender). Un PR mergeado hace más de 48
   horas ya no lo cierra el bucle; corre `/project-status`.
@@ -907,14 +966,43 @@ GitHub](https://docs.github.com/en/billing/concepts/product-billing/github-actio
 
 ### Desactivarlo y reactivarlo
 
-| Para | Desactivar | Reactivar |
-|---|---|---|
-| Pausarlo (cron, `push` y manual) | `gh workflow disable encender-vm -R byroncz/dotfiles` | `gh workflow enable encender-vm -R byroncz/dotfiles` |
-| Dejar las ejecuciones omitidas | `gh variable delete GCP_WIF_PROVIDER -R byroncz/dotfiles` | El `gh variable set` de [Ponerlo en marcha](#ponerlo-en-marcha-una-sola-vez). |
-| Cortar el acceso a GCP | [Desactivar el pool](#revocar-el-acceso) | Reactivar el pool. |
+Cada disparador se apaga por separado. Para que ninguno encienda la VM, apaga
+los dos. En Cloud Shell:
+
+```sh
+# Desactivar
+gcloud scheduler jobs pause devkit-sondeo --project=devkit-dcz \
+  --location=northamerica-south1
+gh workflow disable encender-vm -R byroncz/dotfiles
+```
+
+```sh
+# Reactivar
+gcloud scheduler jobs resume devkit-sondeo --project=devkit-dcz \
+  --location=northamerica-south1
+gh workflow enable encender-vm -R byroncz/dotfiles
+```
+
+| Si solo apagas | Sigue vivo |
+|---|---|
+| El workflow | El sondeo: con trabajo, enciende la VM en la siguiente pasada, como mucho 10 minutos después. |
+| El sondeo | El workflow: la enciende con un `push` a `main`, a mano y con su cron, cuando GitHub lo cumple. |
+
+Pausado, el sondeo no lanza pasadas; el job y los secretos siguen intactos, así
+que un `gcloud run jobs execute devkit-pasada` a mano todavía puede encender la
+VM.
+**Cualquier `terraform apply` reanuda el sondeo**: si debe seguir pausado, vuelve
+a pausarlo al terminar.
+
+Para que las ejecuciones del workflow salgan omitidas en vez de desactivarlo,
+borra la variable (`gh variable delete GCP_WIF_PROVIDER -R byroncz/dotfiles`) y
+repónla con el `gh variable set` de [Ponerlo en
+marcha](#ponerlo-en-marcha-una-sola-vez). Para quitarle el acceso a GCP, mira
+[Revocar el acceso](#revocar-el-acceso).
 
 GitHub desactiva por su cuenta el cron de un repo público tras 60 días sin
-actividad. Se reactiva con el mismo `gh workflow enable`.
+actividad. Se reactiva como el workflow, con el comando de arriba; el sondeo no
+se ve afectado.
 
 ### Qué permisos pide
 
@@ -1106,23 +1194,49 @@ gcloud projects get-iam-policy devkit-dcz --flatten="bindings[].members" \
 
 ### Revocar el acceso
 
-Para cortarlo ya, desactiva el pool: no entrega tokens nuevos y los que ya
-entregó dejan de servir. Las ejecuciones quedan en rojo hasta que además
-desactives el workflow.
+Cada camino se corta aparte. Para cortar los dos ya:
 
 ```sh
+# GCP: sin pasadas nuevas y con la cuenta que las ejecuta desactivada.
+gcloud scheduler jobs pause devkit-sondeo --project=devkit-dcz \
+  --location=northamerica-south1
+gcloud iam service-accounts disable \
+  devkit-pasada@devkit-dcz.iam.gserviceaccount.com --project=devkit-dcz
+# GitHub: el pool no entrega tokens nuevos y los ya entregados dejan de servir.
 gcloud iam workload-identity-pools update devkit-github \
   --project=devkit-dcz --location=global --disabled
+```
+
+Las ejecuciones del workflow quedan en rojo hasta que además lo
+[desactives](#desactivarlo-y-reactivarlo). **Un `terraform apply` deshace los
+tres cortes** (reanuda el sondeo y reactiva la cuenta y el pool): no apliques
+mientras deban seguir.
+
+Para reactivarlos:
+
+```sh
+gcloud iam service-accounts enable \
+  devkit-pasada@devkit-dcz.iam.gserviceaccount.com --project=devkit-dcz
+gcloud scheduler jobs resume devkit-sondeo --project=devkit-dcz \
+  --location=northamerica-south1
+gcloud iam workload-identity-pools update devkit-github \
+  --project=devkit-dcz --location=global --no-disabled
 ```
 
 **Antes de quitarlo del todo:** revisa [si el `terraform apply` de ese paso borra
 el disco de la VM](#antes-de-un-apply-sobre-una-vm-que-ya-existe).
 
-Para reactivarlo, el mismo comando con `--no-disabled`. Para quitarlo del todo,
-borra `encender.tf`, el workflow y `vigilante.sh` (con sus pruebas) en un PR,
-corre `terraform apply`, borra la variable y el secreto (`gh variable delete
-GCP_WIF_PROVIDER` y `gh secret delete NOTION_TOKEN_LECTURA`, con `-R
-byroncz/dotfiles`) y elimina la integración en Notion.
+Para quitar del todo el camino de GCP, borra en un PR `pasada.tf`, `vigilante/`,
+el workflow `imagen-vigilante.yml` y las pruebas que los usan. Tras el merge,
+`terraform apply` borra el sondeo, el job, la imagen, los secretos y sus cuentas.
+Revoca además en GitHub el token de la pasada.
+
+Para quitar el vigilante entero, borra en ese mismo PR `encender.tf`, el workflow
+`encender-vm.yml` y `vigilante.sh` (con sus pruebas). `encender.tf` no se puede
+borrar solo: `pasada.tf` usa sus roles. Tras el `apply`, borra la variable y el
+secreto (`gh variable delete GCP_WIF_PROVIDER` y `gh secret delete
+NOTION_TOKEN_LECTURA`, con `-R byroncz/dotfiles`) y elimina la integración en
+Notion.
 
 GCP retiene 30 días el nombre de un pool o de un rol borrado: si los vuelves a
 crear antes en el mismo proyecto, recupéralos (`undelete`) e impórtalos.
@@ -1276,19 +1390,29 @@ PROJECT=devkit-dcz
 # En un Cloud Shell o un clon nuevo, `destroy` necesita antes el backend.
 terraform init -backend-config="bucket=$PROJECT-tfstate"
 
-# 1. Borra la VM, la regla, la subred, la red, la cuenta de servicio, la
-#    identidad de GitHub con sus roles y el bucket de respaldo con las
-#    credenciales guardadas.
-terraform destroy -var="project_id=$PROJECT"
-# Sin VM, el vigilante fallaría en cada ejecución.
+# 1. Desactiva el vigilante por los dos caminos, para que nada encienda la VM
+#    mientras se desmonta. El workflow vive en GitHub: `destroy` no lo borra y,
+#    sin VM, fallaría en cada ejecución.
+gcloud scheduler jobs pause devkit-sondeo --project="$PROJECT" \
+  --location=northamerica-south1
 gh workflow disable encender-vm -R byroncz/dotfiles
 
-# 2. Desvincula la facturación: desde aquí el proyecto no puede generar cargos.
+# 2. Borra la VM, la regla, la subred, la red, la cuenta de servicio de la VM,
+#    la identidad de GitHub con sus roles y el bucket de respaldo con las
+#    credenciales guardadas. También el camino de GCP: el sondeo, el job, la
+#    imagen, los dos secretos con sus valores, las cuentas devkit-pasada,
+#    devkit-sondeo y devkit-construccion y el bucket de construcción.
+terraform destroy -var="project_id=$PROJECT"
+
+# 3. Desvincula la facturación: desde aquí el proyecto no puede generar cargos.
 gcloud billing projects unlink "$PROJECT"
 
-# 3. Apaga el proyecto. Se borra 30 días después, con el bucket del estado.
+# 4. Apaga el proyecto. Se borra 30 días después, con el bucket del estado.
 gcloud projects delete "$PROJECT"
 ```
+
+Borrar los secretos no invalida los tokens: revoca el de GitHub y elimina la
+integración en Notion.
 
 ## Dónde vive el estado
 
