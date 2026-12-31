@@ -28,6 +28,11 @@
 # que lo vence queda `No verificado (humano)`. La espera de CI tiene su propio
 # tope (DEVKIT_REVIEW_CI_TIMEOUT, 1200 s; DEVKIT_REVIEW_CI_GRACIA, 180 s, si
 # no aparece ningún check).
+#
+# Banco de pruebas (DEVKIT-589): el bloque cierra con `## Banco de pruebas`, el
+# resultado de lo que CI ejecutó (pasó, falló o no existe) y, por cada check de
+# Actions, las últimas DEVKIT_REVIEW_LOG_LINEAS (80) líneas del log de su job.
+# Si el check falló, las del paso que falló. No ejecuta nada del PR.
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS="${DEVKIT_WS:-/workspace}"
@@ -42,6 +47,8 @@ CHECK_TIMEOUT="${DEVKIT_REVIEW_CHECK_TIMEOUT:-900}"
 CI_TIMEOUT="${DEVKIT_REVIEW_CI_TIMEOUT:-1200}"
 CI_GRACIA="${DEVKIT_REVIEW_CI_GRACIA:-180}"
 CI_INTERVALO="${DEVKIT_REVIEW_CI_INTERVALO:-30}"
+LOG_LINEAS="${DEVKIT_REVIEW_LOG_LINEAS:-80}"
+LOG_TIMEOUT="${DEVKIT_REVIEW_LOG_TIMEOUT:-60}"
 
 err() { printf 'review-prep: %s\n' "$*" >&2; }
 
@@ -229,6 +236,76 @@ leer_checks() {
     return 1
   fi
   rm -f "$error"
+}
+
+# --- Banco de pruebas (DEVKIT-589) ------------------------------------------
+# log_job <id del job> <--log|--log-failed>: imprime las últimas líneas del log,
+# sin las columnas de job y paso, sin marca de tiempo ni colores. La sangría de
+# cuatro espacios lo deja como bloque de código: lo que una prueba imprima no
+# puede pasar por encabezado ni cerrar el bloque. Si no hay log, lo dice en una
+# línea.
+log_job() {
+  local tmp error rc motivo
+  tmp=$(mktemp)
+  error=$(mktemp)
+  timeout -k 10 "$LOG_TIMEOUT" "$GH" run view --job "$1" "$2" >"$tmp" 2>"$error" </dev/null
+  rc=$?
+  if [ "$rc" -eq 0 ] && [ -s "$tmp" ]; then
+    echo
+    # LC_ALL=C: cada archivo de log trae un BOM, que así se borra byte a byte.
+    tail -n "$LOG_LINEAS" "$tmp" | LC_ALL=C sed -E \
+      -e $'s/^[^\t]*\t[^\t]*\t//' \
+      -e $'s/^\xef\xbb\xbf//' \
+      -e 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z ?//' \
+      -e $'s/\x1b\\[[0-9;]*[A-Za-z]//g' \
+      -e $'s/\r$//' \
+      -e 's/^/    /'
+  else
+    motivo=$(tr '\n' ' ' <"$error" | sed -E 's/[[:space:]]+$//')
+    if [ -z "$motivo" ]; then
+      if [ "$rc" -eq 0 ]; then
+        motivo="gh no devolvió ninguna línea"
+      else
+        motivo="gh run view salió con $rc"
+      fi
+    fi
+    printf 'log no disponible: %s\n' "$motivo"
+  fi
+  rm -f "$tmp" "$error"
+}
+
+# banco_de_pruebas: el cuerpo de la sección, a partir de `hay_ci` y `checks`.
+banco_de_pruebas() {
+  local total rotos pendientes pasados nombre bucket enlace opcion
+  if [ -z "$hay_ci" ]; then
+    echo "Banco de pruebas: no existe (el repo no tiene CI de \`pull_request\`)"
+    return
+  fi
+  total=$(jq 'length' <<<"$checks")
+  if [ "$total" -eq 0 ]; then
+    echo "Banco de pruebas: no existe (el PR no tiene ningún check)"
+    return
+  fi
+  pendientes=$(jq '[.[] | select(.bucket == "pending")] | length' <<<"$checks")
+  # Un bucket desconocido cuenta como fallo, igual que en ci-pr.sh.
+  rotos=$(jq '[.[] | select(.bucket | IN("pass", "skipping", "pending") | not)] | length' <<<"$checks")
+  pasados=$(jq '[.[] | select(.bucket == "pass")] | length' <<<"$checks")
+  if [ "$rotos" -gt 0 ] || [ "$pendientes" -gt 0 ]; then
+    echo "Banco de pruebas: falló"
+  elif [ "$pasados" -eq 0 ]; then
+    echo "Banco de pruebas: no existe (todos los checks se saltaron)"
+  else
+    echo "Banco de pruebas: pasó"
+  fi
+  while IFS=$'\t' read -r nombre bucket enlace; do
+    printf '\n### %s (%s)\n%s\n' "$nombre" "$bucket" "$enlace"
+    # Un check que no es de Actions no tiene log que bajar: basta su enlace.
+    if [[ $enlace =~ /actions/runs/[0-9]+/job/([0-9]+) ]]; then
+      opcion=--log
+      [ "$bucket" != fail ] || opcion=--log-failed
+      log_job "${BASH_REMATCH[1]}" "$opcion"
+    fi
+  done < <(jq -r '.[] | [.name, .bucket, .link] | @tsv' <<<"$checks")
 }
 
 if [ -n "$hay_ci" ]; then
@@ -445,5 +522,8 @@ card_md=$("$NOTION" contenido "$card_id" 2>/dev/null | awk '
     echo
     echo "Worktree: $worktree (bórralo con \`git worktree remove --force $worktree\` solo si no vas a usar review-publish.sh)."
   fi
+  echo
+  echo "## Banco de pruebas"
+  banco_de_pruebas
 }
 exit 0
