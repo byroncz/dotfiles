@@ -1,6 +1,6 @@
-# Construye la imagen del vigilante y la prueba como servicio y como job
-# (DEVKIT-564). Aparte de `autopruebas` porque necesita Docker y solo interesa
-# cuando cambia la imagen. Sin secretos: GCP se reemplaza con dobles.
+# Construye la imagen del vigilante y la prueba como job (DEVKIT-564). Aparte de
+# `autopruebas` porque necesita Docker y solo interesa cuando cambia la imagen.
+# Sin secretos: GCP se reemplaza con dobles.
 name: imagen-vigilante
 
 on:
