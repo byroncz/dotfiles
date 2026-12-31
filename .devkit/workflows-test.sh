@@ -8,7 +8,8 @@
 #   - usa `secrets`;
 #   - no declara `permissions` para todo el workflow;
 #   - pide, en el workflow o en un job, algo distinto de `contents: read`;
-#   - hace checkout sin `persist-credentials: false`.
+#   - hace checkout sin `persist-credentials: false`;
+#   - llama a un workflow reutilizable: correría en ese CI sin esta revisión.
 # Además falla si cualquier workflow nombra `pull_request_target`, que corre con
 # los secretos del repo.
 #
@@ -79,6 +80,8 @@ function revisar_checkout(i,    col, ini, fin, j, k, s, hijo) {
   if (tolower(l) ~ /(^|[^a-z0-9_-])secrets([^a-z0-9_-]|$)/ ||
       tolower(crudo) ~ /[$][{][{](.*[^a-z0-9_-])?secrets[^a-z0-9_-]/)
     falta(NR, "usa secrets")
+  if (tolower(l) ~ /uses["\047]? *:.*\.github\/workflows\//)
+    falta(NR, "llama a un workflow reutilizable, que no se revisa")
 
   if (l == "") next
   if (en_permisos) {
@@ -259,6 +262,10 @@ rechaza "encender-vm.yml con pull_request: su secreto" encender-vm.yml \
   '/^  workflow_dispatch:/a\  pull_request:' 'secrets.NOTION' 'usa secrets'
 rechaza "encender-vm.yml con pull_request: su id-token" encender-vm.yml \
   '/^  workflow_dispatch:/a\  pull_request:' 'id-token: write' "$permiso"
+
+rechaza "un job que llama a un workflow reutilizable" $a \
+  '$a\  otro:\n    uses: ./.github/workflows/x.yml' 'x.yml' \
+  'llama a un workflow reutilizable, que no se revisa'
 
 # Un workflow nuevo, con la otra extensión.
 rm -rf "$copia"
