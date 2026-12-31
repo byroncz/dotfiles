@@ -33,6 +33,12 @@
 # resultado de lo que CI ejecutó (pasó, falló o no existe) y, por cada check de
 # Actions, las últimas DEVKIT_REVIEW_LOG_LINEAS (80) líneas del log de su job.
 # Si el check falló, las del paso que falló. No ejecuta nada del PR.
+#
+# Plan de Terraform (DEVKIT-597): si ese log trae un plan, antes de las últimas
+# líneas va `Plan de Terraform:`, con la línea que anuncia cada recurso (hasta
+# DEVKIT_REVIEW_PLAN_LINEAS, 200) y el resumen. Se reconoce por el formato de
+# salida de Terraform, no por el nombre del job: el revisor confirma ahí que un
+# recurso sale en el plan sin ejecutar `terraform`.
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS="${DEVKIT_WS:-/workspace}"
@@ -48,6 +54,7 @@ CI_TIMEOUT="${DEVKIT_REVIEW_CI_TIMEOUT:-1200}"
 CI_GRACIA="${DEVKIT_REVIEW_CI_GRACIA:-180}"
 CI_INTERVALO="${DEVKIT_REVIEW_CI_INTERVALO:-30}"
 LOG_LINEAS="${DEVKIT_REVIEW_LOG_LINEAS:-80}"
+PLAN_LINEAS="${DEVKIT_REVIEW_PLAN_LINEAS:-200}"
 LOG_TIMEOUT="${DEVKIT_REVIEW_LOG_TIMEOUT:-60}"
 
 err() { printf 'review-prep: %s\n' "$*" >&2; }
@@ -239,27 +246,55 @@ leer_checks() {
 }
 
 # --- Banco de pruebas (DEVKIT-589) ------------------------------------------
-# log_job <id del job> <--log|--log-failed>: imprime las últimas líneas del log,
-# sin las columnas de job y paso, sin marca de tiempo ni colores. La sangría de
-# cuatro espacios lo deja como bloque de código: lo que una prueba imprima no
-# puede pasar por encabezado ni cerrar el bloque. Si no hay log, lo dice en una
-# línea.
+# limpiar_log: filtra un log de job y le quita las columnas de job y paso, la
+# marca de tiempo y los colores.
+limpiar_log() {
+  # LC_ALL=C: cada archivo de log trae un BOM, que así se borra byte a byte.
+  LC_ALL=C sed -E \
+    -e $'s/^[^\t]*\t[^\t]*\t//' \
+    -e $'s/^\xef\xbb\xbf//' \
+    -e 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z ?//' \
+    -e $'s/\x1b\\[[0-9;]*[A-Za-z]//g' \
+    -e $'s/\r$//'
+}
+
+# plan_de_terraform: de un log ya limpio, la línea que anuncia cada recurso
+# (hasta PLAN_LINEAS) y la de resumen. Sin resumen no hay plan y no imprime
+# nada: así un comentario suelto de otro log no pasa por un recurso.
+plan_de_terraform() {
+  LC_ALL=C awk -v max="$PLAN_LINEAS" '
+    function fuera() {
+      if (sobran) bloque = bloque "(quedaron fuera " sobran " líneas de recurso: tope DEVKIT_REVIEW_PLAN_LINEAS=" max ")\n"
+      sobran = 0
+    }
+    /^  # [^(].* ((will|must) be |has moved to |will no longer be managed )/ {
+      if (n < max + 0) { n++; bloque = bloque $0 "\n" } else sobran++
+      next
+    }
+    /^(Plan: [0-9]+ to (add|import)|No changes\.)/ { fuera(); bloque = bloque $0 "\n"; hay = 1 }
+    END { fuera(); if (hay) printf "%s", bloque }
+  '
+}
+
+# log_job <id del job> <--log|--log-failed>: imprime el plan de Terraform, si el
+# log trae uno, y las últimas líneas del log. La sangría de cuatro espacios deja
+# ambos como bloque de código: lo que una prueba imprima no puede pasar por
+# encabezado ni cerrar el bloque. Si no hay log, lo dice en una línea.
 log_job() {
-  local tmp error rc motivo
+  local tmp error rc motivo plan
   tmp=$(mktemp)
   error=$(mktemp)
   timeout -k 10 "$LOG_TIMEOUT" "$GH" run view --job "$1" "$2" >"$tmp" 2>"$error" </dev/null
   rc=$?
   if [ "$rc" -eq 0 ] && [ -s "$tmp" ]; then
+    plan=$(limpiar_log <"$tmp" | plan_de_terraform)
+    if [ -n "$plan" ]; then
+      printf '\nPlan de Terraform:\n\n'
+      sed 's/^/    /' <<<"$plan"
+      printf '\nÚltimas líneas del log:\n'
+    fi
     echo
-    # LC_ALL=C: cada archivo de log trae un BOM, que así se borra byte a byte.
-    tail -n "$LOG_LINEAS" "$tmp" | LC_ALL=C sed -E \
-      -e $'s/^[^\t]*\t[^\t]*\t//' \
-      -e $'s/^\xef\xbb\xbf//' \
-      -e 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z ?//' \
-      -e $'s/\x1b\\[[0-9;]*[A-Za-z]//g' \
-      -e $'s/\r$//' \
-      -e 's/^/    /'
+    tail -n "$LOG_LINEAS" "$tmp" | limpiar_log | sed 's/^/    /'
   else
     motivo=$(tr '\n' ' ' <"$error" | sed -E 's/[[:space:]]+$//')
     if [ -z "$motivo" ]; then

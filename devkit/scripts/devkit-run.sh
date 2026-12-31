@@ -6093,6 +6093,7 @@ FIN
 #!/usr/bin/env bash
 if [ "\$1 \$2" = "run view" ]; then # run view --job <id> <--log|--log-failed>
   [ ! -e "$rp_dir/log-caido" ] || { printf 'HTTP 404: log\nexpirado\n' >&2; exit 1; }
+  [ ! -e "$rp_dir/log-\$4" ] || { cat "$rp_dir/log-\$4"; exit 0; }
   for n in \$(seq 1 100); do
     printf 'autopruebas\tPaso\t\357\273\2772026-12-30T23:13:55.0528145Z linea %s del job %s %s\n' "\$n" "\$4" "\$5"
   done
@@ -6206,6 +6207,65 @@ FIN
   check "banco de pruebas: dice log no disponible con el error en una línea" 1 \
     "$(en_banco 'log no disponible: HTTP 404: log expirado')"
   rm -f "$rp_dir/log-caido"
+
+  # --- Plan de Terraform en el Banco de pruebas (DEVKIT-597) ------------------
+  # log_tf <job> <línea>...: el log que devuelve el doble de gh para ese job.
+  log_tf() {
+    local job=$1
+    shift
+    printf 'linters\tterraform plan\t2026-12-31T04:00:00.0000000Z %s\n' "$@" >"$rp_dir/log-$job"
+  }
+  local rp_relleno=() rp_i
+  for ((rp_i = 1; rp_i <= 1100; rp_i++)); do rp_relleno+=("relleno $rp_i"); done
+  # Como DEVKIT-581: el recurso queda lejos del final. El primero va con los
+  # colores que Terraform pone sin `-no-color`.
+  log_tf 7 \
+    $'\e[1m  # google_cloud_scheduler_job.sondeo\e[0m will be created' \
+    '  + resource "google_cloud_scheduler_job" "sondeo" {' \
+    '      + retry_count = 0' \
+    '  # google_compute_instance.devkit will be updated in-place' \
+    '  # google_storage_bucket.respaldo must be replaced' \
+    '  # google_service_account.vieja will be destroyed' \
+    '  # (because google_service_account.vieja is not in configuration)' \
+    '  # google_compute_network.a has moved to google_compute_network.b' \
+    $'\e[1mPlan:\e[0m 1 to add, 1 to change, 1 to destroy.' \
+    "${rp_relleno[@]}"
+  local rp_un_job="[{\"name\":\"linters\",\"bucket\":\"pass\",\"link\":\"$rp_job/7\"}]"
+  banco "$rp_un_job"
+  check "plan de terraform: trae el recurso que quedó fuera de las últimas líneas" 1 \
+    "$(en_banco '      # google_cloud_scheduler_job.sondeo will be created')"
+  check "plan de terraform: el bloque va antes de las últimas líneas del log" si \
+    "$([ "$(grep -nxF 'Plan de Terraform:' "$rp_dir/banco" | cut -d: -f1)" -lt \
+      "$(grep -nxF '    relleno 1100' "$rp_dir/banco" | cut -d: -f1)" ] && echo si || echo no)"
+  check "plan de terraform: una línea por recurso y el resumen" \
+    "      # google_cloud_scheduler_job.sondeo will be created
+      # google_compute_instance.devkit will be updated in-place
+      # google_storage_bucket.respaldo must be replaced
+      # google_service_account.vieja will be destroyed
+      # google_compute_network.a has moved to google_compute_network.b
+    Plan: 1 to add, 1 to change, 1 to destroy." \
+    "$(sed -n '/^Plan de Terraform:$/,/^Últimas líneas del log:$/p' "$rp_dir/banco" | grep '^    ')"
+  check "plan de terraform: los atributos del recurso no entran" 0 \
+    "$(grep -c 'resource\|retry_count' "$rp_dir/banco")"
+
+  DEVKIT_REVIEW_PLAN_LINEAS=2 banco "$rp_un_job"
+  check "plan de terraform: con tope dice cuántas quedaron fuera y conserva el resumen" \
+    "      # google_cloud_scheduler_job.sondeo will be created
+      # google_compute_instance.devkit will be updated in-place
+    (quedaron fuera 3 líneas de recurso: tope DEVKIT_REVIEW_PLAN_LINEAS=2)
+    Plan: 1 to add, 1 to change, 1 to destroy." \
+    "$(sed -n '/^Plan de Terraform:$/,/^Últimas líneas del log:$/p' "$rp_dir/banco" | grep '^    ')"
+
+  log_tf 7 'No changes. Your infrastructure matches the configuration.'
+  banco "$rp_un_job"
+  check "plan de terraform: sin cambios trae la línea de resumen" 1,2 \
+    "$(en_banco 'Plan de Terraform:'),$(en_banco '    No changes. Your infrastructure matches the configuration.')"
+
+  log_tf 7 '  # esto must be un comentario de otro log' 'fin'
+  banco "$rp_un_job"
+  check "plan de terraform: un log sin plan no muestra el bloque" 0,0 \
+    "$(en_banco 'Plan de Terraform:'),$(en_banco 'Últimas líneas del log:')"
+  rm -f "$rp_dir/log-7"
 
   # --- review-publish.sh de verdad: no confunde un informe distinto con un
   # reintento del mismo (H7 de la revisión del PR 67) -------------------------
