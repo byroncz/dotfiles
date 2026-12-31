@@ -6584,11 +6584,12 @@ $3
     "$(grep -c -- "- Dos, con a|b: x${largo_471:0:399} (…)" "$perm_dir/comentarios") $(grep -c 'comandos completos de la review, en https://github.com/o/r/pull/9471' "$perm_dir/comentarios")"
   check "permisos: el recorte no parte un acento" 0 \
     "$(iconv -f utf-8 -t utf-8 "$perm_dir/comentarios" >/dev/null 2>&1; echo $?)"
-  # H5: la entrada de decisión hay que pedirla a mano tras el merge.
+  # H5: la entrada de decisión queda pendiente hasta el cierre, y el bloqueo
+  # lo dice sin pedir nada a mano (DEVKIT-486).
   printf '%s' '## Qué cambia\nAlgo.\n\nTipo: decisión' >"$perm_dir/cuerpo-pr"
   publicar_471 OK 'No verificado (permisos)'
-  check "permisos con Tipo: decisión: el bloqueo pide lanzar task-document" 1 \
-    "$(grep -c 'devkit-run task-document DEVKIT-9471 9471' "$perm_dir/comentarios")"
+  check "permisos con Tipo: decisión: el bloqueo dice que la entrada falta y quién la lanza" "1 0" \
+    "$(grep -c 'su entrada todavía no está escrita; al cerrar la card se lanza task-document solo' "$perm_dir/comentarios") $(grep -c 'devkit-run task-document' "$perm_dir/comentarios")"
   rm -f "$perm_dir/cuerpo-pr"
   publicar_471 CAMBIOS 'No verificado (permisos)'
   check "permisos: sin Tipo: decisión, no pide task-document" 0 "$(grep -c 'task-document' "$perm_dir/comentarios")"

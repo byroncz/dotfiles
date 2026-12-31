@@ -16,7 +16,7 @@ con `claude -p "/nombre argumentos"`.
 | `task-submit` | En progreso → Revisión automática | Agente |
 | `pr-review` | Revisión automática → Lista para merge, o se queda. → Bloqueada si un criterio quedó en `No verificado (permisos)` y no hay nada más que corregir (DEVKIT-471) | `watch.sh` (headless) o humano |
 | `task-fix` | Revisión automática o Lista para merge → Revisión automática. Con `mergeable=CONFLICTING` (PR en conflicto con `main`, DEVKIT-262), mezcla `origin/main` con un commit de merge antes que cualquier otro hallazgo | `watch.sh` (headless) o humano |
-| `task-document` | Entrada "decisión" (PR marcado `Tipo: decisión`) o entrada consolidada de una Épica cerrada; no cambia el Estado. La entrada "cambio" ordinaria la escribe `task-document.sh`, sin agente | `watch.sh` si el PR trae la marca; `task-close.sh` solo para una Épica |
+| `task-document` | Entrada "decisión" (PR marcado `Tipo: decisión`) o entrada consolidada de una Épica cerrada; no cambia el Estado. La entrada "cambio" ordinaria la escribe `task-document.sh`, sin agente | `watch.sh` si el PR trae la marca; `task-close.sh` para una Épica, o para un PR con la marca que se cerró sin entrada |
 | `project-status` | Estado del proyecto y siguiente card libre | Humano o agente |
 | `template-update` | Sube la versión del template y pone al día `AGENTS.md` | Agente |
 | `template-propagate` | PR de actualización en cada proyecto | Agente, desde DEVKIT |
@@ -27,7 +27,7 @@ Notion, con el token `notion_token`, que no gastan modelo.
 
 | Script | Transición | Quién lo lanza |
 |---|---|---|
-| `task-close.sh <Clave> [PR]` | Lista para merge → Hecha; cierra la Épica y llama a `cola.sh` | `watch.sh` tras el merge; humano con `devkit-run task-close` |
+| `task-close.sh <Clave> [PR]` | Lista para merge → Hecha; cierra la Épica y llama a `cola.sh`. Si la card no tiene entrada de Documentación, la escribe (o lanza `task-document` si es de decisión) y lo anota en `watch.log` | `watch.sh` tras el merge; humano con `devkit-run task-close` |
 | `task-document.sh <Clave> [PR]` | Escribe o reemplaza la entrada "cambio" de una card, copiando Objetivo, secciones del PR, hallazgos corregidos y marcas de modelo; no cambia el Estado. Idempotente por head | `watch.sh` al OK de `pr-review`; `task-close.sh` al merge |
 | `cola.sh` | Imprime la Clave de la siguiente card de la cola del proyecto (o nada): hijas de Épicas en `Lista`, luego tareas sueltas en `Lista`, su `Depende de` en `Hecha` y nada `En progreso`/`Revisión automática` ni un `task-start` o un `epic-plan` vivo. Una card en `Lista para merge` frena solo a las que la declaran en `Depende de` (DEVKIT-474). `watch.sh`/`task-close.sh` lanzan `task-start` con lo que devuelve | `watch.sh` en cada pasada del sondeo sin nada en curso y al OK de `pr-review`; `task-close.sh` al merge |
 | `task-block.sh <Clave> <motivo>` | Cualquiera (salvo `Hecha`, que se niega) → Bloqueada | Agente, `watch.sh` y `devkit-run`; humano con `devkit-run task-block` |

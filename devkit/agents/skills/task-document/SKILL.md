@@ -1,6 +1,6 @@
 ---
 name: task-document
-description: Escribe la entrada de Documentación en los dos casos que necesitan criterio: una entrada "decisión" (la card cambió una decisión de diseño, marcada con "Tipo: decisión" en el cuerpo del PR) o la entrada consolidada de una Épica. La entrada "cambio" de una card ordinaria la escribe devkit/scripts/task-document.sh, sin agente (DEVKIT-92). watch.sh te lanza solo si el PR trae esa marca; task-close.sh, solo para una Épica. Argumentos: la Clave; opcionalmente el número de PR.
+description: Escribe la entrada de Documentación en los dos casos que necesitan criterio: una entrada "decisión" (la card cambió una decisión de diseño, marcada con "Tipo: decisión" en el cuerpo del PR) o la entrada consolidada de una Épica. La entrada "cambio" de una card ordinaria la escribe devkit/scripts/task-document.sh, sin agente (DEVKIT-92). watch.sh te lanza solo si el PR trae esa marca; task-close.sh, para una Épica o para un PR con la marca que se cerró sin entrada. Argumentos: la Clave; opcionalmente el número de PR.
 ---
 
 # task-document

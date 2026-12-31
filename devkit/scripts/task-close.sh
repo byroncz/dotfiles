@@ -10,15 +10,17 @@
 # Uso:
 #   task-close.sh <Clave> [URL o número del PR]
 #
-# La entrada de Documentación ya no se escribe aquí: la escribe la skill
-# `task-document` cuando `pr-review` da OK, antes del merge, para que refleje
-# lo que se revisó. Si al cerrar no existe (un merge manual antes de que el
-# bucle documentara, por ejemplo), se lanza `task-document` para que la
-# escriba igual.
+# La entrada de Documentación se escribe cuando `pr-review` da OK, antes del
+# merge, para que refleje lo que se revisó. Si al cerrar no existe (el PR se
+# aprobó a mano sobre un `CAMBIOS`, o se mergeó antes de que el bucle
+# documentara), se escribe aquí: la entrada "cambio" con `task-document.sh` y
+# la de `Tipo: decisión` lanzando el agente `task-document` (DEVKIT-486). Toda
+# card que llega a `Hecha` sin entrada queda en watch.log con su Clave.
 #
-# Idempotente: una card ya `Hecha` solo recibe el marcador en el PR si le
-# falta. La Épica se cierra solo en la ejecución que pasa la card a `Hecha`,
-# igual que la skill: repetirlo podría cerrarla dos veces. La siguiente
+# Idempotente: una card ya `Hecha` solo recibe lo que le falte, la entrada de
+# Documentación y el marcador en el PR. La Épica se cierra solo en la
+# ejecución que pasa la card a `Hecha`, igual que la skill: repetirlo podría
+# cerrarla dos veces. La siguiente
 # card de la cola no necesita esa guarda aparte: `cola.sh` ya trae la suya
 # (ver `lanzar_cola`).
 set -u
@@ -46,6 +48,10 @@ MODO_FILE="${DEVKIT_MODO_FILE:-$RUN_DIR/modo}"
 export DEVKIT_ORIGEN=task-close
 
 say() { printf 'task-close: %s\n' "$*"; }
+
+# Línea propia en watch.log: la salida de este script solo llega ahí por su
+# última línea (ver `close_pr` en watch.sh).
+registrar() { printf '%s task-close.sh %s\n' "$(date +%FT%T%:z)" "$*" >>"$WATCH_LOG"; }
 
 modo_actual() {
   local m
@@ -193,9 +199,13 @@ cerrar_epica() {  # cerrar_epica <page_id> <Clave>
   fi
   "$NOTION" set "$eid" Estado=Hecha "Cierre=$HOY" || return 1
   "$NOTION" comentar "$eid" "Cerrada: todas sus hijas están Hecha. La entrada de Documentación consolidada la escribe task-document."
-  "$DEVKIT_RUN" task-document "$eclave" >/dev/null 2>&1 \
-    && say "Épica $eclave Hecha; lanzado task-document para la entrada consolidada" \
-    || say "Épica $eclave Hecha; no pude lanzar task-document"
+  if "$DEVKIT_RUN" task-document "$eclave" >/dev/null 2>&1; then
+    say "Épica $eclave Hecha; lanzado task-document para la entrada consolidada"
+    registrar "$eclave llegó a Hecha sin entrada de Documentación: lanzado el agente task-document para la consolidada"
+  else
+    say "Épica $eclave Hecha; no pude lanzar task-document"
+    registrar "ALARMA: $eclave llegó a Hecha sin entrada de Documentación y no pude lanzar task-document; corre devkit-run task-document $eclave"
+  fi
 }
 
 if [ "$nivel" = "Épica" ]; then
@@ -238,9 +248,53 @@ marca() {  # marca <verbo> <texto>: última línea "<verbo> con ..." del texto
 marca_impl=$(marca Implementado "$(jq -r '.body // ""' <<<"$pr_json")")
 marca_rev=$(marca Revisado "$(jq -r '[(.reviews // [])[] | select(.body | test("<!-- devkit-review "))] | sort_by(.submittedAt) | last | .body // ""' <<<"$pr_json")")
 
+# --- Documentación (DEVKIT-486) ---------------------------------------------
+# task-document.sh no escribe la entrada de un PR con "Tipo: decisión": sale
+# con 0 y la deja al agente, que el bucle solo lanza tras el OK del revisor.
+# Con el PR aprobado a mano sobre un CAMBIOS, nadie lo lanzaba (DEVKIT-465 y
+# DEVKIT-478). Deja en `doc_url` la URL o en `falta` por qué no hay entrada;
+# con `lanzar_agente=1`, quien llama lanza el agente después de la limpieza.
+doc_url=""
+falta=""
+lanzar_agente=0
+documentar() {
+  local doc_out doc_rc
+  # task-document.sh es idempotente (DEVKIT-92): con la entrada ya escrita
+  # para el head vigente no hace nada y sale con 0.
+  doc_out=$("$TASK_DOCUMENT" "$clave" "$pr_url" 2>&1); doc_rc=$?
+  [ "$doc_rc" -eq 0 ] || say "task-document.sh terminó con error (rc=$doc_rc): $doc_out"
+  if doc=$("$NOTION" documentacion "$id" "$clave"); then
+    doc_url=$(jq -r .url <<<"$doc")
+  elif jq -r '.body // ""' <<<"$pr_json" | tr -d '\r' | grep -qx 'Tipo: decisión'; then
+    lanzar_agente=1
+    falta="es de decisión y la escribe el agente task-document, que task-close lanza ahora"
+    say "$clave sin entrada de Documentación: $falta"
+  else
+    falta="task-document.sh no pudo escribirla"
+    say "$clave sin entrada de Documentación: $doc_out"
+    registrar "ALARMA: $clave llegó a Hecha sin entrada de Documentación: $falta; repite con devkit-run task-close $clave"
+  fi
+}
+
+# El agente toma skill.lock: se llama con la limpieza ya hecha (DEVKIT-63).
+lanzar_documentacion() {
+  local out comando="devkit-run task-document $clave $pr_num"
+  # También cuenta el que espera el candado; el que lanzó el bucle al OK puede
+  # seguir corriendo cuando llega el merge.
+  if "$DEVKIT_RUN" --agentes-vivos 2>/dev/null \
+       | awk -F'\t' -v c="$clave" '$2 == c && $3 == "task-document" { f = 1 } END { exit !f }'; then
+    registrar "$clave llegó a Hecha sin entrada de Documentación: el agente task-document ya está en curso"
+  elif out=$("$DEVKIT_RUN" task-document "$clave" "$pr_num" 2>&1); then
+    say "lanzado task-document para la entrada de decisión de $clave"
+    registrar "$clave llegó a Hecha sin entrada de Documentación: lanzado el agente task-document"
+  else
+    registrar "ALARMA: $clave llegó a Hecha sin entrada de Documentación y no pude lanzar task-document ($(printf '%s' "$out" | tail -1 | cut -c1-160)); corre $comando"
+    "$NOTION" comentar "$id" "No pude lanzar task-document: la card sigue sin su entrada de decisión. Corre $comando."
+  fi
+}
+
 # --- Card ------------------------------------------------------------------
 transicion=0
-doc_url=""
 if [ "$estado" != "Hecha" ]; then
   # --- Costo de la card (DEVKIT-89) ------------------------------------------
   # Misma cuenta que la fila TOTAL de `devkit-run --costos <Clave>`: turnos,
@@ -260,25 +314,24 @@ if [ "$estado" != "Hecha" ]; then
   "$NOTION" set "$id" "${props[@]}" || { say "no pude pasar $clave a Hecha"; exit 1; }
   transicion=1
 
-  # task-document.sh es idempotente (DEVKIT-92): con la entrada ya escrita
-  # para el head vigente no hace nada y sale con 0, así que se llama siempre,
-  # sin comprobar antes si hace falta. Esto reemplaza el segundo lanzamiento
-  # del agente que pedía DEVKIT-84: si el OK del revisor ya la escribió, este
-  # paso es gratis; si el head cambió después (o el merge llegó antes de que
-  # el bucle documentara), la escribe ahora.
-  doc_out=$("$TASK_DOCUMENT" "$clave" "$pr_url" 2>&1); doc_rc=$?
-  if doc=$("$NOTION" documentacion "$id" "$clave"); then
-    doc_url=$(jq -r .url <<<"$doc")
+  # Se llama siempre, sin mirar antes si hace falta: con la entrada del OK
+  # ya escrita es gratis; si el head cambió después, la actualiza.
+  documentar
+  if [ -n "$doc_url" ]; then
     "$NOTION" comentar "$id" "Cerrada. Documentación: $doc_url. $marcas"
   else
-    "$NOTION" comentar "$id" "Cerrada. Falta la entrada de Documentación: task-document.sh no pudo escribirla. $marcas"
-    say "$clave sin entrada de Documentación: $doc_out"
+    "$NOTION" comentar "$id" "Cerrada. Falta la entrada de Documentación: $falta. $marcas"
   fi
-  [ "$doc_rc" -eq 0 ] || say "task-document.sh terminó con error (rc=$doc_rc): $doc_out"
   say "$clave Hecha"
 else
   say "$clave ya estaba Hecha"
-  doc=$("$NOTION" documentacion "$id" "$clave") && doc_url=$(jq -r .url <<<"$doc")
+  # Alguien la movió a mano, o se repite el cierre: con la entrada escrita no
+  # se toca; sin ella, se escribe como en el camino normal.
+  if doc=$("$NOTION" documentacion "$id" "$clave"); then
+    doc_url=$(jq -r .url <<<"$doc")
+  else
+    documentar
+  fi
 fi
 
 # --- Marcador en el PR -----------------------------------------------------
@@ -336,6 +389,8 @@ else
   no_limpia "candado ocupado"
 fi
 exec 9>&-
+
+[ "$lanzar_agente" = 0 ] || lanzar_documentacion
 
 [ "$transicion" = 1 ] || exit 0
 
