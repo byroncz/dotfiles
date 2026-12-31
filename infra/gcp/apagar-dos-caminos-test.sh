@@ -3,6 +3,7 @@
 # (DEVKIT-585), sin GCP ni red:
 #   - todo `gh workflow disable|enable` va en un bloque `sh` que además pausa o
 #     reanuda el sondeo, con el nombre de pasada.tf;
+#   - cada `pause|resume` del sondeo apunta a us-south1, donde vive (DEVKIT-602);
 #   - cada runbook que toca el vigilante trae los comandos;
 #   - el plan de «Recrear la VM» nombra cada permiso que se reemplaza con la VM;
 #   - cada bloque `sh` pasa `bash -n` y cada enlace interno lleva a un título.
@@ -49,6 +50,16 @@ if [ -z "$malos$sueltos" ]; then
   ok "todo disable|enable del workflow va con el sondeo"
 else
   falla "disable|enable del workflow sin el sondeo" "$malos$sueltos"
+fi
+
+# Cloud Scheduler no existe en northamerica-south1: el sondeo vive en us-south1.
+malos="$(awk -v c="gcloud scheduler jobs (pause|resume) $sondeo " '
+  $0 ~ c { n = NR; l = $0; if (/\\$/ && (getline s) > 0) l = l s
+    if (l !~ /--location=us-south1([^a-z0-9-]|$)/) print "línea " n }' "$readme")"
+if [ -z "$malos" ]; then
+  ok "el sondeo se pausa y reanuda en us-south1"
+else
+  falla "pause|resume del sondeo sin --location=us-south1" "$malos"
 fi
 
 # seccion <título>: desde ese título hasta el siguiente.

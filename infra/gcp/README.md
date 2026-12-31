@@ -106,7 +106,7 @@ Shell:
 
 ```sh
 gcloud scheduler jobs pause devkit-sondeo --project=devkit-dcz \
-  --location=northamerica-south1
+  --location=us-south1
 gh workflow disable encender-vm -R byroncz/dotfiles
 ```
 
@@ -228,7 +228,7 @@ Reactiva el vigilante por los dos caminos, en Cloud Shell:
 
 ```sh
 gcloud scheduler jobs resume devkit-sondeo --project=devkit-dcz \
-  --location=northamerica-south1
+  --location=us-south1
 gh workflow enable encender-vm -R byroncz/dotfiles
 ```
 
@@ -284,7 +284,7 @@ porque el Terraform no declara `paused`.
 ```sh
 terraform apply /tmp/recrear.tfplan
 gcloud scheduler jobs pause devkit-sondeo --project=devkit-dcz \
-  --location=northamerica-south1
+  --location=us-south1
 ```
 
 **Si borra la VM y no puede crear la Spot** por falta de capacidad en la zona,
@@ -388,7 +388,7 @@ gcloud compute instances get-iam-policy devkit $VM \
   --format='value(bindings.role)'   # projects/devkit-dcz/roles/devkitArrancarVm
 # Reactiva el vigilante por los dos caminos
 gcloud scheduler jobs resume devkit-sondeo --project=devkit-dcz \
-  --location=northamerica-south1
+  --location=us-south1
 gcloud run jobs execute devkit-pasada --project=devkit-dcz \
   --region=northamerica-south1 --wait   # sin error: la pasada puede leer la VM
 gh workflow enable encender-vm -R byroncz/dotfiles
@@ -586,7 +586,7 @@ la vuelve a encender en minutos. Antes,
 
 ```sh
 gcloud scheduler jobs pause devkit-sondeo --project=devkit-dcz \
-  --location=northamerica-south1
+  --location=us-south1
 gh workflow disable encender-vm -R byroncz/dotfiles
 ```
 
@@ -606,7 +606,7 @@ Cuando quieras que vuelva a encenderse sola, reactiva los dos:
 
 ```sh
 gcloud scheduler jobs resume devkit-sondeo --project=devkit-dcz \
-  --location=northamerica-south1
+  --location=us-south1
 gh workflow enable encender-vm -R byroncz/dotfiles
 ```
 
@@ -872,6 +872,17 @@ pasan por Terraform: sin ellos, cada ejecución del job falla. El job clona
 `main` y corre el `vigilante.sh` de ese clon, así que un cambio mergeado vale
 desde la pasada siguiente.
 
+El sondeo es la excepción en la región del proyecto. Cloud Scheduler no existe en
+`northamerica-south1` (Querétaro), así que `devkit-sondeo` vive en `us-south1`
+(Dallas) y el job `devkit-pasada` sigue en `northamerica-south1`: el sondeo lo
+llama por HTTPS con la URL completa y no necesitan compartir región. Por eso los
+comandos `gcloud scheduler` llevan `--location=us-south1`. Para ver las regiones
+donde existe Cloud Scheduler:
+
+```sh
+gcloud scheduler locations list --project=devkit-dcz
+```
+
 El workflow declara además un cron (`3-59/5 * * * *`), pero **no se cuenta con
 él**: GitHub disparó 7 veces en 50 horas, el 1,2 % de lo pedido (medido en
 DEVKIT-579). GitHub también [desactiva el
@@ -972,14 +983,14 @@ los dos. En Cloud Shell:
 ```sh
 # Desactivar
 gcloud scheduler jobs pause devkit-sondeo --project=devkit-dcz \
-  --location=northamerica-south1
+  --location=us-south1
 gh workflow disable encender-vm -R byroncz/dotfiles
 ```
 
 ```sh
 # Reactivar
 gcloud scheduler jobs resume devkit-sondeo --project=devkit-dcz \
-  --location=northamerica-south1
+  --location=us-south1
 gh workflow enable encender-vm -R byroncz/dotfiles
 ```
 
@@ -1199,7 +1210,7 @@ Cada camino se corta aparte. Para cortar los dos ya:
 ```sh
 # GCP: sin pasadas nuevas y con la cuenta que las ejecuta desactivada.
 gcloud scheduler jobs pause devkit-sondeo --project=devkit-dcz \
-  --location=northamerica-south1
+  --location=us-south1
 gcloud iam service-accounts disable \
   devkit-pasada@devkit-dcz.iam.gserviceaccount.com --project=devkit-dcz
 # GitHub: el pool no entrega tokens nuevos y los ya entregados dejan de servir.
@@ -1218,7 +1229,7 @@ Para reactivarlos:
 gcloud iam service-accounts enable \
   devkit-pasada@devkit-dcz.iam.gserviceaccount.com --project=devkit-dcz
 gcloud scheduler jobs resume devkit-sondeo --project=devkit-dcz \
-  --location=northamerica-south1
+  --location=us-south1
 gcloud iam workload-identity-pools update devkit-github \
   --project=devkit-dcz --location=global --no-disabled
 ```
@@ -1486,7 +1497,7 @@ terraform init -backend-config="bucket=$PROJECT-tfstate"
 #    mientras se desmonta. El workflow vive en GitHub: `destroy` no lo borra y,
 #    sin VM, fallaría en cada ejecución.
 gcloud scheduler jobs pause devkit-sondeo --project="$PROJECT" \
-  --location=northamerica-south1
+  --location=us-south1
 gh workflow disable encender-vm -R byroncz/dotfiles
 
 # 2. Borra la VM, la regla, la subred, la red, la cuenta de servicio de la VM,
