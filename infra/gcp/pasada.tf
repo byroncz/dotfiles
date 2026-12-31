@@ -4,7 +4,8 @@
 # pasan por Terraform; sin ellos, cada ejecución del job falla.
 
 locals {
-  region_run = coalesce(var.region_run, var.region)
+  region_run    = coalesce(var.region_run, var.region)
+  region_sondeo = coalesce(var.region_sondeo, local.region_run)
 
   # La etiqueta sale del nombre y el contenido de cada archivo del contexto: un
   # cambio en `vigilante/` es una imagen nueva, y por eso otra construcción.
@@ -21,6 +22,7 @@ resource "google_project_service" "vigilante" {
   for_each = toset([
     "artifactregistry.googleapis.com",
     "cloudbuild.googleapis.com",
+    "cloudscheduler.googleapis.com",
     "run.googleapis.com",
     "secretmanager.googleapis.com",
   ])
@@ -140,9 +142,7 @@ resource "terraform_data" "imagen_vigilante" {
 
 # Identidad -------------------------------------------------------------------
 
-# Distinta de la de la puerta, que recibe peticiones de cualquiera: un fallo
-# allí no alcanza los tokens ni el permiso de encender. Sin llaves: el job toma
-# su identidad del servidor de metadatos.
+# Sin llaves: el job toma su identidad del servidor de metadatos.
 resource "google_service_account" "pasada" {
   account_id   = "devkit-pasada"
   display_name = "devkit: la pasada del vigilante"
@@ -207,9 +207,9 @@ resource "google_cloud_run_v2_job" "pasada" {
       service_account = google_service_account.pasada.email
       # El mismo límite que el workflow de GitHub: 15 minutos.
       timeout = "900s"
-      # Una pasada puede fallar por algo pasajero, como la zona sin capacidad
-      # Spot, y ningún cron la repite.
-      max_retries = 3
+      # Sin reintentos: la pasada siguiente llega sola a los 10 minutos (el
+      # sondeo, abajo) y cada reintento se factura como otra ejecución.
+      max_retries = 0
 
       containers {
         image   = terraform_data.imagen_vigilante.output
@@ -248,5 +248,60 @@ resource "google_cloud_run_v2_job" "pasada" {
   depends_on = [
     google_project_service.vigilante,
     google_secret_manager_secret_iam_member.pasada,
+  ]
+}
+
+# Sondeo ----------------------------------------------------------------------
+
+# Cloud Scheduler lanza la pasada: nada queda expuesto a internet. Esta cuenta
+# solo sirve para eso: su único permiso es lanzar el job, dado sobre el job y no
+# sobre el proyecto.
+resource "google_service_account" "sondeo" {
+  account_id   = "devkit-sondeo"
+  display_name = "devkit: lanzar la pasada del vigilante"
+}
+
+resource "google_cloud_run_v2_job_iam_member" "sondeo_lanzar" {
+  name     = google_cloud_run_v2_job.pasada.name
+  location = google_cloud_run_v2_job.pasada.location
+  role     = "roles/run.invoker"
+  member   = google_service_account.sondeo.member
+
+  # El permiso se borra con el job: si se recrea, se vuelve a dar (ver
+  # `arrancar_vm` en encender.tf).
+  lifecycle {
+    replace_triggered_by = [google_cloud_run_v2_job.pasada.uid]
+  }
+}
+
+resource "google_cloud_scheduler_job" "sondeo" {
+  name        = "devkit-sondeo"
+  description = "devkit: lanza la pasada del vigilante"
+  region      = local.region_sondeo
+  schedule    = var.cron_sondeo
+
+  # Sin reintentos, por lo mismo que el job: la siguiente llega sola.
+  retry_config {
+    retry_count = 0
+  }
+
+  # `attempt_deadline` queda en su valor por defecto (3 minutos): `:run`
+  # responde cuando la ejecución queda creada, no cuando termina, así que no
+  # depende de lo que dure la pasada. Por lo mismo, el sondeo solo sabe si GCP
+  # aceptó el lanzamiento; si la pasada falla después, se ve en el job.
+  http_target {
+    http_method = "POST"
+    uri         = "https://run.googleapis.com/v2/projects/${var.project_id}/locations/${google_cloud_run_v2_job.pasada.location}/jobs/${google_cloud_run_v2_job.pasada.name}:run"
+
+    # OAuth y no OIDC: el destino es una API de Google.
+    oauth_token {
+      service_account_email = google_service_account.sondeo.email
+    }
+  }
+
+  # El permiso primero, para que el primer disparo no sea rechazado.
+  depends_on = [
+    google_project_service.vigilante,
+    google_cloud_run_v2_job_iam_member.sondeo_lanzar,
   ]
 }

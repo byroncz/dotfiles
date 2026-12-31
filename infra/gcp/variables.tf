@@ -174,6 +174,18 @@ variable "region_run" {
   default     = null
 }
 
+variable "region_sondeo" {
+  description = "Región de Cloud Scheduler. Sin valor, la de Cloud Run; cámbiala si Cloud Scheduler no está disponible allí."
+  type        = string
+  default     = null
+}
+
+variable "cron_sondeo" {
+  description = "Cada cuánto Cloud Scheduler lanza la pasada, en formato cron."
+  type        = string
+  default     = "*/10 * * * *"
+}
+
 variable "watch_bot" {
   description = "Login de GitHub de la cuenta máquina, dueña del token de GitHub de la pasada. Con otro, sus comentarios en los PRs contarían como humanos."
   type        = string
