@@ -68,7 +68,7 @@ VM='--project=devkit-dcz --zone=northamerica-south1-a'
 
 | Qué y dónde | Lo crea | Al recrear |
 |---|---|---|
-| `/workspace` (volumen `workspace-devkit`): cambios sin commit, ramas sin push, stashes, `sandbox.local/`, `*.local`, `.devkit/costos.log` | `compose.yaml`, `entrypoint.sh` | **Respaldar**; solo lo pusheado se regenera |
+| `/workspace` (volumen `workspace-devkit` desde DEVKIT-478, devkit 2.0.0): cambios sin commit, ramas sin push, stashes, `sandbox.local/`, `*.local`, `.devkit/costos.log` | `compose.yaml`, `entrypoint.sh` | **Respaldar**; solo lo pusheado se regenera |
 | `~/.claude` (volumen `claude-devkit`): `.credentials.json`, `.claude.json` | Claude Code | **Ya respaldados** en el [bucket](#respaldo-de-las-credenciales-de-claude) |
 | Resto de ese volumen: memoria de los agentes y transcripciones (`projects/`), `history.jsonl` | Claude Code | **Respaldar** |
 | `/commandhistory` (volumen `history-devkit`): historial de la shell | `Dockerfile` | **Respaldar** |
@@ -78,6 +78,10 @@ VM='--project=devkit-dcz --zone=northamerica-south1-a'
 | Otros proyectos de `~/.devkit/` y sus volúmenes | `new-project.sh` | **Respaldar**: el arranque solo instala `devkit` |
 | Lo que dejaste a mano en tu carpeta del host | tú | **Respaldar** |
 | Resto de `~/.devkit/`, temporizador, Docker, imágenes, logs | `new-project.sh`, `startup.sh` | Se regeneran (los logs, vacíos) |
+
+Un contenedor creado antes de DEVKIT-478 y nunca recreado no tiene ese volumen:
+`/workspace` vive dentro del contenedor, y el [paso 2](#2-respaldar) lo respalda
+igual, con `docker cp`.
 
 ### 1. Comprobar
 
