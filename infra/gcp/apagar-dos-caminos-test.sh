@@ -4,6 +4,7 @@
 #   - todo `gh workflow disable|enable` va en un bloque `sh` que además pausa o
 #     reanuda el sondeo, con el nombre de pasada.tf;
 #   - cada `pause|resume` del sondeo apunta a us-south1, donde vive (DEVKIT-602);
+#   - `region_sondeo` vale us-south1 y los runbooks la nombran (DEVKIT-603);
 #   - cada runbook que toca el vigilante trae los comandos;
 #   - el plan de «Recrear la VM» nombra cada permiso que se reemplaza con la VM;
 #   - cada bloque `sh` pasa `bash -n` y cada enlace interno lleva a un título.
@@ -68,6 +69,23 @@ seccion() {
     !b && /^#+ / { s = ($0 == t) }
     s' "$readme"
 }
+# El valor por defecto es la región que nombran esos comandos.
+region="$(awk '/^variable "region_sondeo"/ { s = 1 }
+  s && $1 == "default" { gsub(/"/, "", $3); print $3; exit }' "$aqui/variables.tf")"
+if [ "$region" = us-south1 ]; then
+  ok "region_sondeo vale us-south1"
+else
+  falla "region_sondeo vale '$region', no us-south1"
+fi
+for titulo in '## Desplegar desde cero' '## El vigilante que la enciende' \
+  '### Ponerlo en marcha (una sola vez)'; do
+  if seccion "$titulo" | grep -q 'region_sondeo'; then
+    ok "«${titulo#* }» nombra region_sondeo"
+  else
+    falla "«${titulo#* }» no nombra region_sondeo"
+  fi
+done
+
 # pide <título> <verbo del sondeo> <verbo del workflow>
 pide() {
   local texto

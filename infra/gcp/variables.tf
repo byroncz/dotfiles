@@ -174,10 +174,20 @@ variable "region_run" {
   default     = null
 }
 
+# `us-south1` (Dallas) y no la de `region` (DEVKIT-603): Cloud Scheduler no existe
+# en northamerica-south1 (`gcloud scheduler locations list`, 2026-12-31). Con la
+# herencia de Cloud Run, los valores de este archivo, que describen devkit-dcz, no
+# se podían aplicar: un despliegue nuevo fallaba al crear el sondeo y, como cambiar
+# la región de un sondeo lo reemplaza, un `apply` sin `-var` sobre devkit-dcz proponía
+# borrar el sondeo de us-south1 y crear otro donde no se puede.
+# En contra: sorprende que no siga a la región del proyecto, y quien despliegue en
+# una región con Cloud Scheduler lo tendrá en Dallas si no pasa la suya. Se acepta:
+# el `plan` muestra la región y el sondeo llama al job por su URL completa, así que
+# funciona desde otra región; con el valor anterior, el despliegue fallaba.
 variable "region_sondeo" {
-  description = "Región de Cloud Scheduler. Sin valor, la de Cloud Run; cámbiala si Cloud Scheduler no está disponible allí."
+  description = "Región de Cloud Scheduler. Por defecto `us-south1`, no la de `region`: Cloud Scheduler no existe en northamerica-south1. Cambiarla reemplaza el sondeo. Vacía, la de Cloud Run."
   type        = string
-  default     = null
+  default     = "us-south1"
 }
 
 variable "cron_sondeo" {

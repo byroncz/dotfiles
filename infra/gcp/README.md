@@ -34,6 +34,9 @@ recibe como `DEVKIT_VERSION` y `DEVKIT_REPO`.
 El proyecto devkit que se levanta al arrancar es `devkit`; otro se indica con
 `TF_VAR_devkit_project`.
 
+El sondeo de Cloud Scheduler va en `us-south1`, no en la región del resto. Otra
+región se indica con `TF_VAR_region_sondeo` ([cuándo](#el-vigilante-que-la-enciende)).
+
 Fuera de este Terraform, porque deben sobrevivir a `terraform destroy`: el
 proyecto, su vínculo de facturación y la alerta de presupuesto (vive en la
 cuenta de facturación).
@@ -445,6 +448,10 @@ terraform init -backend-config="bucket=$PROJECT-tfstate"
 terraform plan -var="project_id=$PROJECT"
 terraform apply -var="project_id=$PROJECT"
 ```
+
+La región del sondeo no hace falta pasarla: la variable `region_sondeo` vale
+`us-south1`. Para ponerlo en otra, defínela antes del `plan` como dice [El
+vigilante que la enciende](#el-vigilante-que-la-enciende).
 
 Después, [pon en marcha el vigilante](#ponerlo-en-marcha-una-sola-vez).
 En un segundo proyecto, ajusta también los valores del workflow y
@@ -883,6 +890,18 @@ donde existe Cloud Scheduler:
 gcloud scheduler locations list --project=devkit-dcz
 ```
 
+Esa región la fija la variable `region_sondeo`, que vale `us-south1` por defecto
+y no sigue a `region` (el porqué está junto a ella, en `variables.tf`). En
+`devkit-dcz` no la pases. Úsala solo en un despliegue que quiera el sondeo en
+otra región:
+
+- Define `TF_VAR_region_sondeo=<región de la lista>` con `export`, junto a las
+  [tres variables](#vm-de-devkit-en-gcp) y en cada sesión: un `plan` sin ella
+  vuelve a `us-south1`.
+- Cambiar la región de un sondeo que ya existe lo reemplaza. Si el tuyo vive en
+  otra, define esa antes del `plan`.
+- En los comandos `gcloud scheduler`, cambia `--location=us-south1` por la tuya.
+
 El workflow declara además un cron (`3-59/5 * * * *`), pero **no se cuenta con
 él**: GitHub disparó 7 veces en 50 horas, el 1,2 % de lo pedido (medido en
 DEVKIT-579). GitHub también [desactiva el
@@ -1060,7 +1079,9 @@ a 5) y el workflow de GitHub (pasos 6 a 8). El paso 1 vale para ambos.
    ```
 
 2. En Cloud Shell, desde `infra/gcp/`, con `main` al día y las [tres
-   variables](#vm-de-devkit-en-gcp) definidas. **Antes:** sobre una VM que ya
+   variables](#vm-de-devkit-en-gcp) definidas. El sondeo se crea en `us-south1`;
+   para otra región, define también [`TF_VAR_region_sondeo`, la variable
+   `region_sondeo`](#el-vigilante-que-la-enciende). **Antes:** sobre una VM que ya
    existe, revisa [si este `apply` borra su
    disco](#antes-de-un-apply-sobre-una-vm-que-ya-existe).
 
