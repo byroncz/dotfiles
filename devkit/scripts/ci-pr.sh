@@ -4,6 +4,7 @@
 #
 # Uso:
 #   ci-pr.sh hay [<rev>...]
+#   ci-pr.sh dispara <archivo>
 #   ci-pr.sh esperar <PR> <sha>
 #   ci-pr.sh --test
 #
@@ -12,6 +13,10 @@
 # `pull_request` como evento de `on:`, y con 1 si ninguno. Una revisión que no
 # existe cuenta como sin workflows. Sale con 64 si el uso es incorrecto. El
 # repo es `DEVKIT_WS` (por defecto `/workspace`).
+#
+# `dispara` (DEVKIT-594) aplica la misma detección a un workflow del disco: sale
+# con 0 si tiene `pull_request` como evento, con 1 si no y con 64 si no se puede
+# leer.
 #
 # `esperar` (DEVKIT-505) espera en una sola llamada a que terminen los checks
 # del commit `<sha>` (completo, de 40 caracteres) del PR. No lee ningún check
@@ -73,6 +78,12 @@ hay() {
     done < <(git -C "$WS" ls-tree --name-only "$rev" .github/workflows/ 2>/dev/null)
   done
   return 1
+}
+
+# dispara <archivo>: ver la cabecera.
+dispara() {
+  [ -f "$1" ] && [ -r "$1" ] || { echo "ci-pr.sh: no puedo leer $1" >&2; return 64; }
+  disparado_por_pr <"$1"
 }
 
 # leer_head <PR> <errores>: imprime el `headRefOid` del PR. Sale con 1 si gh no
@@ -250,6 +261,14 @@ run_tests() {
   check "workflow solo en la primera revisión" 0 "$(salida con sin)"
   check "workflow solo en la segunda revisión" 0 "$(salida sin con)"
   check "workflow en ninguna de las dos" 1 "$(salida sin sin)"
+
+  # `dispara` mira un archivo del disco, comiteado o no.
+  un_archivo() { bash "$yo" dispara "$1" >/dev/null 2>&1; echo $?; }
+  printf 'on: pull_request\n' >"$tmp/si.yml"
+  printf 'on: push\n' >"$tmp/no.yml"
+  check "dispara: un workflow de pull_request" 0 "$(un_archivo "$tmp/si.yml")"
+  check "dispara: un workflow de push" 1 "$(un_archivo "$tmp/no.yml")"
+  check "dispara: un archivo que no existe" 64 "$(un_archivo "$tmp/nada.yml")"
 
   # Sin argumentos mira origin/main y HEAD; aquí HEAD es `sin`.
   g update-ref refs/remotes/origin/main con
@@ -442,12 +461,13 @@ if [ "${1:-}" = "--test" ]; then
 fi
 
 uso() {
-  echo "uso: ci-pr.sh hay [<rev>...] | ci-pr.sh esperar <PR> <sha>" >&2
+  echo "uso: ci-pr.sh hay [<rev>...] | ci-pr.sh dispara <archivo> | ci-pr.sh esperar <PR> <sha>" >&2
   exit 64
 }
 
 case "${1:-}" in
   hay) shift; hay "$@" ;;
+  dispara) [ $# -eq 2 ] || uso; dispara "$2" ;;
   esperar) [ $# -eq 3 ] || uso; esperar "$2" "$3" ;;
   *) uso ;;
 esac
