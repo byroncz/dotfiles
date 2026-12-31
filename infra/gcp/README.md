@@ -1343,8 +1343,9 @@ es la suma de:
 - lo que tarda esa pasada en decidir (la duración que muestra `pasadas`);
 - lo que tarda la VM en arrancar.
 
-Para medir ese peor caso, mueve la card en cuanto `pasadas 1` muestre una
-ejecución nueva. La Épica (DEVKIT-579) pide 10 minutos o menos y el peor caso los
+Para medir ese peor caso, espera a que `pasadas 1` muestre una ejecución nueva
+terminada en `bien` y mueve la card enseguida. Con la ejecución `en curso` no
+sirve: todavía puede consultar Notion, ver la card y encender la VM. La Épica (DEVKIT-579) pide 10 minutos o menos y el peor caso los
 supera por lo que tarden la pasada y el arranque. Si tu medición pasa de 600 s,
 anótalo y decide: acortar el periodo (`cron_sondeo`) cuesta, y cada 5 minutos son
 unos 5 USD al mes.
@@ -1353,8 +1354,9 @@ Si `user` contiene `devkit-github`, la encendió el workflow (su cron o un merge
 y la medición no vale: repítela.
 
 **3. Un merge a `main` la enciende sin esperar al sondeo.** Deja un PR listo para
-mergear. Con la VM apagada, espera a que `pasadas 1` muestre una ejecución nueva,
-para tener casi 10 minutos sin sondeo. Mergea el PR (el PR mergeado sin cerrar es
+mergear. Con la VM apagada, espera a que `pasadas 1` muestre una ejecución nueva
+terminada en `bien` (una `en curso` todavía puede ver el PR mergeado), para tener
+casi 10 minutos sin sondeo. Mergea el PR (el PR mergeado sin cerrar es
 el trabajo pendiente) y corre enseguida:
 
 ```sh
