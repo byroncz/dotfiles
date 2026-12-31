@@ -173,6 +173,26 @@ nivel=$(jq -r '.nivel // ""' <<<"$card")
 
 clave_de() { jq -r --arg c "$codigo" '"\($c)-\(.numero)"' <<<"$1"; }
 
+# --- Agente de Documentación (DEVKIT-486) -----------------------------------
+# En una Tarea se llama con la limpieza ya hecha: el agente toma skill.lock
+# (DEVKIT-63).
+lanzar_documentacion() {  # lanzar_documentacion <page_id> <Clave> <entrada> [PR]
+  local did=$1 dclave=$2 entrada=$3 dpr=${4:-} out
+  local comando="devkit-run task-document $dclave${dpr:+ $dpr}"
+  # También cuenta el que espera el candado; el que lanzó el bucle al OK puede
+  # seguir corriendo cuando llega el merge.
+  if "$DEVKIT_RUN" --agentes-vivos 2>/dev/null \
+       | awk -F'\t' -v c="$dclave" '$2 == c && $3 == "task-document" { f = 1 } END { exit !f }'; then
+    registrar "$dclave llegó a Hecha sin entrada de Documentación: el agente task-document ya está en curso"
+  elif out=$("$DEVKIT_RUN" task-document "$dclave" ${dpr:+"$dpr"} 2>&1); then
+    say "lanzado task-document para la entrada $entrada de $dclave"
+    registrar "$dclave llegó a Hecha sin entrada de Documentación: lanzado el agente task-document"
+  else
+    registrar "ALARMA: $dclave llegó a Hecha sin entrada de Documentación y no pude lanzar task-document ($(printf '%s' "$out" | tail -1 | cut -c1-160)); corre $comando"
+    "$NOTION" comentar "$did" "No pude lanzar task-document: la card sigue sin su entrada $entrada. Corre $comando."
+  fi
+}
+
 # --- Épica -----------------------------------------------------------------
 # Regla de DEVKIT-44: solo se cierra si todas sus hijas están Hecha, la Épica
 # está En progreso y tiene Criterios de aceptación de verdad. Cerrar sin el
@@ -182,6 +202,9 @@ cerrar_epica() {  # cerrar_epica <page_id> <Clave>
   epica=$("$NOTION" pagina "$eid") || { say "no pude leer la Épica $eclave"; return 1; }
   if [ "$(jq -r .estado <<<"$epica")" = "Hecha" ]; then
     say "la Épica $eclave ya está Hecha"
+    # Movida a mano, o se repite el cierre: sin entrada se pide igual que en
+    # una Tarea (DEVKIT-486).
+    "$NOTION" documentacion "$eid" "$eclave" >/dev/null || lanzar_documentacion "$eid" "$eclave" consolidada
     return 0
   fi
   hijas=$("$NOTION" hijas "$eid") || { say "no pude leer las hijas de $eclave"; return 1; }
@@ -273,23 +296,6 @@ documentar() {
     falta="task-document.sh no pudo escribirla"
     say "$clave sin entrada de Documentación: $doc_out"
     registrar "ALARMA: $clave llegó a Hecha sin entrada de Documentación: $falta; repite con devkit-run task-close $clave"
-  fi
-}
-
-# El agente toma skill.lock: se llama con la limpieza ya hecha (DEVKIT-63).
-lanzar_documentacion() {
-  local out comando="devkit-run task-document $clave $pr_num"
-  # También cuenta el que espera el candado; el que lanzó el bucle al OK puede
-  # seguir corriendo cuando llega el merge.
-  if "$DEVKIT_RUN" --agentes-vivos 2>/dev/null \
-       | awk -F'\t' -v c="$clave" '$2 == c && $3 == "task-document" { f = 1 } END { exit !f }'; then
-    registrar "$clave llegó a Hecha sin entrada de Documentación: el agente task-document ya está en curso"
-  elif out=$("$DEVKIT_RUN" task-document "$clave" "$pr_num" 2>&1); then
-    say "lanzado task-document para la entrada de decisión de $clave"
-    registrar "$clave llegó a Hecha sin entrada de Documentación: lanzado el agente task-document"
-  else
-    registrar "ALARMA: $clave llegó a Hecha sin entrada de Documentación y no pude lanzar task-document ($(printf '%s' "$out" | tail -1 | cut -c1-160)); corre $comando"
-    "$NOTION" comentar "$id" "No pude lanzar task-document: la card sigue sin su entrada de decisión. Corre $comando."
   fi
 }
 
@@ -390,7 +396,7 @@ else
 fi
 exec 9>&-
 
-[ "$lanzar_agente" = 0 ] || lanzar_documentacion
+[ "$lanzar_agente" = 0 ] || lanzar_documentacion "$id" "$clave" "de decisión" "$pr_num"
 
 [ "$transicion" = 1 ] || exit 0
 

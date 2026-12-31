@@ -1430,6 +1430,24 @@ check_igual "task-close: la Épica recibe su task-document" "task-document DEVKI
   "$(grep 'DEVKIT-1$' "$N/lanzamientos")"
 check_igual "task-close: la Épica Hecha sin entrada queda en watch.log" 1 \
   "$(grep -c 'DEVKIT-1 llegó a Hecha sin entrada de Documentación' "$CICLO/run/watch.log")"
+# Épica movida a Hecha a mano antes de cerrar su última hija (DEVKIT-486).
+cp "$N/pagina-epica-1.json" "$N/pagina-epica-1.previa.json"
+jq '.estado = "Hecha"' "$N/pagina-epica-1.previa.json" >"$N/pagina-epica-1.json"
+cierra_epica_hecha() {
+  tarea card-3 3 "Lista para merge" 1 "" >"$N/card-DEVKIT-3.json"
+  : >"$N/llamadas"; : >"$N/lanzamientos"; : >"$CICLO/run/watch.log"
+  env "${ciclo_env[@]}" bash "$HERE/task-close.sh" DEVKIT-3 40 >/dev/null 2>&1
+}
+cierra_epica_hecha
+check_igual "task-close: Épica ya Hecha sin entrada, lanza el agente y lo anota" \
+  "task-document DEVKIT-1 1 0" \
+  "$(grep 'DEVKIT-1$' "$N/lanzamientos") $(grep -c 'DEVKIT-1 llegó a Hecha sin entrada de Documentación: lanzado el agente' "$CICLO/run/watch.log") $(grep -c '^set epica-1' "$N/llamadas")"
+printf '{"id":"doc-1","url":"https://notion.so/doc-1"}' >"$N/doc-epica-1.json"
+cierra_epica_hecha
+check_igual "task-close: Épica ya Hecha con entrada, no lanza ni anota" "0 0" \
+  "$(grep -c 'DEVKIT-1$' "$N/lanzamientos") $(grep -c 'DEVKIT-1 llegó a Hecha' "$CICLO/run/watch.log")"
+rm -f "$N/doc-epica-1.json"
+mv "$N/pagina-epica-1.previa.json" "$N/pagina-epica-1.json"
 # Regla de DEVKIT-44: sin criterios no se cierra, se comenta.
 printf 'Pendientes de definir\n' >"$N/criterios-epica-1.txt"
 : >"$N/llamadas"; : >"$N/lanzamientos"
