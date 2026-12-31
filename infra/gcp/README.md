@@ -4,9 +4,11 @@ Terraform de la máquina donde corre devkit: una red propia, una subred, una
 regla de firewall para IAP y una VM Spot ARM64 (`c4a-standard-2`, Debian 13, disco
 `hyperdisk-balanced` de 15 GB), más un bucket para respaldar las credenciales de
 Claude y la cuenta de servicio de la VM, que solo alcanza ese bucket. También
-declara la identidad con la que GitHub [enciende la VM cuando hay
-trabajo](#el-vigilante-que-la-enciende). Los valores están en `variables.tf`; por
-defecto describen el proyecto `devkit-dcz`.
+declara lo que [enciende la VM cuando hay
+trabajo](#el-vigilante-que-la-enciende): un sondeo de Cloud Scheduler que lanza
+un job de Cloud Run cada 10 minutos, y la identidad con la que GitHub la
+enciende tras un merge. Los valores están en `variables.tf`; por defecto
+describen el proyecto `devkit-dcz`.
 
 Los comandos se corren en Cloud Shell (trae `terraform` y `gcloud`), desde
 `infra/gcp/`. Antes de cualquier `plan`, `apply` o `destroy`, define estas tres
@@ -692,8 +694,11 @@ echo DEVKIT_APAGADO_LECTURAS=3 | sudo tee -a /etc/default/devkit-apagado
 
 ### Quién la vuelve a encender
 
-El vigilante no reacciona a eventos: pregunta cada pocos minutos si hay trabajo.
-Por eso una sola pregunta cubre todos los casos.
+El vigilante no interpreta eventos: pregunta si hay trabajo. Por eso una sola
+pregunta cubre todos los casos. La hace el [sondeo](#el-vigilante-que-la-enciende)
+cada 10 minutos, y cada `push` a `main` la adelanta: tras un merge la VM
+enciende en alrededor de 1 minuto; en los demás casos, en la siguiente pasada del
+sondeo.
 
 | Qué pasa con la VM apagada | ¿La enciende? | Qué ve el vigilante |
 |---|---|---|
@@ -721,17 +726,12 @@ capacidad. Con lo que declara `main.tf`:
 - El aviso previo es de 120 segundos. Nada en la VM reacciona todavía a él: no
   cuentes con ese plazo para guardar trabajo.
 
-La enciende el [vigilante](#el-vigilante-que-la-enciende), en su siguiente
-pasada, si hay trabajo. Sin trabajo sigue apagada hasta que llegue. Si la zona
-no tiene capacidad Spot, el arranque falla, la ejecución queda en rojo y la
-siguiente pasada lo reintenta. Con el vigilante desactivado o fallando,
-[enciéndela a mano](#ciclo-de-ahorro-apagar-y-encender).
-
-Hay un tercer caso: el workflow está activo y sin ejecuciones en rojo, pero la
-pasada periódica no llega, porque GitHub no dispara el cron (DEVKIT-548). Al
-2026-12-28 solo despiertan al vigilante un merge o un disparo manual
-(`gh workflow run encender-vm -R byroncz/dotfiles`): no esperes a que la VM
-vuelva sola, dispáralo o enciéndela a mano.
+La enciende el [sondeo](#el-vigilante-que-la-enciende), en su siguiente pasada
+(como mucho 10 minutos después), si hay trabajo. Sin trabajo sigue apagada hasta
+que llegue. Si la zona no tiene capacidad Spot, el arranque falla, la ejecución
+del job queda fallida y la siguiente pasada lo reintenta. Con el vigilante
+desactivado o fallando, [enciéndela a
+mano](#ciclo-de-ahorro-apagar-y-encender).
 
 #### La card que quedó `En progreso`
 
@@ -798,23 +798,31 @@ con un PR.
 
 ## El vigilante que la enciende
 
-Es el workflow `.github/workflows/encender-vm.yml`, que corre
-`infra/gcp/vigilante.sh` en un runner de GitHub. Con la VM apagada no depende de
-ningún proceso suyo.
+El vigilante es el script `infra/gcp/vigilante.sh`. Corre fuera de la VM, así
+que funciona con ella apagada. Lo lanzan dos disparadores, independientes entre
+sí:
 
-| Qué lo dispara | Cuándo |
-|---|---|
-| Cron (`3-59/5 * * * *`) | Cada 5 minutos, en los minutos 3, 8, 13… |
-| `push` a `main` | Con cada commit, por ejemplo un merge: no espera al cron. |
-| Manual | `gh workflow run encender-vm -R byroncz/dotfiles`. |
+| Disparador | Dónde corre | Cuándo | Qué cubre |
+|---|---|---|---|
+| Sondeo: Cloud Scheduler (`devkit-sondeo`) lanza el job `devkit-pasada` | Cloud Run, dentro de GCP | Cada 10 minutos (`cron_sondeo`) | Todo el trabajo, incluido el que no deja un `push`: una card movida o desbloqueada, un comentario en un PR, una expulsión Spot. |
+| Workflow `encender-vm` (`.github/workflows/encender-vm.yml`) | Runner de GitHub | Con cada `push` a `main` y a mano (`gh workflow run encender-vm -R byroncz/dotfiles`) | El merge: no espera al sondeo. |
 
-El cron no es puntual: GitHub puede retrasarlo varios minutos cuando tiene mucha
-carga. Además, lo [desactiva por su cuenta](#desactivarlo-y-reactivarlo) tras 60
-días sin actividad en un repo público.
+El sondeo, el job y sus cuentas los crea `terraform apply` (`pasada.tf`). Los
+valores de sus dos secretos (`devkit-notion-token` y `devkit-github-token`) no
+pasan por Terraform: sin ellos, cada ejecución del job falla. El job clona
+`main` y corre el `vigilante.sh` de ese clon, así que un cambio mergeado vale
+desde la pasada siguiente.
+
+El workflow declara además un cron (`3-59/5 * * * *`), pero **no se cuenta con
+él**: GitHub disparó 7 veces en 50 horas, el 1,2 % de lo pedido (medido en
+DEVKIT-579). GitHub también [desactiva el
+workflow](#desactivarlo-y-reactivarlo) tras 60 días sin actividad en un repo
+público; el sondeo no depende de eso.
 
 ### Qué pregunta
 
-Cada ejecución es una pasada, sin memoria entre ellas:
+Cada ejecución, de cualquiera de los dos disparadores, es una pasada, sin
+memoria entre ellas:
 
 1. Lee el estado de la VM. Solo con `TERMINATED` sigue. En cualquier otro
    (`RUNNING`, `STAGING`, `STOPPING`, `SUSPENDED`…) no hace nada; si estaba
@@ -835,8 +843,28 @@ Cada ejecución es una pasada, sin memoria entre ellas:
    encendida, la pasada siguiente sale en el paso 1.
 
 Si no puede saberlo (Notion, GitHub o GCP no responden, o falta un token), **no**
-enciende y la ejecución queda en rojo. El motivo está en su log, en la pestaña
-*Actions*, en la línea `devkit-vigilante:`.
+enciende y la ejecución falla. El motivo está en el log de esa ejecución, en la
+línea `devkit-vigilante:`:
+
+| Disparador | Dónde está el log |
+|---|---|
+| Workflow `encender-vm` | La pestaña *Actions* del repositorio. |
+| Sondeo | Las ejecuciones del job `devkit-pasada` en Cloud Run. |
+
+Para el sondeo, desde Cloud Shell:
+
+```sh
+gcloud run jobs executions list --job=devkit-pasada \
+  --project=devkit-dcz --region=northamerica-south1
+gcloud logging read 'resource.type="cloud_run_job"
+  AND resource.labels.job_name="devkit-pasada"
+  AND textPayload:"devkit-vigilante:"' \
+  --project=devkit-dcz --freshness=1h --format='value(timestamp,textPayload)'
+```
+
+Cloud Scheduler solo registra si GCP aceptó el lanzamiento: una pasada que falla
+se ve en el job, no en el sondeo. Ni el job ni el sondeo reintentan; la pasada
+siguiente llega sola.
 
 Límites:
 
@@ -844,31 +872,38 @@ Límites:
 - No mira el modo (`--pausa`, `--alto`), la sesión de Claude ni la cuota. Con
   trabajo que el bucle no puede atender, la VM enciende y no se apaga:
   [desactiva el vigilante](#desactivarlo-y-reactivarlo).
-- Con el vigilante desactivado o fallando, nadie enciende la VM: hazlo [a
-  mano](#ciclo-de-ahorro-apagar-y-encender). Un PR mergeado hace más de 48 horas
-  ya no lo cierra el bucle; corre `/project-status`.
+- Con los dos disparadores desactivados o fallando, nadie enciende la VM: hazlo
+  [a mano](#ciclo-de-ahorro-apagar-y-encender). Un PR mergeado hace más de 48
+  horas ya no lo cierra el bucle; corre `/project-status`.
 
 ### Cuánto cuesta al mes
 
-Ejecuciones: 12 por hora × 24 horas × 30 días = **8640 al mes** por el cron, más
-una por cada commit en `main` y cada ejecución manual.
+Lo que más cuesta es la VM mientras está encendida. El sondeo cuesta, como
+referencia, **0,35 USD al mes**:
 
-| Concepto | Costo |
+| Concepto | Cuenta del sondeo |
 |---|---|
-| GitHub, repo público (hoy) | 0: no cobra los runners estándar (`ubuntu-latest`). |
-| GitHub, repo privado | Se cobra por minuto, redondeado hacia arriba: al menos 8640 minutos. |
-| GCP (leer el estado, arrancar, cambiar el token) | 0. |
-| Notion (leer las cards) | 0. |
+| Ejecuciones | 6 por hora × 24 horas × 30 días = **4.320 al mes**. |
+| Facturación de cada ejecución del job | Mínimo 1 minuto, aunque la pasada dure menos. Con 1 vCPU son 4.320 × 60 = 259.200 vCPU-s al mes. |
+| Nivel gratuito de los jobs de Cloud Run | 240.000 vCPU-s al mes por cuenta de facturación: se paga el excedente, **0,35 USD**. |
+| Cloud Scheduler | 3 jobs gratis por cuenta de facturación y no cobra por ejecución. El sondeo usa 1: 0. |
 
-Lo que sí cuesta es la VM mientras está encendida.
+Son precios de referencia: confírmalos en las páginas de precios de [Cloud
+Run](https://cloud.google.com/run/pricing) y de [Cloud
+Scheduler](https://cloud.google.com/scheduler/pricing). La cuenta supone pasadas
+de menos de un minuto, y el nivel gratuito se reparte con los demás proyectos de
+la misma cuenta de facturación. No incluye el almacenamiento de las imágenes en
+Artifact Registry ni las lecturas de Secret Manager (2 por ejecución): no se han
+medido.
 
-En privado, con el plan Free (2000 minutos incluidos, compartidos con los demás
-workflows) y 0,006 USD por minuto en Linux de 2 núcleos:
-(8640 − 2000) × 0,006 = **unos 40 USD al mes**. Son precios de referencia:
-confírmalos en la [página de precios de
+El workflow `encender-vm` no cuesta nada mientras el repo sea público: GitHub no
+cobra los runners estándar (`ubuntu-latest`). Leer las cards en Notion tampoco.
+En un repo privado GitHub cobra por minuto, redondeado hacia arriba. Con el plan
+Free (2.000 minutos incluidos, compartidos con los demás workflows) y 0,006 USD
+por minuto en Linux de 2 núcleos, si el cron se cumpliera serían 8.640
+ejecuciones al mes: (8.640 − 2.000) × 0,006 = **unos 40 USD**. Son precios de
+referencia: confírmalos en la [página de precios de
 GitHub](https://docs.github.com/en/billing/concepts/product-billing/github-actions).
-Con un cron cada 30 minutos (1440 ejecuciones de un minuto) cabría en lo
-incluido, a cambio de encender más tarde.
 
 ### Desactivarlo y reactivarlo
 
@@ -883,20 +918,31 @@ actividad. Se reactiva con el mismo `gh workflow enable`.
 
 ### Qué permisos pide
 
-El vigilante no usa llaves de GCP. Con Workload Identity Federation, GitHub firma
-un token por ejecución y GCP lo cambia por uno de acceso de corta vida
-(`encender.tf`).
+El vigilante no usa llaves de GCP. Intervienen tres identidades:
 
-| Permiso en GCP | Dónde | Para qué |
-|---|---|---|
-| `compute.instances.start`, `compute.instances.get` | solo la instancia `devkit` | Ver su estado y arrancarla. |
-| `compute.zoneOperations.get` | proyecto, solo lectura | Saber si el arranque falló (no se puede dar sobre la instancia). |
+| Identidad | Quién la usa | Puede | No puede |
+|---|---|---|---|
+| Cuenta de servicio `devkit-pasada` (`pasada.tf`) | El job `devkit-pasada` | `compute.instances.get` y `compute.instances.start`, solo sobre la instancia `devkit`; `compute.zoneOperations.get` en el proyecto; leer los secretos `devkit-notion-token` y `devkit-github-token`. | Crear, borrar, apagar ni modificar VMs; leer otros secretos; lanzar el job; tocar el bucket de respaldo. |
+| Cuenta de servicio `devkit-sondeo` (`pasada.tf`) | Cloud Scheduler | Lanzar el job `devkit-pasada` (`roles/run.invoker` sobre ese job, no sobre el proyecto). | Nada sobre la instancia, los secretos ni el bucket. |
+| Identidad federada de GitHub, pool `devkit-github` (`encender.tf`) | El workflow `encender-vm` | Los mismos permisos sobre la VM que `devkit-pasada`: `get` y `start` sobre la instancia y leer las operaciones de zona. | Crear, borrar, apagar ni modificar VMs; leer secretos; lanzar el job; tocar el bucket de respaldo. |
 
-No puede crear, borrar, apagar ni modificar nada. En GitHub pide `id-token:
-write`, `contents: read` y `pull-requests: read`. En Notion usa el secreto
+El permiso `compute.zoneOperations.get` es de solo lectura, sirve para saber si
+el arranque falló y no se puede dar sobre la instancia. Las otras dos cuentas
+del Terraform no son del vigilante: la [de la
+VM](#respaldo-de-las-credenciales-de-claude) y `devkit-construccion`, que
+construye la imagen durante el `apply`.
+
+El job toma su identidad del servidor de metadatos de GCP y Cloud Scheduler pide
+un token OAuth para lanzarlo. En el caso de GitHub, con Workload Identity
+Federation, GitHub firma un token por ejecución y GCP lo cambia por uno de acceso
+de corta vida.
+
+Fuera de GCP, la pasada usa los tokens guardados en sus dos secretos: pueden lo
+que permitan al crearlos. El workflow pide en GitHub `id-token: write`,
+`contents: read` y `pull-requests: read`, y en Notion usa el secreto
 `NOTION_TOKEN_LECTURA`, de una integración que solo lee.
 
-GCP solo entrega el token si la ejecución viene del repositorio
+GCP solo entrega el token federado si la ejecución viene del repositorio
 `byroncz/dotfiles` (nombre e id numérico) **y** del archivo `encender-vm.yml` en
 su versión de `main`. Renombrar el archivo o la rama principal exige cambiar la
 condición en `encender.tf`.
