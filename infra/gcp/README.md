@@ -949,6 +949,9 @@ condición en `encender.tf`.
 
 ### Ponerlo en marcha (una sola vez)
 
+Se ponen en marcha los dos disparadores, en este orden: el sondeo de GCP (pasos 2
+a 5) y el workflow de GitHub (pasos 6 a 8). El paso 1 vale para ambos.
+
 1. Comprueba, dentro de la VM, que su `--ocioso` ya mira los PRs. Debe imprimir
    `ok`. Con una versión anterior, el vigilante la encendería y ella se apagaría,
    en círculo.
@@ -957,8 +960,9 @@ condición en `encender.tf`.
    docker exec devkit-devkit sh -c '. /run/devkit/env 2>/dev/null; grep -q "watch.sh --pendiente" "${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/devkit-run.sh" && echo ok'
    ```
 
-2. En Cloud Shell, desde `infra/gcp/`, con un clon al día. **Antes:** sobre una
-   VM que ya existe, revisa [si este `apply` borra su
+2. En Cloud Shell, desde `infra/gcp/`, con `main` al día y las [tres
+   variables](#vm-de-devkit-en-gcp) definidas. **Antes:** sobre una VM que ya
+   existe, revisa [si este `apply` borra su
    disco](#antes-de-un-apply-sobre-una-vm-que-ya-existe).
 
    ```sh
@@ -966,27 +970,98 @@ condición en `encender.tf`.
    gcloud services enable iam.googleapis.com sts.googleapis.com \
      cloudresourcemanager.googleapis.com --project="$PROJECT"
    terraform init -backend-config="bucket=$PROJECT-tfstate"
+   terraform plan -var="project_id=$PROJECT"
    terraform apply -var="project_id=$PROJECT"
    ```
 
-3. En Notion, crea una integración de **solo lectura** y compártele las bases
-   Tareas y Proyectos.
-4. Guarda su token como **secreto** del repositorio (`gh` lo pide por teclado):
+   El `apply` activa las APIs que faltan, construye la imagen del vigilante con
+   `gcloud builds submit` (el primero tarda varios minutos) y crea el job
+   `devkit-pasada`, el sondeo `devkit-sondeo` y los dos secretos, **todavía sin
+   valor**. Si ya aplicaste al [desplegar desde cero](#desplegar-desde-cero), salta
+   este paso.
+
+   Desde aquí el sondeo lanza una pasada cada 10 minutos, y hasta el paso 4 todas
+   fallan sin encender nada. Su log dice:
+
+   ```text
+   devkit-vigilante: no enciendo: no pude leer el secreto devkit-notion-token: …
+   ```
+
+3. Crea los dos tokens. Solo necesitan leer:
+
+   | Token | Cómo se crea | Permisos mínimos |
+   |---|---|---|
+   | Notion | Una integración en Notion. Compártele las bases Tareas y Proyectos. | Solo **leer contenido**. |
+   | GitHub | Con la sesión de la cuenta máquina (`byroncz-bot`, variable `watch_bot`): *Settings → Developer settings → Fine-grained tokens*. En *Repository access*, la opción de repositorios públicos. | **Ningún permiso adicional**: el token ya lee los repos públicos (código y PRs). |
+
+   El de GitHub no se puede limitar a `byroncz/dotfiles`: un token *fine-grained*
+   [no recibe permisos sobre un repo donde la cuenta es
+   colaboradora](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#fine-grained-personal-access-tokens-limitations).
+   Si el repo fuera privado haría falta un token clásico con `repo`, que también
+   escribe. No uses el `github_token` de los agentes: puede escribir. Anota cuándo
+   vence.
+
+4. En Cloud Shell, da valor a cada secreto. El comando pide el token sin mostrarlo
+   y lo pasa por la entrada estándar: no queda en el historial de la shell ni en
+   el repositorio. Pega cada bloque por separado.
+
+   ```sh
+   read -rsp 'Token de Notion: ' token && printf '%s' "$token" |
+     gcloud secrets versions add devkit-notion-token \
+       --project=devkit-dcz --data-file=-; unset token
+   ```
+
+   ```sh
+   read -rsp 'Token de GitHub: ' token && printf '%s' "$token" |
+     gcloud secrets versions add devkit-github-token \
+       --project=devkit-dcz --data-file=-; unset token
+   ```
+
+   Para cambiar un token, repite su comando: la pasada siguiente lee la versión
+   más reciente, sin otro `apply`.
+
+5. Lanza una pasada a mano y lee su log:
+
+   ```sh
+   gcloud run jobs execute devkit-pasada --project=devkit-dcz \
+     --region=northamerica-south1 --wait
+   gcloud logging read 'resource.type="cloud_run_job"
+     AND resource.labels.job_name="devkit-pasada"
+     AND textPayload:"devkit-vigilante:"' \
+     --project=devkit-dcz --freshness=15m --format='value(timestamp,textPayload)'
+   ```
+
+   Terminó bien si el primer comando no da error y la primera línea del log (la más
+   reciente) es una de estas. El log puede tardar unos segundos: si no aparece,
+   repite el segundo comando.
+
+   | Línea, tras `devkit-vigilante:` | Qué prueba |
+   |---|---|
+   | `no enciendo: devkit está en RUNNING` | El job corre y los dos secretos tienen valor. **No prueba los tokens**: con la VM encendida no consulta Notion, y clonar un repo público no exige token. |
+   | `no enciendo: no hay trabajo pendiente` | Además, los dos tokens sirven: consultó Notion y los PRs. |
+   | `enciendo devkit, hay trabajo: …` y `devkit encendida` | Encontró trabajo y arrancó la VM. |
+
+   Para probar los dos tokens, repite la pasada cuando la VM [se haya apagado
+   sola](#cómo-se-apaga): sin trabajo pendiente, debe decir `no hay trabajo
+   pendiente`.
+
+6. Guarda el token de Notion del paso 3 también como **secreto** del repositorio,
+   para el workflow (`gh` lo pide por teclado):
 
    ```sh
    gh secret set NOTION_TOKEN_LECTURA -R byroncz/dotfiles
    ```
 
-5. Guarda el proveedor como **variable** (no es un secreto). Va al final: sin
-   ella las ejecuciones salen omitidas (`skipped`), y con ella pero sin el
-   secreto fallan.
+7. Desde `infra/gcp/`, guarda el proveedor como **variable** (no es un secreto). Va
+   al final: sin ella las ejecuciones salen omitidas (`skipped`), y con ella pero
+   sin el secreto fallan.
 
    ```sh
    gh variable set GCP_WIF_PROVIDER -R byroncz/dotfiles \
      --body "$(terraform output -raw wif_provider)"
    ```
 
-6. Prueba: `gh workflow run encender-vm -R byroncz/dotfiles`. Debe terminar en
+8. Prueba: `gh workflow run encender-vm -R byroncz/dotfiles`. Debe terminar en
    verde y su log decir el estado de la VM.
 
 ### Comprobar que no hay llaves
@@ -1002,6 +1077,22 @@ for sa in $(gcloud iam service-accounts list --project=devkit-dcz --format="valu
     --project=devkit-dcz --managed-by=user
 done
 ```
+
+Y que el proyecto no tiene ninguna URL pública. El sondeo lanza el job con un
+token, por la API de Google: no hace falta exponer nada.
+
+```sh
+# Ningún servicio de Cloud Run, que es lo que tendría una URL (`Listed 0 items.`).
+gcloud run services list --project=devkit-dcz
+# Ningún recurso del proyecto da acceso a `allUsers` ni a `allAuthenticatedUsers`
+# (sin resultados). La primera línea habilita la API que hace la búsqueda.
+gcloud services enable cloudasset.googleapis.com --project=devkit-dcz
+gcloud asset search-all-iam-policies --scope=projects/devkit-dcz \
+  --query='policy:(allUsers OR allAuthenticatedUsers)'
+```
+
+La búsqueda usa un índice que puede tardar unos minutos en reflejar un cambio
+recién hecho.
 
 Para ver qué tiene dado la identidad federada:
 
