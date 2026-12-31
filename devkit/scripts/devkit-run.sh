@@ -6648,6 +6648,31 @@ $3
   publicar_471 OK 'Verificado' ' '
   check "bloque devkit-findings vacío: sigue OK" "1 0 0 1 0" "$(reglas_499)"
 
+  # --- review-publish.sh de verdad: un OK no convive con un criterio en Falla
+  # (DEVKIT-575) --------------------------------------------------------------
+  local baja_575 hallazgo_575 rc_575
+  baja_575='H1 | baja | a.sh:1 | detalle | mejorar'
+  for hallazgo_575 in '' "$baja_575"; do
+    publicar_471 OK 'Falla' "$hallazgo_575"
+    rc_575=$?
+    check "OK con Falla (hallazgos: ${hallazgo_575:-ninguno}): sale con 1, sin publicar ni mover la card" "1 no no" \
+      "$rc_575 $([ -e "$perm_dir/cuerpo-publicado" ] && echo si || echo no) $([ -e "$perm_dir/notion-llamadas" ] && echo si || echo no)"
+  done
+  check "OK con Falla: el error cita la fila" 1 \
+    "$(grep -cF '| Dos, con a|b | Falla |' "$perm_dir/salida")"
+  publicar_471 OK '**Falla**'
+  check "OK con Falla en negrita: también se rechaza" "1 no" \
+    "$? $([ -e "$perm_dir/cuerpo-publicado" ] && echo si || echo no)"
+  publicar_471 OK 'Falla' "$media_499"
+  check "OK con Falla y hallazgo media: se publica como CAMBIOS por DEVKIT-499" "0 0 1 0 0 0" \
+    "$? $(reglas_499)"
+  publicar_471 OK 'No verificado (humano)'
+  check "OK solo con Verificado y No verificado (humano): sigue OK" "0 1 0 0 1 0" \
+    "$? $(reglas_499)"
+  publicar_471 CAMBIOS 'Falla'
+  check "CAMBIOS con Falla: se publica igual, sin nota ni mover la card" "0 1 0 0" \
+    "$? $(grep -c 'verdict=CAMBIOS -->' "$perm_dir/cuerpo-publicado") $(grep -c 'puesto por review-publish' "$perm_dir/cuerpo-publicado") $([ -e "$perm_dir/notion-llamadas" ] && echo 1 || echo 0)"
+
   # --- Ciclo limpio: review-publish.sh + task-submit.sh no dejan residuos
   # (DEVKIT-99, H3) -----------------------------------------------------------
   # Un informe de pr-review sin publicar (o publicado y sin borrar) y un
