@@ -1245,8 +1245,8 @@ crear antes en el mismo proyecto, recupéralos (`undelete`) e impórtalos.
 
 Seis mediciones sobre la VM real, después de [ponerlo en
 marcha](#ponerlo-en-marcha-una-sola-vez). La primera conviene tomarla antes,
-entre los pasos 2 y 4 de esa lista. En Cloud Shell, con `gh` autenticado, define
-primero estos atajos:
+entre los pasos 2 y 4 de esa lista. En Cloud Shell, define primero estos
+atajos:
 
 ```sh
 estado() {
