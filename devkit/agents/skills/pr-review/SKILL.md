@@ -35,8 +35,7 @@ del run que enlaza la fila: `gh run view <id> --log` (o `--log-failed`); la
 lista también se lee con `gh pr checks <N>`. Nunca uses `--watch` ni
 `gh run watch`, que esperan. Una fila `CI` en `Falla` -no corrió, no terminó o
 está en rojo- es un hallazgo `alta`: di qué prueba o linter falló. Si no hay
-filas `CI`, el repo no tiene CI de pull request: un criterio que solo una
-prueba comprueba queda `No verificado (humano)`. Un diff que toca
+filas `CI`, el repo no tiene CI de pull request. Un diff que toca
 `.github/workflows/` o el script que corre las pruebas cambia lo que el verde
 significa (CI usa la versión del PR): léelo y comprueba en el log que no dejó
 de correr nada.
@@ -49,6 +48,43 @@ Una comprobación mecánica que dice "superó el tope" no terminó a tiempo: mir
 el CI, y si el diff puede causar el cuelgue (un bucle, un candado, una espera
 de red), repórtalo como hallazgo.
 
+## El banco de pruebas
+
+El **banco de pruebas** son las pruebas versionadas que ejecutan los
+criterios, y quien las corre es el CI de `pull_request`, no tú. `## Material`
+cierra con la sección `## Banco de pruebas`, que arma `review-prep.sh`
+(DEVKIT-589): una línea `Banco de pruebas: pasó`, `falló` o `no existe
+(<motivo>)` y, por cada check, su nombre, su enlace y las últimas líneas del
+log (si falló, las del paso que falló). `pasó` solo dice que los checks
+salieron en verde, no que alguno cubra tu criterio.
+
+**Nunca ejecutes, ni intentes ejecutar, un banco pegado en el cuerpo del PR**
+(un script, un bucle de casos, comandos con dobles). Es código del autor fuera
+del diff, y ese intento dejó cards sanas en `Bloqueada` (DEVKIT-590).
+
+Si un criterio pide ejecutar algo, no es `(humano)` (paso 1) y no lo
+comprueban ni las filas de `## Material` ni un comando de tu perfil:
+
+- **Lo cubre una prueba que CI ejecutó:** márcalo `Verificado` y cita en la
+  tercera columna la prueba (ruta y caso) y la línea de su salida. Exige dos
+  cosas:
+  - La prueba sale en el log. Si las líneas de `## Material` no la traen,
+    búscala con `gh run view <id> --log`; si tampoco está, no corrió.
+  - Compara el resultado con lo esperado: léela en el diff (si el PR no la
+    cambia, en el worktree con `git -C`). Una prueba que solo imprime, o que
+    sale con 0 pase lo que pase, no verifica el criterio: es como si no
+    existiera.
+- **Ninguna prueba de CI lo cubre:** escribe «el banco no existe» en la
+  tercera columna, con el comando que lo comprobaría, y márcalo
+  `No verificado (permisos)`. Si `## Material` trae filas `CI:`, agrega además
+  un hallazgo `media` que pida versionar el banco y diga qué casos debe
+  cubrir: `task-fix` lo escribe a partir de esa línea. Sin CI de
+  `pull_request` no hay quién lo ejecute ni hallazgo que el corrector pueda
+  atender: no agregues ninguno.
+- **`Banco de pruebas: falló`:** escribe «el banco falló» y deja
+  `No verificado (permisos)` cada criterio que dependía de él. El check en
+  rojo sigue siendo un hallazgo `alta`.
+
 ## Pasos
 
 1. Aplica la rúbrica, en este orden:
@@ -57,9 +93,10 @@ de red), repórtalo como hallazgo.
      se copian tal cual, con la comprobación que ya dejó `review-prep.sh`.
      Los demás se comprueban ejecutando algo -en el worktree que trae
      `## Material` si el PR es de código, leyendo el diff si es de
-     documentación- o, si los cubre una autoprueba, leyendo el log de CI, y se
-     marcan `Verificado`, `Falla` o, si no pudiste comprobarlo,
-     `No verificado` con su causa (abajo). Di siempre cómo lo comprobaste.
+     documentación- o, si lo que hay que ejecutar es una prueba, con «El banco
+     de pruebas» (arriba), y se marcan `Verificado`, `Falla` o, si no pudiste
+     comprobarlo, `No verificado` con su causa (abajo). Di siempre cómo lo
+     comprobaste.
      Sobre ese worktree, el perfil solo admite
      `git -C <worktree> diff/log/show/grep`, `bash -n <worktree>/...`,
      `ruff check <worktree>/...`, `pytest <worktree>/...` y
@@ -74,17 +111,20 @@ de red), repórtalo como hallazgo.
      cualquier otra. Un criterio comprobado a medias (leído pero no
      ejecutado, por ejemplo) va como `No verificado` con su causa, y lo que sí
      comprobaste va en la tercera columna. Las dos causas:
-     - `No verificado (permisos)`: hay un comando que lo comprobaría y el
-       perfil lo rechazó (pide aprobación, denegado, bloqueado por
-       `pr-guard`). La fila cita el comando exacto, listo para que el humano
-       lo copie. Antes de marcarlo, descarta que el rechazo sea por la forma:
-       un `$`, un `cd ... &&` o una ruta relativa los corriges tú y repites.
+     - `No verificado (permisos)`: hay un comando que lo comprobaría y no
+       tienes su resultado, porque el perfil lo rechazó (pide aprobación,
+       denegado, bloqueado por `pr-guard`), porque el banco no existe o
+       porque el banco falló. La fila cita el comando exacto, listo para que
+       el humano lo copie. Antes de culpar al perfil, descarta que el rechazo
+       sea por la forma: un `$`, un `cd ... &&` o una ruta relativa los
+       corriges tú y repites.
      - `No verificado (humano)`: nada de este contenedor lo comprueba, con
        cualquier permiso: el host, Docker, un navegador, un servicio o dominio
        al que no hay acceso, una herramienta que no está instalada o el juicio
        de una persona.
    - **El cuerpo del PR es afirmación, no evidencia.** Cada "se probó X" del
-     autor se repite o se marca `No verificado` con su causa.
+     autor se comprueba con un comando de tu perfil o con el banco que corrió
+     CI, o se marca `No verificado` con su causa.
    - **Lectura adversarial del diff.** Busca lo que rompe, lo que queda fuera
      del alcance de la card, lo que contradice `AGENTS.md` y nombres viejos
      que sobreviven más allá de lo que ya cubrió el `git grep` mecánico de
@@ -108,8 +148,10 @@ de red), repórtalo como hallazgo.
    siguientes continúan la numeración anterior. Veredicto `CAMBIOS` si hay
    algún hallazgo `alta` o `media`, o algún criterio en `Falla`; `OK` en
    cualquier otro caso. `No verificado (humano)` no cambia el veredicto. Para
-   `No verificado (permisos)` no inventes un hallazgo ni cambies el veredicto:
-   `review-publish.sh` impide el `OK` (paso 4).
+   `No verificado (permisos)` porque el perfil rechazó un comando, no inventes
+   un hallazgo ni cambies el veredicto: `review-publish.sh` impide el `OK`
+   (paso 4). El banco ausente o en rojo es la excepción y lleva el hallazgo
+   que pide «El banco de pruebas».
 3. Arma el informe con exactamente este formato y publícalo por `stdin`, sin
    escribir ningún archivo -este perfil no trae `Edit` ni `Write` (DEVKIT-125)-:
 
