@@ -75,8 +75,9 @@ function revisar_checkout(i,    col, ini, fin, j, k, s, hijo) {
 
   if (!linea_on && l ~ /^["\047]?on["\047]? *:/) linea_on = NR
   # El texto crudo cubre una expresión tras un `#`, que GitHub sí evalúa.
-  if (l ~ /(^|[^A-Za-z0-9_-])secrets([^A-Za-z0-9_-]|$)/ ||
-      crudo ~ /[$][{][{].*[^A-Za-z0-9_-]secrets[^A-Za-z0-9_-]/)
+  # Sin distinguir mayúsculas, como GitHub: `SECRETS.X` entrega igual.
+  if (tolower(l) ~ /(^|[^a-z0-9_-])secrets([^a-z0-9_-]|$)/ ||
+      tolower(crudo) ~ /[$][{][{].*[^a-z0-9_-]secrets[^a-z0-9_-]/)
     falta(NR, "usa secrets")
 
   if (l == "") next
@@ -199,6 +200,10 @@ rechaza "un secreto en el env de un job" $a \
   "$primer_job"'\n    env:\n      T: ${{ secrets.X }}/' 'secrets.X' 'usa secrets'
 rechaza "un secreto con corchetes" $a \
   "$primer_job"'\n    env:\n      T: ${{ secrets['\''X'\''] }}/' "secrets['X']" 'usa secrets'
+rechaza "un secreto en mayúsculas" $a \
+  "$primer_job"'\n    env:\n      T: ${{ SECRETS.X }}/' 'SECRETS.X' 'usa secrets'
+rechaza "un secreto en mayúsculas con la expresión partida" $a \
+  "$primer_job"'\n    env:\n      T: ${{\n        SECRETS.X }}/' 'SECRETS.X' 'usa secrets'
 rechaza "secrets: inherit" $a \
   "$primer_job"'\n    secrets: inherit/' 'secrets: inherit' 'usa secrets'
 rechaza "un secreto tras un # dentro de un run" $a \
