@@ -85,6 +85,27 @@ comprueban ni las filas de `## Material` ni un comando de tu perfil:
   `No verificado (permisos)` cada criterio que dependía de él. El check en
   rojo sigue siendo un hallazgo `alta`.
 
+### Criterios sobre el plan de Terraform
+
+Un criterio sobre el plan -que pasa, que lista un recurso- se comprueba con
+el bloque `Plan de Terraform` de `## Banco de pruebas`. **Nunca ejecutes
+`terraform`**: el perfil lo rechaza.
+
+- **`Verificado`:** cita el check y la línea del bloque: la del recurso o,
+  para «el plan pasa», la del resumen, con el check en verde.
+- **`Falla`:** el plan corrió y el recurso no está. Si el bloque avisa que
+  quedaron líneas fuera por el tope, esa ausencia no prueba nada: busca el
+  recurso en el log del check.
+- **Sin bloque en ningún check:** vale la regla de arriba: «el banco falló»
+  si el check falló, «el banco no existe» si el CI no corre un plan.
+- **Atributo de un recurso:** el bloque no lo trae; lee el `.tf`. El plan
+  completo está en el log del check.
+
+Ese plan corre contra un estado vacío y con valores de relleno: todo sale
+`will be created`, y la cifra de `Plan: N to add` no es lo que el `apply`
+cambia en el proyecto real. Un criterio sobre el `apply` real -qué reemplaza,
+qué destruye- es `No verificado (humano)`.
+
 ## Pasos
 
 1. Aplica la rúbrica, en este orden:
