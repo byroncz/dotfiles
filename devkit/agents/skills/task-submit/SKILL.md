@@ -17,6 +17,16 @@ que un script no puede: repasar los criterios y redactar el cuerpo del PR.
 1. Repasa los criterios de aceptación de la card uno por uno y confirma cada
    uno con un comando o una observación concreta. Si alguno no se cumple,
    complétalo antes de seguir.
+
+   Lo que ejecutas para confirmar un criterio, sea un script con dobles o un
+   bucle de casos, es el **banco de pruebas** de la card. No lo dejes en la
+   terminal ni en el cuerpo del PR: versiónalo como una prueba que el CI de
+   `pull_request` del proyecto ejecute, con la convención del proyecto
+   (`AGENTS.md`). Ahí el revisor ve el resultado y la prueba sigue sirviendo
+   después del merge.
+
+   El banco se comprueba solo: sale con distinto de cero si un caso no da lo
+   esperado. No imprimas un «Esperado:» para comparar a ojo.
 2. Escribe `.devkit/pr-body.md` con exactamente estas tres secciones, en este
    orden:
 
@@ -25,7 +35,9 @@ que un script no puede: repasar los criterios y redactar el cuerpo del PR.
    Dos o tres líneas.
 
    ## Cómo probarlo
-   Comandos u observaciones, en orden.
+   Cada prueba versionada: su ruta y el comando para correrla. Sin scripts
+   pegados. Lo que CI no puede ejecutar (root, Docker, el host, o un proyecto
+   sin CI de `pull_request`) va aparte, como comprobación para el humano.
 
    ## Cambios requeridos
    Qué debe hacer un proyecto instanciado para adoptar este cambio
