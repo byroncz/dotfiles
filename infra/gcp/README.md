@@ -1353,8 +1353,9 @@ unos 5 USD al mes.
 Si `user` contiene `devkit-github`, la encendió el workflow (su cron o un merge)
 y la medición no vale: repítela.
 
-**3. Un merge a `main` la enciende sin esperar al sondeo.** Deja un PR listo para
-mergear. Con la VM apagada, espera a que `pasadas 1` muestre una ejecución nueva
+**3. Un merge a `main` la enciende sin esperar al sondeo.** Deja listo para
+mergear un PR cuyo título empiece por una Clave `DEVKIT-<n>`: el vigilante no
+cuenta los demás. Con la VM apagada, espera a que `pasadas 1` muestre una ejecución nueva
 terminada en `bien` (una `en curso` todavía puede ver el PR mergeado), para tener
 casi 10 minutos sin sondeo. Mergea el PR (el PR mergeado sin cerrar es
 el trabajo pendiente) y corre enseguida:
