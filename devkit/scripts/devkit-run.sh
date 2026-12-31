@@ -6091,6 +6091,13 @@ FIN
   # --- Lectura del CI (DEVKIT-488): el workflow está en main y no en el head.
   cat >"$rp_dir/gh-ci" <<FIN
 #!/usr/bin/env bash
+if [ "\$1 \$2" = "run view" ]; then # run view --job <id> <--log|--log-failed>
+  [ ! -e "$rp_dir/log-caido" ] || { printf 'HTTP 404: log\nexpirado\n' >&2; exit 1; }
+  for n in \$(seq 1 100); do
+    printf 'autopruebas\tPaso\t\357\273\2772026-12-30T23:13:55.0528145Z linea %s del job %s %s\n' "\$n" "\$4" "\$5"
+  done
+  exit 0
+fi
 if [ "\$1 \$2" = "pr checks" ]; then
   [ ! -e "$rp_dir/gh-caido" ] || { echo "HTTP 502" >&2; exit 1; }
   [ ! -e "$rp_dir/gh-502" ] || { rm "$rp_dir/gh-502"; echo "HTTP 502" >&2; exit 1; }
@@ -6147,6 +6154,58 @@ FIN
   env "${rp_ci[@]}" bash "$HERE/review-prep.sh" 9302 >/dev/null 2>&1
   check "review-prep.sh de verdad: gh pr checks caído es un fallo, no un verde" 1 "$?"
   rm -f "$rp_dir/gh-caido"
+
+  # --- Banco de pruebas (DEVKIT-589): el estado y el log de cada job ----------
+  local rp_job="https://github.com/o/r/actions/runs/111/job"
+  # banco <checks.json, o vacío si el PR no tiene checks>: corre review-prep.sh y
+  # deja la sección `## Banco de pruebas` en $rp_dir/banco.
+  banco() {
+    rm -f "$rp_dir/checks.json"
+    [ -z "$1" ] || printf '%s' "$1" >"$rp_dir/checks.json"
+    env "${rp_ci[@]}" bash "$HERE/review-prep.sh" 9302 >"$rp_dir/salida-banco.out" 2>"$rp_dir/salida-banco.err"
+    echo $? >"$rp_dir/banco.rc"
+    sed -n '/^## Banco de pruebas$/,$p' "$rp_dir/salida-banco.out" >"$rp_dir/banco"
+  }
+  estado_banco() { sed -n 2p "$rp_dir/banco"; }
+  en_banco() { grep -cxF -- "$1" "$rp_dir/banco"; }  # líneas exactas en la sección
+
+  banco "[{\"name\":\"pruebas\",\"bucket\":\"pass\",\"link\":\"$rp_job/5\"},{\"name\":\"externo\",\"bucket\":\"pass\",\"link\":\"https://ci.example.com/9\"}]"
+  check "banco de pruebas: todo en verde es pasó" "Banco de pruebas: pasó" "$(estado_banco)"
+  check "banco de pruebas: trae la última línea del log, sin marca de tiempo" 1 \
+    "$(en_banco '    linea 100 del job 5 --log')"
+  check "banco de pruebas: solo las últimas 80 líneas" 1,0 \
+    "$(en_banco '    linea 21 del job 5 --log'),$(en_banco '    linea 20 del job 5 --log')"
+  check "banco de pruebas: de un check que no es de Actions basta el enlace" 1,80 \
+    "$(en_banco 'https://ci.example.com/9'),$(grep -c '^    ' "$rp_dir/banco")"
+
+  banco "[{\"name\":\"pruebas\",\"bucket\":\"pass\",\"link\":\"$rp_job/5\"},{\"name\":\"linters\",\"bucket\":\"fail\",\"link\":\"$rp_job/6\"}]"
+  check "banco de pruebas: un check en rojo es falló" "Banco de pruebas: falló" "$(estado_banco)"
+  check "banco de pruebas: del rojo trae el paso que falló" 1 \
+    "$(en_banco '    linea 100 del job 6 --log-failed')"
+
+  local rp_bucket
+  for rp_bucket in cancel pending; do
+    banco "[{\"name\":\"pruebas\",\"bucket\":\"$rp_bucket\",\"link\":\"$rp_job/5\"}]"
+    check "banco de pruebas: un check $rp_bucket es falló" "Banco de pruebas: falló" "$(estado_banco)"
+  done
+
+  banco ""
+  check "banco de pruebas: PR sin checks es no existe" \
+    "Banco de pruebas: no existe (el PR no tiene ningún check)" "$(estado_banco)"
+  banco "[{\"name\":\"pruebas\",\"bucket\":\"skipping\",\"link\":\"$rp_job/5\"}]"
+  check "banco de pruebas: todos saltados es no existe" \
+    "Banco de pruebas: no existe (todos los checks se saltaron)" "$(estado_banco)"
+  check "banco de pruebas: repo sin CI de pull_request es no existe" \
+    "Banco de pruebas: no existe (el repo no tiene CI de \`pull_request\`)" \
+    "$(sed -n '/^## Banco de pruebas$/{n;p;}' "$rp_dir/salida-2.out")"
+
+  : >"$rp_dir/log-caido"
+  banco "[{\"name\":\"pruebas\",\"bucket\":\"pass\",\"link\":\"$rp_job/5\"}]"
+  check "banco de pruebas: sin log sale con 0 y sigue en pasó" "0,Banco de pruebas: pasó" \
+    "$(cat "$rp_dir/banco.rc"),$(estado_banco)"
+  check "banco de pruebas: dice log no disponible con el error en una línea" 1 \
+    "$(en_banco 'log no disponible: HTTP 404: log expirado')"
+  rm -f "$rp_dir/log-caido"
 
   # --- review-publish.sh de verdad: no confunde un informe distinto con un
   # reintento del mismo (H7 de la revisión del PR 67) -------------------------
