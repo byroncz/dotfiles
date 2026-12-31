@@ -2266,16 +2266,16 @@ listar_prs_mergeados() {  # líneas: número, url, mergedAt, título; últimas 4
 # Una pasada sobre los PRs mergeados en las últimas 48 h.
 #
 # En alto no hace nada (DEVKIT-137, H4 de la revisión sobre el PR #103):
-# cerrar un PR mergeado puede lanzar el agente task-document de una Épica o
-# la siguiente card de la cola (cerrar_epica/lanzar_cola dentro de
-# task-close.sh), y en alto no debe nacer ninguna skill nueva. No marca
-# `cerrar:<n>`, así que el cierre se hace al reanudar, en la siguiente pasada
-# de este mismo bucle.
+# cerrar un PR mergeado puede lanzar el agente task-document (la consolidada de
+# una Épica, o la entrada de decisión que faltaba, DEVKIT-486) o la siguiente
+# card de la cola (task-close.sh), y en alto no debe nacer ninguna skill nueva.
+# No marca `cerrar:<n>`, así que el cierre se hace al reanudar, en la siguiente
+# pasada de este mismo bucle.
 #
-# Con la sesión de Claude caducada (DEVKIT-388), mismo trato: el task-document
-# de una Épica moriría por autenticación y, con la Épica ya Hecha y
-# `cerrar:<n>` marcado, nadie lo reintentaría. La marca se vuelve a mirar antes
-# de cada PR porque el cierre anterior puede haberla dejado.
+# Con la sesión de Claude caducada (DEVKIT-388), mismo trato: ese task-document,
+# sea el de una Épica o el de una decisión, moriría por autenticación y, con la
+# card ya Hecha y `cerrar:<n>` marcado, nadie lo reintentaría. La marca se
+# vuelve a mirar antes de cada PR porque el cierre anterior puede haberla dejado.
 check_merged_prs() {
   local code
   [ "$(modo_actual)" != alto ] || return 0

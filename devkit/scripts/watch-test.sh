@@ -1052,6 +1052,10 @@ FIN
 cat >"$CICLO/devkit-run.sh" <<'FIN'
 #!/usr/bin/env bash
 [ "$1" = --otros-agentes ] && exit 0
+# `agentes` simula los lanzamientos vivos; `lanzar-falla`, un devkit-run que
+# no consigue lanzar (DEVKIT-486).
+[ "$1" = --agentes-vivos ] && { cat "$FAKE_NOTION/agentes" 2>/dev/null; exit 0; }
+[ ! -f "$FAKE_NOTION/lanzar-falla" ] || { echo "devkit-run: no arrancó"; exit 70; }
 printf '%s\n' "$*" >>"$FAKE_NOTION/lanzamientos"
 FIN
 # Doble de cola.sh (DEVKIT-120): task-close.sh ya no elige la siguiente hija
@@ -1350,6 +1354,45 @@ check_igual "task-close: llama a task-document.sh con la Clave y el PR" "DEVKIT-
   "$(cat "$N/task-document-llamadas" 2>/dev/null)"
 check_igual "task-close: sin entrada, el comentario dice que falta" 1 \
   "$(grep -c '^comentar card-3 Cerrada. Falta la entrada de Documentación: task-document.sh no pudo escribirla.' "$N/llamadas")"
+check_igual "task-close: sin entrada, ALARMA con la Clave en watch.log" 1 \
+  "$(grep -c 'ALARMA: DEVKIT-3 llegó a Hecha sin entrada de Documentación' "$CICLO/run/watch.log")"
+
+# PR "Tipo: decisión" aprobado a mano sobre un CAMBIOS (DEVKIT-486): el bucle
+# nunca lanzó el agente, así que lo lanza el cierre.
+cp "$CICLO/gh/pr.json" "$CICLO/gh/pr-sin-decision.json"
+jq '.body = "## Qué cambia\nAlgo.\r\n\r\nTipo: decisión\r\n"' "$CICLO/gh/pr-sin-decision.json" >"$CICLO/gh/pr.json"
+cierra_decision() {  # cierra_decision <estado de la card>
+  tarea card-3 3 "$1" 1 "" >"$N/card-DEVKIT-3.json"
+  : >"$N/llamadas"; : >"$N/lanzamientos"; : >"$CICLO/run/watch.log"
+  env "${ciclo_env[@]}" bash "$HERE/task-close.sh" DEVKIT-3 40 >/dev/null 2>&1
+}
+cierra_decision "Lista para merge"
+check_igual "task-close: decisión sin entrada, lanza el agente con Clave y PR" "task-document DEVKIT-3 40" \
+  "$(grep '^task-document' "$N/lanzamientos")"
+check_igual "task-close: decisión sin entrada, queda en watch.log y en el comentario" "1 1" \
+  "$(grep -c 'DEVKIT-3 llegó a Hecha sin entrada de Documentación: lanzado el agente' "$CICLO/run/watch.log") $(grep -c '^comentar card-3 Cerrada. Falta la entrada de Documentación: es de decisión' "$N/llamadas")"
+# Movida a Hecha a mano antes del cierre: mismo resultado.
+cierra_decision Hecha
+check_igual "task-close: decisión en card ya Hecha, lanza el agente sin tocar el Estado" "task-document DEVKIT-3 40 0" \
+  "$(grep '^task-document' "$N/lanzamientos") $(grep -c '^set ' "$N/llamadas")"
+# El agente que el bucle lanzó al OK sigue vivo: no se duplica.
+printf -- '-\tDEVKIT-3\ttask-document\n' >"$N/agentes"
+cierra_decision "Lista para merge"
+check_igual "task-close: con task-document en curso no lanza otro, y lo anota" "0 1" \
+  "$(grep -c '^task-document' "$N/lanzamientos") $(grep -c 'DEVKIT-3 llegó a Hecha sin entrada de Documentación: el agente task-document ya está en curso' "$CICLO/run/watch.log")"
+rm -f "$N/agentes"
+: >"$N/lanzar-falla"
+cierra_decision "Lista para merge"
+check_igual "task-close: si no puede lanzar el agente, ALARMA y comentario con el comando" "1 1" \
+  "$(grep -c 'ALARMA: DEVKIT-3 llegó a Hecha sin entrada de Documentación y no pude lanzar task-document' "$CICLO/run/watch.log") $(grep -c '^comentar card-3 No pude lanzar task-document.*devkit-run task-document DEVKIT-3 40' "$N/llamadas")"
+rm -f "$N/lanzar-falla"
+mv "$CICLO/gh/pr-sin-decision.json" "$CICLO/gh/pr.json"
+# Card ya Hecha sin entrada de un PR ordinario: la escribe el script.
+: >"$N/task-document-llamadas"
+cierra_decision Hecha
+check_igual "task-close: card ya Hecha sin entrada, llama a task-document.sh y deja ALARMA" \
+  "DEVKIT-3 https://github.com/o/r/pull/40 1" \
+  "$(cat "$N/task-document-llamadas") $(grep -c 'ALARMA: DEVKIT-3 llegó a Hecha sin entrada' "$CICLO/run/watch.log")"
 
 # task-document.sh es idempotente (DEVKIT-92): con la entrada ya escrita para
 # el head vigente, task-close.sh lo llama igual -es bash, no cuesta nada- y
@@ -1385,6 +1428,26 @@ check_igual "task-close: última hija cierra la Épica" "set epica-1 Estado=Hech
   "$(grep '^set epica-1' "$N/llamadas")"
 check_igual "task-close: la Épica recibe su task-document" "task-document DEVKIT-1" \
   "$(grep 'DEVKIT-1$' "$N/lanzamientos")"
+check_igual "task-close: la Épica Hecha sin entrada queda en watch.log" 1 \
+  "$(grep -c 'DEVKIT-1 llegó a Hecha sin entrada de Documentación' "$CICLO/run/watch.log")"
+# Épica movida a Hecha a mano antes de cerrar su última hija (DEVKIT-486).
+cp "$N/pagina-epica-1.json" "$N/pagina-epica-1.previa.json"
+jq '.estado = "Hecha"' "$N/pagina-epica-1.previa.json" >"$N/pagina-epica-1.json"
+cierra_epica_hecha() {
+  tarea card-3 3 "Lista para merge" 1 "" >"$N/card-DEVKIT-3.json"
+  : >"$N/llamadas"; : >"$N/lanzamientos"; : >"$CICLO/run/watch.log"
+  env "${ciclo_env[@]}" bash "$HERE/task-close.sh" DEVKIT-3 40 >/dev/null 2>&1
+}
+cierra_epica_hecha
+check_igual "task-close: Épica ya Hecha sin entrada, lanza el agente y lo anota" \
+  "task-document DEVKIT-1 1 0" \
+  "$(grep 'DEVKIT-1$' "$N/lanzamientos") $(grep -c 'DEVKIT-1 llegó a Hecha sin entrada de Documentación: lanzado el agente' "$CICLO/run/watch.log") $(grep -c '^set epica-1' "$N/llamadas")"
+printf '{"id":"doc-1","url":"https://notion.so/doc-1"}' >"$N/doc-epica-1.json"
+cierra_epica_hecha
+check_igual "task-close: Épica ya Hecha con entrada, no lanza ni anota" "0 0" \
+  "$(grep -c 'DEVKIT-1$' "$N/lanzamientos") $(grep -c 'DEVKIT-1 llegó a Hecha' "$CICLO/run/watch.log")"
+rm -f "$N/doc-epica-1.json"
+mv "$N/pagina-epica-1.previa.json" "$N/pagina-epica-1.json"
 # Regla de DEVKIT-44: sin criterios no se cierra, se comenta.
 printf 'Pendientes de definir\n' >"$N/criterios-epica-1.txt"
 : >"$N/llamadas"; : >"$N/lanzamientos"

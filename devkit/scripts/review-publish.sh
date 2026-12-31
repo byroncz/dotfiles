@@ -263,11 +263,11 @@ Hay texto recortado (…): copia los comandos completos de la review, en $url"
   # cómo recrearlo, con la misma ruta y el head revisado.
   sha=$(printf '%s' "$marcador" | sed -nE 's/.*sha=([0-9a-f]+).*/\1/p')
   recrear="git -C $WS fetch origin pull/$numero/head && git -C $WS worktree add --detach $WORKTREE_DIR/devkit-review-$numero $sha"
-  # Sin OK, `decide` no llega a documentar, y tras el merge task-document.sh
-  # delega la entrada de decisión en un agente que nadie lanza.
+  # Sin OK, `decide` no llega a documentar: la entrada de decisión la escribe
+  # el agente que task-close.sh lanza tras el merge (DEVKIT-486).
   nota_decision=""
   if jq -r '.body // ""' <<<"$pr_json" | tr -d '\r' | grep -qx 'Tipo: decisión'; then
-    nota_decision=" El PR lleva \`Tipo: decisión\`: después del merge corre también \`devkit-run task-document $clave $numero\`, o la card cierra sin su entrada de decisión."
+    nota_decision=" El PR lleva \`Tipo: decisión\`: su entrada todavía no está escrita; al cerrar la card se lanza task-document solo, sin nada que correr a mano."
   fi
   pedir_review
   "$TASK_BLOCK" --pr "$url" "$clave" "Qué intenté: comprobar los criterios y el perfil de permisos del revisor lo impidió en:

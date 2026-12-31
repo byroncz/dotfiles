@@ -1,6 +1,6 @@
 ---
 name: task-document
-description: Escribe la entrada de Documentación en los dos casos que necesitan criterio: una entrada "decisión" (la card cambió una decisión de diseño, marcada con "Tipo: decisión" en el cuerpo del PR) o la entrada consolidada de una Épica. La entrada "cambio" de una card ordinaria la escribe devkit/scripts/task-document.sh, sin agente (DEVKIT-92). watch.sh te lanza solo si el PR trae esa marca; task-close.sh, solo para una Épica. Argumentos: la Clave; opcionalmente el número de PR.
+description: Escribe la entrada de Documentación en los dos casos que necesitan criterio: una entrada "decisión" (la card cambió una decisión de diseño, marcada con "Tipo: decisión" en el cuerpo del PR) o la entrada consolidada de una Épica. La entrada "cambio" de una card ordinaria la escribe devkit/scripts/task-document.sh, sin agente (DEVKIT-92). watch.sh te lanza solo si el PR trae esa marca; task-close.sh, para una Épica o para un PR con la marca que se cerró sin entrada. Argumentos: la Clave; opcionalmente el número de PR.
 ---
 
 # task-document
@@ -21,9 +21,11 @@ respuesta final para que se corrija la llamada.
 
 `watch.sh` te lanza cuando el cuerpo del PR trae la línea `Tipo: decisión`
 (la agrega la skill `task-submit` cuando la card cambió una decisión de
-diseño). A diferencia de la entrada "cambio", aquí el "Por qué" no se copia
-de ningún lado: es el único lugar donde se explica la decisión completa, con
-sus alternativas.
+diseño). `task-close.sh` también te lanza, con la Clave y el PR, cuando ese PR
+se cerró sin entrada -por ejemplo, aprobado a mano sobre un `CAMBIOS`-: el PR
+ya está mergeado y la card, `Hecha`. A diferencia de la entrada "cambio",
+aquí el "Por qué" no se copia de ningún lado: es el único lugar donde se
+explica la decisión completa, con sus alternativas.
 
 1. Localiza la card (por `ID` y `Proyecto`, ver `.claude/skills/README.md`).
 2. PR: el del argumento o la propiedad `PR` de la card. Si no hay, comenta en
@@ -149,7 +151,8 @@ sus alternativas.
 
 ## Caso 2: entrada consolidada de una Épica
 
-`task-close.sh` te lanza cuando cierra la última hija de una Épica.
+`task-close.sh` te lanza, solo con la Clave de la Épica, cuando cierra su
+última hija, o cuando la encuentra ya `Hecha` y sin entrada.
 
 7. Verifica que está `Hecha` (la cierra `task-close.sh`). Crea o actualiza su
    entrada, buscada igual por `Tarea` con la Clave de la Épica como segundo
@@ -165,8 +168,9 @@ sus alternativas.
 ## Modo headless
 
 `watch.sh` te invoca como `claude -p "/task-document <Clave> <N>"` cuando el
-cuerpo del PR trae la marca de decisión, y `task-close.sh` como `devkit-run
-task-document <Clave>` para la entrada consolidada de una Épica. No hay
+cuerpo del PR trae la marca de decisión. `task-close.sh` usa `devkit-run
+task-document <Clave>` para la entrada consolidada de una Épica y `devkit-run
+task-document <Clave> <N>` para una decisión que se cerró sin entrada. No hay
 quien conteste: nunca termines con una pregunta. Si falta algo para escribir
 la entrada (card sin PR, Notion sin acceso), comenta en la card qué falta y
 termina. No bloquees la card: la falta de documentación no detiene el merge.
