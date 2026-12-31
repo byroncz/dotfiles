@@ -77,7 +77,7 @@ function revisar_checkout(i,    col, ini, fin, j, k, s, hijo) {
   # El texto crudo cubre una expresión tras un `#`, que GitHub sí evalúa.
   # Sin distinguir mayúsculas, como GitHub: `SECRETS.X` entrega igual.
   if (tolower(l) ~ /(^|[^a-z0-9_-])secrets([^a-z0-9_-]|$)/ ||
-      tolower(crudo) ~ /[$][{][{].*[^a-z0-9_-]secrets[^a-z0-9_-]/)
+      tolower(crudo) ~ /[$][{][{](.*[^a-z0-9_-])?secrets[^a-z0-9_-]/)
     falta(NR, "usa secrets")
 
   if (l == "") next
@@ -208,6 +208,8 @@ rechaza "secrets: inherit" $a \
   "$primer_job"'\n    secrets: inherit/' 'secrets: inherit' 'usa secrets'
 rechaza "un secreto tras un # dentro de un run" $a \
   "$(step '- run: |\n          # ${{ secrets.X }}')" 'secrets.X' 'usa secrets'
+rechaza "un secreto sin espacio tras un #" $a \
+  "$(step '- run: |\n          # ${{secrets.X}}')" 'secrets.X' 'usa secrets'
 acepta "nombrar secrets en un comentario" $a '1i# Este workflow no usa secrets.'
 
 rechaza "sin permissions" $a '/^permissions:/,+1d' 'on:' 'no declara permissions'
