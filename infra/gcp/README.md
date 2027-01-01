@@ -41,6 +41,20 @@ Fuera de este Terraform, porque deben sobrevivir a `terraform destroy`: el
 proyecto, su vínculo de facturación y la alerta de presupuesto (vive en la
 cuenta de facturación).
 
+## `devkit` o la ruta completa
+
+[El arranque](#ciclo-de-ahorro-apagar-y-encender) pone `devkit` en el `PATH` de
+`devkit_user`. En una sesión SSH interactiva basta `devkit`.
+
+Fuera de una sesión interactiva (`gcloud compute ssh ... --command='...'`, un
+cron o una unidad de systemd), la forma correcta es la ruta completa,
+`~/.devkit/bin/devkit`: el `.bashrc` de Debian sale antes de llegar a esa línea
+si el shell no es interactivo, y cron y systemd no lo leen. Una unidad de systemd
+no expande `~`: ahí escribe `/home/<usuario>/.devkit/bin/devkit`.
+
+Los comandos de esta página usan la ruta completa porque funciona en los dos
+casos.
+
 ## Antes de un `apply` sobre una VM que ya existe
 
 La VM de `devkit-dcz` ya es Spot con 15 GB (se recreó el 2026-12-29). **Un
@@ -624,17 +638,20 @@ instalar:
 1. Instala el temporizador de [apagado automático](#cómo-se-apaga).
 2. Pone el tope de 512 MB a la caché de build en `/etc/docker/daemon.json`. En
    una VM ya desplegada que no tenía el archivo, lo crea y reinicia el demonio de
-   Docker **una sola vez**, lo que detiene los contenedores hasta el paso 7: si
+   Docker **una sola vez**, lo que detiene los contenedores hasta el paso 8: si
    disparas ese arranque a mano, hazlo sin agentes en curso. Un `daemon.json` tuyo
    sin `defaultKeepStorage` no se toca; el log muestra el bloque que le falta.
 3. Instala Docker si falta y agrega al usuario al grupo `docker`.
 4. Si `~/.devkit/bws-token` falta o está vacío, lo avisa en el log y sigue:
    devkit arranca sin secretos.
-5. [Instala el proyecto devkit](#el-primer-arranque) si falta.
-6. Borra las imágenes de Docker sin etiqueta que dejan las reconstrucciones
+5. Si el `~/.bashrc` del usuario no nombra `.devkit/bin`, le agrega al final la
+   línea que pone `devkit` en el `PATH`. Si no puede, avisa en el log con el
+   comando para hacerlo a mano y sigue.
+6. [Instala el proyecto devkit](#el-primer-arranque) si falta.
+7. Borra las imágenes de Docker sin etiqueta que dejan las reconstrucciones
    (`docker image prune -f`). Las etiquetadas y las que usa un contenedor se
    quedan.
-7. Levanta los contenedores. Cómo lo hace depende de si `dev` ya existe:
+8. Levanta los contenedores. Cómo lo hace depende de si `dev` ya existe:
 
 | Al arrancar | Qué hace |
 |---|---|
