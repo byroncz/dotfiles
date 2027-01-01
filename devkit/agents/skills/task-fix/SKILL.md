@@ -133,11 +133,20 @@ trabajo de `pr-review`.
      commit (URL o fecha del comentario) y responde `atendido` con esa cita.
      Retirarlo sin más perdió información real en DEVKIT-41.
 6. Verificación local antes de subir, igual que en `task-submit`: si existe
-   `.devkit/verify.sh`, córrelo con
-   `"${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/verify-run.sh"` (DEVKIT-448,
-   DEVKIT-449): lo ejecuta desde la raíz del workspace bajo el timeout que
-   declara el proyecto (`verify_timeout`); si no existe, el proyecto no define
-   verificación local y no hay nada que correr. Pide en esa llamada de Bash
+   `.devkit/verify.sh`, córrelo con esta orden (DEVKIT-448, DEVKIT-449):
+
+   ```sh
+   DEVKIT_WS=<copia> "${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/verify-run.sh"
+   ```
+
+   `<copia>` es la ruta de la copia de trabajo del paso 4:
+   `/tmp/devkit-fix-<N>` si la creaste, `/workspace` si corregiste ahí. Va en
+   la misma línea y no se omite: sin `DEVKIT_WS`, el script verifica
+   `/workspace` aunque lo llames desde la copia, y puede dar verde sobre otra
+   rama (DEVKIT-539). El script ejecuta `verify.sh` desde la raíz de esa copia
+   bajo el timeout que declara el proyecto (`verify_timeout`); si no existe, el
+   proyecto no define verificación local y no hay nada que correr. Pide en esa
+   llamada de Bash
    `timeout: 2100000` (35 min): el corte por defecto (120 s) es más corto que
    `verify_timeout`, y solo esta llamada lleva el límite largo (DEVKIT-449).
    Si falla (salida 1), corrígelo
@@ -244,10 +253,15 @@ igual; sigue esta sección entera en vez del resto del paso 3 y de los pasos
    ```
 
    Termina ahí, sin publicar ningún `devkit-fix`.
-5. Verificación local, igual que el paso 6:
-   `"${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/verify-run.sh"` (corre
-   `.devkit/verify.sh` bajo timeout si existe; la llamada de Bash lleva
-   `timeout: 2100000`, igual que en el paso 6). Si falla o vence el timeout,
+5. Verificación local, igual que el paso 6, con `<copia>` igual a la ruta de
+   la copia de trabajo del paso 1:
+
+   ```sh
+   DEVKIT_WS=<copia> "${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}/verify-run.sh"
+   ```
+
+   Corre `.devkit/verify.sh` bajo timeout si existe; la llamada de Bash lleva
+   `timeout: 2100000`, igual que en el paso 6. Si falla o vence el timeout,
    resuélvelo como allí, dentro del commit de merge.
 6. `git push origin <headRefName>`. Nunca `--force`.
 7. Escribe la respuesta en `.devkit/fix-<N>.md`, con `review=` igual al
