@@ -34,8 +34,9 @@ turnos que esta card elimina.
 del run que enlaza la fila: `gh run view <id> --log` (o `--log-failed`); la
 lista también se lee con `gh pr checks <N>`. Nunca uses `--watch` ni
 `gh run watch`, que esperan. Una fila `CI` en `Falla` -no corrió, no terminó o
-está en rojo- es un hallazgo `alta`: di qué prueba o linter falló. Si no hay
-filas `CI`, el repo no tiene CI de pull request. Un diff que toca
+está en rojo- es un hallazgo `alta`: di qué prueba o linter falló solo si lo
+leíste en el log (si no, «Sin log no se sabe qué corrió»). Si no hay filas
+`CI`, el repo no tiene CI de pull request. Un diff que toca
 `.github/workflows/` o el script que corre las pruebas cambia lo que el verde
 significa (CI usa la versión del PR): léelo y comprueba en el log que no dejó
 de correr nada.
@@ -69,7 +70,8 @@ comprueban ni las filas de `## Material` ni un comando de tu perfil:
   tercera columna la prueba (ruta y caso) y la línea de su salida. Exige dos
   cosas:
   - La prueba sale en el log. Si las líneas de `## Material` no la traen,
-    búscala con `gh run view <id> --log`; si tampoco está, no corrió.
+    búscala con `gh run view <id> --log`; si el log baja y tampoco está, no
+    corrió. Si no baja, no sabes si corrió (abajo).
   - Compara el resultado con lo esperado: léela en el diff (si el PR no la
     cambia, en el worktree con `git -C`). Una prueba que solo imprime, o que
     sale con 0 pase lo que pase, no verifica el criterio: es como si no
@@ -85,6 +87,28 @@ comprueban ni las filas de `## Material` ni un comando de tu perfil:
   `No verificado (permisos)` cada criterio que dependía de él. El check en
   rojo sigue siendo un hallazgo `alta`.
 
+Las dos últimas viñetas suponen que leíste el log. Si no, manda la sección
+siguiente.
+
+### Sin log no se sabe qué corrió
+
+El log de un check está **inaccesible** cuando `## Material` dice
+`log no disponible: ...` y `gh run view <id> --log-failed` (`--log`, si el
+check está en verde) tampoco lo devuelve: sale con error o no imprime nada.
+Entonces no sabes qué prueba corrió, cuál falló ni por qué, y ni el diff, ni
+el nombre del check, ni el cuerpo del PR lo suplen: en un PR se afirmó sin log
+qué prueba había fallado, era otra y se gastó una ronda (DEVKIT-390).
+
+- Cada criterio que dependía de ese log (por ejemplo, «`uv run pytest` pasa»)
+  va como `No verificado (humano)`, con «log inaccesible: <motivo>» en la
+  tercera columna, aunque la fila del check diga `Falla`.
+- No escribas «el banco falló» ni «el banco no existe», ni pidas versionarlo.
+- Check en rojo: el hallazgo `alta` se mantiene, pero solo dice qué check está
+  en rojo y que no leíste su log. No nombra prueba, linter ni causa, ni pide
+  bloquear la card. En «qué hacer», pide al autor pegar en su respuesta la
+  línea `FAILED …` del log (o la del error, si no es una prueba).
+- Check en verde: no abras ningún hallazgo por el log.
+
 ### Criterios sobre el plan de Terraform
 
 Un criterio sobre el plan -que pasa, que lista un recurso- se comprueba con
@@ -97,7 +121,8 @@ el bloque `Plan de Terraform` de `## Banco de pruebas`. **Nunca ejecutes
   quedaron líneas fuera por el tope, esa ausencia no prueba nada: busca el
   recurso en el log del check.
 - **Sin bloque en ningún check:** vale la regla de arriba: «el banco falló»
-  si el check falló, «el banco no existe» si el CI no corre un plan.
+  si el check falló, «el banco no existe» si el CI no corre un plan. Con el
+  log inaccesible no sabes si hubo plan: «Sin log no se sabe qué corrió».
 - **Atributo de un recurso:** el bloque no lo trae; lee el `.tf`. El plan
   completo está en el log del check.
 
@@ -111,7 +136,8 @@ qué destruye- es `No verificado (humano)`.
 1. Aplica la rúbrica, en este orden:
    - **Criterios de aceptación de la card, uno por uno.** Los que ya trae
      `## Material` como `Verificado`/`Falla` (CI y comprobaciones mecánicas)
-     se copian tal cual, con la comprobación que ya dejó `review-prep.sh`.
+     se copian tal cual, con la comprobación que ya dejó `review-prep.sh`
+     (salvo el que dependía de un log inaccesible, arriba).
      Los demás se comprueban ejecutando algo -en el worktree que trae
      `## Material` si el PR es de código, leyendo el diff si es de
      documentación- o, si lo que hay que ejecutar es una prueba, con «El banco
