@@ -1,0 +1,41 @@
+# Publica la etiqueta y la release de la versión tras el merge que cambia
+# `devkit/VERSION` (DEVKIT-606). Qué se publica y cuándo no lo decide
+# `.devkit/publicar-etiqueta.sh`. A mano: `workflow_dispatch` sobre main; con la
+# versión ya publicada no hace nada.
+#
+# Este token puede escribir en el repo: nunca agregues `pull_request`, que
+# correría el código de una rama sin revisar.
+#
+# La etiqueta que crea `github.token` no dispara otros workflows.
+name: publicar-etiqueta
+
+on:
+  push:
+    branches: [main]
+    paths: [devkit/VERSION]
+  workflow_dispatch:
+
+permissions:
+  contents: write # crear la release y su etiqueta
+
+# Nunca dos publicaciones a la vez, y la que va no se cancela.
+concurrency:
+  group: publicar-etiqueta
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    # `workflow_dispatch` deja elegir cualquier rama.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Historia completa: el script busca el commit que tocó devkit/VERSION.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Publicar la etiqueta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .devkit/publicar-etiqueta.sh
