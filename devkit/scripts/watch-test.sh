@@ -3244,65 +3244,136 @@ check_igual "espera: y reintenta en la pasada siguiente" 1 "$(avisos)"
 espera_limpiar; espera_pr "$(hace_horas 2)"; espera_pasada --pasada-n 2
 check_igual "espera: el bucle real avisa y alarma una vez en dos pasadas" "1 1" "$(avisos) $(alarmas)"
 
-# --- Épica Hecha sin entrada de Documentación (DEVKIT-612) -------------------
-# Pasada completa con devkit-run.sh real: los agentes vivos salen de un `ps`
-# doble (`$EPI/procesos`), como los ve el bucle.
+# --- Épica Hecha sin entrada de Documentación (DEVKIT-612, DEVKIT-613) -------
+# Pasada completa: los agentes vivos salen de devkit-run.sh real con un `ps`
+# doble (`$EPI/procesos`), como los ve el bucle; el doble `$EPI/devkit-run` solo
+# intercepta el lanzamiento, que anota en `$EPI/lanzados` y sale con `$EPI/rc`.
 EPI=$(mktemp -d -p "$TMP")
 mkdir -p "$EPI/ws/.devkit"
 printf 'project = "DEVKIT"\n' >"$EPI/ws/.devkit/devkit.toml"
-cat >"$EPI/notion.sh" <<'FIN'
+cat >"$EPI/notion.sh" <<'FIN_DOBLE'
 #!/usr/bin/env bash
 [ ! -e "$EPI_DIR/notion-falla" ] || exit 1
 case "$1" in
   epicas-hechas) cat "$EPI_DIR/hechas.json" ;;
   *) echo '[]' ;;
 esac
-FIN
+FIN_DOBLE
+cat >"$EPI/devkit-run" <<'FIN_DOBLE'
+#!/usr/bin/env bash
+case "$1" in
+  task-document)
+    printf '%s %s\n' "$2" "${DEVKIT_ORIGEN:-}" >>"$EPI_DIR/lanzados"
+    exit "$(cat "$EPI_DIR/rc" 2>/dev/null || echo 0)" ;;
+  --sonda-sesion) exit 0 ;;
+  *) exec bash "$EPI_RUN_REAL" "$@" ;;
+esac
+FIN_DOBLE
 printf '#!/usr/bin/env bash\ncat "$EPI_DIR/procesos" 2>/dev/null\nexit 0\n' >"$EPI/ps"
-chmod +x "$EPI/notion.sh" "$EPI/ps"
+chmod +x "$EPI/notion.sh" "$EPI/devkit-run" "$EPI/ps"
 
 epi_card() {  # epi_card <Clave> <hace cuánto, formato de date -d> [entradas, JSON]
   jq -nc --arg c "$1" --arg e "$(date -u -d "$2" +%Y-%m-%dT%H:%M:00.000Z)" --argjson d "${3:-[]}" \
     '{clave: $c, editado: $e, documentacion: $d}'
 }
 epi_hechas() { printf '[%s]\n' "$(join "$@")" >"$EPI/hechas.json"; }
-epi_limpiar() { rm -rf "$EPI/run" "$EPI/watch.log" "$EPI/procesos" "$EPI/notion-falla"; }
+epi_reiniciar() { rm -rf "$EPI/run" "$EPI/watch.log"; }  # lo que borra un reinicio
+epi_limpiar() {
+  epi_reiniciar
+  rm -f "$EPI/procesos" "$EPI/notion-falla" "$EPI/lanzados" "$EPI/rc" "$EPI/ws/.devkit/consolidar.local"
+}
 epi_pasada() {  # epi_pasada [--hook...]; acumula en watch.log y deja el rc en EPI_RC
-  env -u GH_TOKEN EPI_DIR="$EPI" DEVKIT_RUN_DIR="$EPI/run" DEVKIT_WATCH_LOG="$EPI/watch.log" \
-    DEVKIT_WS="$EPI/ws" DEVKIT_NOTION_BIN="$EPI/notion.sh" DEVKIT_COLA_BIN=true \
-    DEVKIT_RUN_BIN="$HERE/devkit-run.sh" DEVKIT_PS_BIN="$EPI/ps" DEVKIT_COSTOS_LOG="$EPI/costos.log" \
+  mkdir -p "$EPI/run"
+  env -u GH_TOKEN EPI_DIR="$EPI" EPI_RUN_REAL="$HERE/devkit-run.sh" DEVKIT_RUN_DIR="$EPI/run" \
+    DEVKIT_WATCH_LOG="$EPI/watch.log" DEVKIT_WS="$EPI/ws" DEVKIT_NOTION_BIN="$EPI/notion.sh" \
+    DEVKIT_COLA_BIN=true DEVKIT_RUN_BIN="$EPI/devkit-run" DEVKIT_PS_BIN="$EPI/ps" \
+    DEVKIT_COSTOS_LOG="$EPI/costos.log" \
     bash "$WATCH" "${@:---pasada}" >>"$EPI/watch.log" 2>&1
   EPI_RC=$?
 }
 epi_alarmas() { grep -c 'ALARMA: .* sin entrada de Documentación' "$EPI/watch.log" 2>/dev/null || true; }
+epi_lanzados() { cut -d' ' -f1 "$EPI/lanzados" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
+epi_cuenta() { tr '\t\n' '  ' <"$EPI/ws/.devkit/consolidar.local" 2>/dev/null | sed 's/ $//'; }
 epi_agente() { printf '4242 bash devkit-run.sh --worker /%s %s /run/devkit/x.log opus high 40\n' "$1" "$2" >"$EPI/procesos"; }
 
 epi_limpiar; epi_hechas "$(epi_card DEVKIT-595 '12 hours ago')"; epi_pasada
 check_igual "épica sin doc: tras un reinicio, con RUN_DIR vacío, alarma" 1 "$(epi_alarmas)"
-check_igual "épica sin doc: la alarma trae la Clave y el comando" 1 \
-  "$(grep -c 'ALARMA: DEVKIT-595 es una Épica Hecha sin entrada de Documentación y nadie la está escribiendo; corre devkit-run task-document DEVKIT-595$' "$EPI/watch.log")"
-epi_pasada; epi_pasada --pasada-n 2
-check_igual "épica sin doc: las pasadas siguientes no la repiten" 1 "$(epi_alarmas)"
+check_igual "épica sin doc: la alarma trae la Clave" 1 \
+  "$(grep -c 'ALARMA: DEVKIT-595 es una Épica Hecha sin entrada de Documentación y nadie la está escribiendo; el bucle relanza task-document$' "$EPI/watch.log")"
+check_igual "relanzar: lanza task-document con origen bucle" "DEVKIT-595 bucle" "$(cat "$EPI/lanzados")"
+check_igual "relanzar: y lo registra en watch.log" 1 \
+  "$(grep -c 'doc-epica DEVKIT-595: relanzado task-document (intento 1 de 2)$' "$EPI/watch.log")"
+check_igual "relanzar: anota la cuenta fuera de RUN_DIR" "DEVKIT-595 1" "$(epi_cuenta)"
+
+epi_agente task-document DEVKIT-595; epi_pasada --pasada-n 2
+check_igual "relanzar: con el agente vivo no lanza otro ni alarma más" "DEVKIT-595 1" \
+  "$(epi_lanzados) $(epi_alarmas)"
+rm "$EPI/procesos"; epi_pasada --pasada-n 3
+check_igual "tope: dos relanzamientos y ninguno más" "DEVKIT-595 DEVKIT-595" "$(epi_lanzados)"
+check_igual "tope: la alarma lo dice una vez, con el comando" 1 \
+  "$(grep -c 'ALARMA: DEVKIT-595 es una Épica Hecha sin entrada de Documentación y se agotó el tope de 2 relanzamientos de task-document; corre devkit-run task-document DEVKIT-595$' "$EPI/watch.log")"
+epi_reiniciar; epi_pasada --pasada-n 2
+check_igual "tope: sobrevive a un reinicio, sin lanzar y con su alarma" "DEVKIT-595 DEVKIT-595|1" \
+  "$(epi_lanzados)|$(grep -c 'se agotó el tope' "$EPI/watch.log")"
+
+: >"$EPI/notion-falla"; epi_pasada
+check_igual "tope: sin Notion conserva la cuenta" "DEVKIT-595 2" "$(epi_cuenta)"
+rm "$EPI/notion-falla"; epi_hechas "$(epi_card DEVKIT-595 'now' '["doc-1"]')"; epi_pasada
+check_igual "tope: cuando la entrada aparece, olvida la cuenta" "" "$(epi_cuenta)"
+
+epi_limpiar; epi_hechas "$(epi_card DEVKIT-595 '12 hours ago')"
+DEVKIT_WATCH_CONSOLIDAR_INTENTOS=1 epi_pasada --pasada-n 3
+check_igual "tope: es configurable" "DEVKIT-595" "$(epi_lanzados)"
+epi_limpiar; DEVKIT_WATCH_CONSOLIDAR_INTENTOS=dos epi_pasada --pasada-n 3
+check_igual "tope: un valor no numérico rige como 2, y lo avisa una vez" "DEVKIT-595 DEVKIT-595|1" \
+  "$(epi_lanzados)|$(grep -c "CONSOLIDAR_INTENTOS='dos' no es un número" "$EPI/watch.log")"
+
+epi_limpiar; epi_hechas "$(epi_card DEVKIT-595 '12 hours ago')" "$(epi_card DEVKIT-86 '30 days ago')"
+epi_pasada
+check_igual "relanzar: uno por pasada, con alarma de las dos" "DEVKIT-595 2" "$(epi_lanzados) $(epi_alarmas)"
+epi_agente task-document DEVKIT-595; epi_pasada
+check_igual "relanzar: con un task-document vivo no lanza el de otra" "DEVKIT-595" "$(epi_lanzados)"
+rm "$EPI/procesos"; epi_pasada --pasada-n 3
+check_igual "relanzar: la que agotó el tope no frena a la siguiente" \
+  "DEVKIT-595 DEVKIT-595 DEVKIT-86 DEVKIT-86" "$(epi_lanzados)"
+
+epi_limpiar; epi_hechas "$(epi_card DEVKIT-595 '12 hours ago')"; epi_agente task-document DEVKIT-580
+epi_pasada
+check_igual "épica sin doc: el task-document de otra Épica no la tapa" "1|" "$(epi_alarmas)|$(epi_lanzados)"
+
+epi_limpiar; mkdir -p "$EPI/run"; echo pausa >"$EPI/run/modo"; epi_pasada
+check_igual "relanzar: en pausa sí lanza" "DEVKIT-595" "$(epi_lanzados)"
+epi_limpiar; mkdir -p "$EPI/run"; echo alto >"$EPI/run/modo"; epi_pasada
+check_igual "relanzar: en alto alarma y no lanza ni cuenta" "1||" "$(epi_alarmas)|$(epi_lanzados)|$(epi_cuenta)"
+echo trabajo >"$EPI/run/modo"; epi_pasada
+check_igual "relanzar: al salir de alto lanza" "DEVKIT-595" "$(epi_lanzados)"
+epi_limpiar; mkdir -p "$EPI/run"; : >"$EPI/run/sesion-caducada"; epi_pasada
+check_igual "relanzar: con la sesión caducada alarma y no lanza" "1|" "$(epi_alarmas)|$(epi_lanzados)"
+
+epi_limpiar; echo 71 >"$EPI/rc"; epi_pasada --pasada-n 3
+check_igual "relanzar: lo que devkit-run corta antes de correr no gasta intento" "" "$(epi_cuenta)"
+check_igual "relanzar: y lo reintenta, con una sola alarma del fallo" "3 1" \
+  "$(wc -l <"$EPI/lanzados") $(grep -c 'ALARMA: no pude relanzar task-document de DEVKIT-595 (rc=71)' "$EPI/watch.log")"
+epi_limpiar; echo 70 >"$EPI/rc"; epi_pasada --pasada-n 3
+check_igual "relanzar: otro fallo sí gasta intento y respeta el tope" "DEVKIT-595 DEVKIT-595|DEVKIT-595 2" \
+  "$(epi_lanzados)|$(epi_cuenta)"
+
+epi_limpiar; DEVKIT_WATCH_CONSOLIDAR_FILE="$EPI/notion.sh/consolidar.local" epi_pasada
+check_igual "relanzar: si no puede anotar la cuenta, no lanza y lo dice" "|1" \
+  "$(epi_lanzados)|$(grep -c 'no se pudo anotar el relanzamiento de DEVKIT-595' "$EPI/watch.log")"
 
 epi_limpiar; epi_hechas "$(epi_card DEVKIT-580 '12 hours ago' '["doc-1"]')"; epi_pasada
-check_igual "épica sin doc: con entrada ligada, nada" 0 "$(epi_alarmas)"
-
-epi_limpiar; epi_hechas "$(epi_card DEVKIT-595 '12 hours ago')"; epi_agente task-document DEVKIT-595
-epi_pasada
-check_igual "épica sin doc: con su task-document vivo, nada" 0 "$(epi_alarmas)"
-rm "$EPI/procesos"; epi_pasada
-check_igual "épica sin doc: si ese agente muere sin escribir, alarma" 1 "$(epi_alarmas)"
-epi_limpiar; epi_agente task-document DEVKIT-580; epi_pasada
-check_igual "épica sin doc: el task-document de otra Épica no la tapa" 1 "$(epi_alarmas)"
+check_igual "épica sin doc: con entrada ligada, nada" "0|" "$(epi_alarmas)|$(epi_lanzados)"
 
 epi_limpiar; epi_hechas "$(epi_card DEVKIT-595 'now')"; epi_pasada
-check_igual "épica sin doc: recién cerrada, todavía no alarma" 0 "$(epi_alarmas)"
+check_igual "épica sin doc: recién cerrada, ni alarma ni lanza" "0|" "$(epi_alarmas)|$(epi_lanzados)"
 DEVKIT_WATCH_DOC_EPICA_GRACIA=0 epi_pasada
 check_igual "épica sin doc: el margen es configurable" 1 "$(epi_alarmas)"
 
 epi_limpiar; epi_hechas "$(epi_card DEVKIT-595 '12 hours ago')" "$(epi_card DEVKIT-86 '30 days ago')"
 : >"$EPI/notion-falla"; epi_pasada --pasada-n 2
-check_igual "épica sin doc: sin Notion la pasada termina y no alarma" "0 0" "$EPI_RC $(epi_alarmas)"
+check_igual "épica sin doc: sin Notion la pasada termina, sin alarma ni agente" "0 0|" \
+  "$EPI_RC $(epi_alarmas)|$(epi_lanzados)"
 check_igual "épica sin doc: y lo dice una sola vez" 1 \
   "$(grep -c 'no pude leer las Épicas Hechas' "$EPI/watch.log")"
 rm "$EPI/notion-falla"; epi_pasada
