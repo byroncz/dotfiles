@@ -41,6 +41,20 @@ Fuera de este Terraform, porque deben sobrevivir a `terraform destroy`: el
 proyecto, su vínculo de facturación y la alerta de presupuesto (vive en la
 cuenta de facturación).
 
+## `devkit` o la ruta completa
+
+[El arranque](#ciclo-de-ahorro-apagar-y-encender) pone `devkit` en el `PATH` de
+`devkit_user`. En una sesión SSH interactiva basta `devkit`.
+
+Fuera de una sesión interactiva (`gcloud compute ssh ... --command='...'`, un
+cron o una unidad de systemd), la forma correcta es la ruta completa,
+`~/.devkit/bin/devkit`: el `.bashrc` de Debian sale antes de llegar a esa línea
+si el shell no es interactivo, y cron y systemd no lo leen. Una unidad de systemd
+no expande `~`: ahí escribe `/home/<usuario>/.devkit/bin/devkit`.
+
+Los comandos de esta página usan la ruta completa porque funciona en los dos
+casos.
+
 ## Antes de un `apply` sobre una VM que ya existe
 
 La VM de `devkit-dcz` ya es Spot con 15 GB (se recreó el 2026-12-29). **Un
