@@ -1,6 +1,6 @@
 ---
 name: task-document
-description: Escribe la entrada de Documentación en los dos casos que necesitan criterio: una entrada "decisión" (la card cambió una decisión de diseño, marcada con "Tipo: decisión" en el cuerpo del PR) o la entrada consolidada de una Épica. La entrada "cambio" de una card ordinaria la escribe devkit/scripts/task-document.sh, sin agente (DEVKIT-92). watch.sh te lanza solo si el PR trae esa marca; task-close.sh, para una Épica o para un PR con la marca que se cerró sin entrada. Argumentos: la Clave; opcionalmente el número de PR.
+description: Escribe la entrada de Documentación en los dos casos que necesitan criterio: una entrada "decisión" (la card cambió una decisión de diseño, marcada con "Tipo: decisión" en el cuerpo del PR) o la entrada consolidada de una Épica. La entrada "cambio" de una card ordinaria la escribe devkit/scripts/task-document.sh, sin agente (DEVKIT-92). watch.sh te lanza si el PR trae esa marca, o para una Épica Hecha que sigue sin entrada; task-close.sh, para una Épica o para un PR con la marca que se cerró sin entrada. Argumentos: la Clave; opcionalmente el número de PR.
 ---
 
 # task-document
@@ -152,7 +152,9 @@ explica la decisión completa, con sus alternativas.
 ## Caso 2: entrada consolidada de una Épica
 
 `task-close.sh` te lanza, solo con la Clave de la Épica, cuando cierra su
-última hija, o cuando la encuentra ya `Hecha` y sin entrada.
+última hija, o cuando la encuentra ya `Hecha` y sin entrada. Si esa entrada no
+llega a escribirse, `watch.sh` te vuelve a lanzar igual, hasta
+`DEVKIT_WATCH_CONSOLIDAR_INTENTOS` veces (2 por defecto, DEVKIT-613).
 
 7. Verifica que está `Hecha` (la cierra `task-close.sh`). Crea o actualiza su
    entrada, buscada igual por `Tarea` con la Clave de la Épica como segundo
@@ -160,7 +162,8 @@ explica la decisión completa, con sus alternativas.
    Épica>`), con `Tipo` = `cambio`: una línea por hija con enlace a su
    entrada, buscada de la misma forma (`notion.sh documentacion <id de la
    hija> <Clave de la hija>`), y la sección "Cambios requeridos" unificada.
-   Una hija sin entrada se nombra como tal, sin inventar su contenido. No hay
+   Una hija sin entrada se nombra como tal, sin inventar su contenido; si la
+   Épica no tiene hijas ligadas, la entrada lo dice. No hay
    PR ni marcador. La sección "Modelos" de la Épica lleva solo la línea
    "Documentado con ..." de esta ejecución: las marcas de cada hija están en
    su propia entrada.
@@ -168,7 +171,8 @@ explica la decisión completa, con sus alternativas.
 ## Modo headless
 
 `watch.sh` te invoca como `claude -p "/task-document <Clave> <N>"` cuando el
-cuerpo del PR trae la marca de decisión. `task-close.sh` usa `devkit-run
+cuerpo del PR trae la marca de decisión, y con `devkit-run task-document
+<Clave>` para una Épica `Hecha` sin entrada. `task-close.sh` usa `devkit-run
 task-document <Clave>` para la entrada consolidada de una Épica y `devkit-run
 task-document <Clave> <N>` para una decisión que se cerró sin entrada. No hay
 quien conteste: nunca termines con una pregunta. Si falta algo para escribir

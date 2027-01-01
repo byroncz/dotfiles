@@ -15,8 +15,8 @@
 # documenta `<nombre> --test` en su cabecera y usa otra forma hace fallar la
 # corrida, para que no se omita en silencio.
 #
-# De una prueba en verde solo se muestran sus líneas `INFO ` (DEVKIT-611): es
-# lo que tiene que quedar en el log de CI, como la versión que instaló.
+# De una prueba que pasa solo se muestran las líneas que empiezan con `nota `:
+# lo que deba quedar en el log de CI (DEVKIT-610).
 #
 # Sale con 1 si alguna falla o vence su límite, o si no encontró ninguna.
 # `DEVKIT_AUTOPRUEBA_TIMEOUT` es el límite de cada una en segundos (900).
@@ -94,7 +94,7 @@ for prueba in "${pruebas[@]}"; do
   dur=$((SECONDS - inicio))
   if [ "$rc" -eq 0 ]; then
     printf 'ok    %s (%s s)\n' "$prueba" "$dur"
-    sed -n 's/^INFO /      /p' "$salida"
+    sed -n 's/^nota /      /p' "$salida"
     continue
   fi
   fallidas+=("$prueba")
