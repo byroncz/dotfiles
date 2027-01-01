@@ -242,6 +242,9 @@ qué destruye- es `No verificado (humano)`.
    mismo comando, o agrega `--conservar` como primer argumento si necesitas
    que el script deje una copia en `.devkit/review-<N>.md` para inspeccionar
    qué falló. No publiques un segundo informe con `gh pr review` a mano.
+   Con `verdict=OK`, alguna fila en `Falla` y ningún hallazgo `alta` o `media`,
+   el script no publica nada y sale con 1: si el criterio falla, usa `CAMBIOS`
+   y añade su hallazgo; si no, corrige la fila.
    Con alguna fila `No verificado (permisos)` el script nunca deja un `OK`:
    publica el informe como `CAMBIOS` y, si no hay ningún `Falla` ni hallazgo
    `alta` o `media`, bloquea la card con los comandos pendientes para el
