@@ -5,6 +5,8 @@
 # Uso: bash infra/gcp/startup-test.sh
 set -u
 aqui="$(cd "$(dirname "$0")" && pwd)"
+# startup-guardas-test.sh apunta la prueba a una copia alterada.
+startup="${DEVKIT_STARTUP_SH:-$aqui/startup.sh}"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/home/.devkit/bin" "$tmp/estado" "$tmp/raiz/etc"
@@ -145,7 +147,7 @@ caso() {  # caso <nombre> <contenedores que existen> <net_open> <llamadas espera
   : > "$tmp/llamadas"
   if ! PATH="$tmp/bin:$PATH" LLAMADAS="$tmp/llamadas" EXISTEN="$2" NET_OPEN="$3" \
        DEVKIT_USER=dev DEVKIT_PROJECT=p DEVKIT_RAIZ="$tmp/raiz" \
-       DEVKIT_APAGADO_B64="$apagado_b64" bash "$aqui/startup.sh" >"$tmp/salida" 2>&1; then
+       DEVKIT_APAGADO_B64="$apagado_b64" bash "$startup" >"$tmp/salida" 2>&1; then
     echo "FALLA $1: salió con error"; cat "$tmp/salida"; fallos=1; return
   fi
   if [ "$(cat "$tmp/llamadas")" = "$4" ]; then
@@ -412,7 +414,7 @@ falla_con_daemon() {  # falla_con_daemon <nombre> <PATH> <mensaje del fallo>
   : > "$tmp/llamadas"
   if PATH="$2" LLAMADAS="$tmp/llamadas" EXISTEN="" DEVKIT_DOCKER_WAIT=0 \
        DEVKIT_USER=dev DEVKIT_PROJECT=p DEVKIT_RAIZ="$raiz" \
-       DEVKIT_APAGADO_B64="$apagado_b64" "$BASH" "$aqui/startup.sh" >"$tmp/salida" 2>&1; then
+       DEVKIT_APAGADO_B64="$apagado_b64" "$BASH" "$startup" >"$tmp/salida" 2>&1; then
     echo "FALLA $1: debía salir con error"; fallos=1; return
   fi
   comprobar "$1: falla por lo esperado" grep -q "$3" "$tmp/salida"
@@ -506,7 +508,7 @@ falla_instalando() {  # falla_instalando <nombre> <paso>; las variables van ante
   : > "$tmp/llamadas"
   if PATH="$tmp/bin:$PATH" LLAMADAS="$tmp/llamadas" EXISTEN="" DEVKIT_USER=dev \
        DEVKIT_PROJECT=p DEVKIT_RAIZ="$raiz" DEVKIT_APAGADO_B64="$apagado_b64" \
-       bash "$aqui/startup.sh" >"$tmp/salida" 2>&1; then
+       bash "$startup" >"$tmp/salida" 2>&1; then
     echo "FALLA $1: debía salir con error"; fallos=1; return
   fi
   comprobar "$1: dice qué paso falló" \
@@ -620,7 +622,7 @@ falla_proyecto() {  # falla_proyecto <nombre> <paso>; las variables van antes
   : > "$tmp/llamadas"
   if PATH="$tmp/bin:$PATH" LLAMADAS="$tmp/llamadas" EXISTEN="" DEVKIT_USER=dev \
        DEVKIT_PROJECT=p DEVKIT_RAIZ="$raiz" DEVKIT_APAGADO_B64="$apagado_b64" \
-       bash "$aqui/startup.sh" >"$tmp/salida" 2>&1; then
+       bash "$startup" >"$tmp/salida" 2>&1; then
     echo "FALLA $1: debía salir con error"; fallos=1; return
   fi
   comprobar "$1: dice qué paso falló" \
