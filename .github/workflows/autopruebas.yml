@@ -36,6 +36,22 @@ jobs:
       - name: Autopruebas
         run: bash .devkit/autopruebas.sh
 
+  # El README se arma desde fuentes del repo (AGENTS.md). El nombre del job
+  # dice qué falló sin abrir el log; solo pide `sh` y utilidades del runner.
+  #
+  # `image-drift.sh` queda fuera: compara `devkit/` con la copia que la imagen
+  # del devkit guarda en /opt/devkit/image, no tiene `--check` y sale con 0
+  # aunque haya diferencias. Su `--test` corre en `autopruebas`.
+  gen-readme:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: gen-readme.sh --check
+        run: bash devkit/scripts/gen-readme.sh --check
+
   linters:
     runs-on: ubuntu-latest
     timeout-minutes: 10

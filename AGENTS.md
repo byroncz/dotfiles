@@ -97,17 +97,20 @@ ordinaria documenta. `README.md` en la raíz y la entrada "Stack y comandos
 del devkit" en Documentación (Notion,
 https://app.notion.com/p/3d427957d23d81c48debd29c70f68bcd) describen el
 estado actual del devkit -qué comandos, skills y herramientas trae hoy-, no
-el historial de cambios; se regeneran solo en la card de release de cada
-versión, y ninguna card ordinaria los edita. Un cambio que afecte a los
+el historial de cambios. La entrada de Notion se actualiza solo en la card de
+release de cada versión, y ninguna card ordinaria la edita; el README, en
+cambio, sigue a sus fuentes en cada PR. Un cambio que afecte a los
 proyectos instanciados se declara en la sección "Cambios requeridos" del
 cuerpo del PR: de ahí lo toman la entrada de Documentación de la card y, más
 adelante, la card de release.
-- El único modo de tocar `README.md` es `devkit/scripts/gen-readme.sh`:
-  arma el archivo desde `devkit/README.tmpl.md`, `devkit/scripts/comandos.txt`
-  y la `description` de cada `SKILL.md`, reusando `devkit/scripts/gen-stack.sh`
-  para las versiones del Dockerfile. Nunca se edita
-  a mano. `gen-readme.sh --check` sale con 1 si el README commiteado
-  quedó viejo. La card de release lo corre y actualiza también la entrada
+- El único modo de tocar `README.md` es `devkit/scripts/gen-readme.sh`; nunca
+  se edita a mano. Sus fuentes son `devkit/README.tmpl.md`,
+  `devkit/scripts/comandos.txt`, `devkit/scripts/stack.tsv`, la `description`
+  de cada `SKILL.md` y las versiones de `devkit/Dockerfile` y
+  `devkit/proxy/Dockerfile`. La card que cambia una lo regenera con
+  `bash devkit/scripts/gen-readme.sh` en el mismo PR: el CI corre
+  `gen-readme.sh --check` (job `gen-readme`) y queda en rojo si el README
+  commiteado quedó viejo. La card de release actualiza además la entrada
   "Stack y comandos del devkit" con el mismo resumen.
 
 ## Guía de redacción
