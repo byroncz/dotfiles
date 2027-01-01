@@ -3412,6 +3412,7 @@ ESTADOS_CON_GLIFO=(
   "sin registro"
   cambios
   borrador
+  "sin Clave"
 )
 
 # Glifo de ESTADO (DEVKIT-153): primera columna de la tabla, sin título, un
@@ -3910,6 +3911,8 @@ formatear_fila() {  # formatear_fila <skill> <clave> <pr> <origen> <edad> <durac
   # token interno que matchean `glifo_estado_fila`/`color_de_estado_fila`
   # arriba; acá es donde se convierten al texto que de verdad ve la tabla.
   estado_texto=${estado,,}
+  # "Clave" es el nombre propio del identificador de una card (DEVKIT-273).
+  [ "$estado" != "sin Clave" ] || estado_texto=$estado
   off_skill=$ANCHO_ICONO
   off_pr=$((ANCHO_ICONO + ANCHO_SKILL + ANCHO_CARD))
   off_estado=$((off_pr + ANCHO_PR + ANCHO_LANZO + ANCHO_HACE + ANCHO_DURO))
@@ -3937,10 +3940,13 @@ formatear_fila() {  # formatear_fila <skill> <clave> <pr> <origen> <edad> <durac
     # envoltorio se aplica de <inicio> mayor a menor, y `off_estado` >
     # `off_pr`.
     case "$color" in *-negrita) fila=$(pintar_rango "$fila" "$off_estado" "$ANCHO_ESTADO" "$color") ;; esac
+    # "sin Clave" (DEVKIT-273) pide que alguien renombre el PR: el texto va en
+    # ámbar, no solo el glifo.
+    [ "$estado" != "sin Clave" ] || fila=$(pintar_rango "$fila" "$off_estado" "$ANCHO_ESTADO" "$color")
     # PR (DEVKIT-156): el hipervínculo OSC 8 con la URL completa. Va antes de
     # SKILL y del icono, cuyos `off_*` son menores (ver el comentario de
-    # `enlazar_rango`).
-    [ "$pr_texto" = - ] || fila=$(enlazar_rango "$fila" "$off_pr" "${#pr_texto}" "$pr")
+    # `enlazar_rango`). Sin URL (solo el número, DEVKIT-273) no hay enlace.
+    case "$pr" in http*) fila=$(enlazar_rango "$fila" "$off_pr" "${#pr_texto}" "$pr") ;; esac
     # SKILL en negrita para task-start (DEVKIT-134): distingue de un vistazo
     # la fila que abre una card de la que la continúa.
     [ "$skill" != task-start ] || fila=$(pintar_rango "$fila" "$off_skill" "$ANCHO_SKILL" negrita)
@@ -4103,6 +4109,38 @@ fila_en_espera() {  # fila_en_espera <watch.log> <ahora epoch> [bucle_texto]
     "(en espera)" - bucle "$(hace "$edad")" "en espera" "$detalle" - "$(hace "$edad")" - -
 }
 
+# Filas `sin Clave` (DEVKIT-273): un PR abierto cuyo título no da Clave queda
+# fuera del ciclo. Salen de las líneas que deja `atender_sin_clave` en watch.sh,
+# sin consultar sus datos a GitHub; la última línea de cada PR manda. Mismo
+# formato que `estado_filas`, con el título en DETALLE.
+filas_sin_clave() {  # filas_sin_clave <watch.log> <ahora epoch>
+  local wlog=$1 ahora=$2 ts num titulo pr t0
+  [ -f "$wlog" ] || return 0
+  while IFS=$'\t' read -r -u 3 ts num titulo; do
+    t0=$(date -d "$ts" +%s 2>/dev/null || echo "$ahora")
+    # Sin owner/repo queda el número solo: la fila no puede perderlo.
+    pr=$(url_de_pr "$num")
+    [ "$pr" != - ] || pr=$num
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      - - bucle "$(hace $((ahora - t0)))" "sin Clave" "${titulo:--}" - - - "$pr"
+  done 3< <(awk '
+    $2 != "PR" || $3 !~ /^#[0-9]+$/ { next }
+    { n = substr($3, 2) }
+    $4 == "sin" && $5 == "Clave" && $6 == "reconocible" {
+      marca = "el bucle no lo toca: "
+      if (!(n in visto)) { visto[n] = 1; orden[++total] = n }
+      ts[n] = $1; titulo[n] = substr($0, index($0, marca) + length(marca))
+    }
+    $4 == "deja" && $5 == "de" && $6 == "estar" { delete ts[n] }
+    END {
+      for (i = 1; i <= total; i++) {
+        n = orden[i]
+        if (n in ts) printf "%s\t%s\t%s\n", ts[n], n, titulo[n]
+      }
+    }
+  ' "$wlog")
+}
+
 # Imprime filas ya formateadas, recortadas al alto de la terminal (DEVKIT-97)
 # con las más recientes al final del arreglo, y un resumen de cuántas
 # quedaron afuera. Desde DEVKIT-135, el orden ya no es el cronológico puro de
@@ -4230,6 +4268,10 @@ mostrar_estado() {  # mostrar_estado [permitir_refresco_cuota=1] [idx=0] [fijo=1
   # `fila_en_espera` para que DETALLE no diga "cola vacía" con el bucle
   # parado.
   local bucle_texto=${6:-}
+  # Los PRs que el bucle no toca por su título (DEVKIT-273).
+  local sin_clave
+  sin_clave=$(filas_sin_clave "$WATCH_LOG" "$ahora_estado")
+  [ -z "$sin_clave" ] || filas="${filas:+$filas$'\n'}$sin_clave"
   # Fila "(en espera)" (DEVKIT-133): sin ninguna en curso, se agrega al final
   # para medir el tiempo ocioso, con lo que el sistema espera en DETALLE.
   # `fila_en_espera` sale vacía (rc=1) sin ningún cierre ni arranque de bucle
@@ -4761,7 +4803,7 @@ seguir_tablero() {
 poblar_cache_pr() {  # poblar_cache_pr <archivo de caché>
   local cache=$1
   "$GH_BIN" pr list --state all --limit 500 --json number,title 2>/dev/null \
-    | jq -r '.[] | .title as $t | (if ($t | test("^[A-Z][A-Z0-9]+-[0-9]+")) then ($t | capture("(?<c>^[A-Z][A-Z0-9]+-[0-9]+)").c) else "-" end) as $c | [(.number|tostring), $c] | @tsv' \
+    | jq -r '.[] | ((.title | capture("^((feat|fix|chore)\\((?<a>[A-Z][A-Z0-9]+-[0-9]+)\\):|(?<b>[A-Z][A-Z0-9]+-[0-9]+))") | .a // .b) // "-") as $c | [(.number|tostring), $c] | @tsv' \
     2>/dev/null >>"$cache"
 }
 
@@ -4786,7 +4828,7 @@ clave_de_pr() {  # clave_de_pr <número de PR>
     fi
   fi
   titulo=$("$GH_BIN" pr view "$num" --json title --jq .title 2>/dev/null)
-  clave=$(printf '%s' "$titulo" | grep -oE '^[A-Z][A-Z0-9]+-[0-9]+' | head -1)
+  clave=$(printf '%s\n' "$titulo" | sed -nE 's/^((feat|fix|chore)\(([A-Z][A-Z0-9]+-[0-9]+)\):|([A-Z][A-Z0-9]+-[0-9]+)).*/\3\4/p')
   if [ -n "${CLAVE_DE_PR_CACHE:-}" ]; then
     printf '%s\t%s\n' "$num" "${clave:--}" >> "$CLAVE_DE_PR_CACHE" 2>/dev/null
   fi
@@ -6057,6 +6099,13 @@ FIN
   # en el siguiente tick.
   env "${rp_env[@]}" bash "$HERE/review-prep.sh" 9302 >"$rp_dir/salida-2.out" 2>"$rp_dir/salida-2.err"
   check "review-prep.sh de verdad: un worktree atascado no bloquea el ciclo siguiente (H1)" 0 "$?"
+
+  # DEVKIT-273: el mismo PR titulado `tipo(CLAVE): ...` tiene la misma card;
+  # sin esto el bucle lanzaría pr-review y respondería "sin card que revisar".
+  sed 's/"title":"DEVKIT-9302: /"title":"chore(DEVKIT-9302): /' "$rp_dir/gh-doble" >"$rp_dir/gh-tipo"
+  chmod +x "$rp_dir/gh-tipo"
+  env "${rp_env[@]}" DEVKIT_GH_BIN="$rp_dir/gh-tipo" bash "$HERE/review-prep.sh" 9302 >/dev/null 2>"$rp_dir/salida-tipo.err"
+  check "review-prep.sh de verdad: título tipo(CLAVE) revisa la card (DEVKIT-273)" 0 "$?"
 
   # H2 (DEVKIT-447): con pyproject.toml y sin ruff ni uv, la fila no se omite
   # en silencio: dice "No verificado" y no cuenta como Falla.
@@ -11229,6 +11278,32 @@ FIN
     "$(printf '%s\n' "$conflicto_filas" | awk -F'\t' '$2 == "DEVKIT-201" {print $6; exit}')"
   check "--estado: PR en conflicto con main, la skill en curso no se pisa" "en curso" \
     "$(printf '%s\n' "$conflicto_filas" | awk -F'\t' '$2 == "DEVKIT-202" {print $5; exit}')"
+
+  # PRs sin Clave (DEVKIT-273): salen de las líneas de watch.log, sin gh.
+  local sc_est sc_ahora sc_filas sc_tabla
+  sc_est="$tmp/estado-sin-clave"
+  mkdir -p "$sc_est"
+  sc_ahora=$(date -d '2026-09-16T12:00:00Z' +%s)
+  cat >"$sc_est/watch.log" <<'FIN'
+2026-09-16T11:00:00Z PR #162 sin Clave reconocible en el título; el bucle no lo toca: fijar VERSION 1.2.0
+2026-09-16T11:01:00Z PR #163 sin Clave reconocible en el título; el bucle no lo toca: ya renombrado
+2026-09-16T11:02:00Z PR #163 deja de estar sin Clave: el título ya trae la Clave DEVKIT-5
+FIN
+  printf 'o/r' >"$sc_est/repo.cache"
+  sc_filas=$(REPO_NAME_WITH_OWNER_CACHE="$sc_est/repo.cache" filas_sin_clave "$sc_est/watch.log" "$sc_ahora")
+  check "--estado: una fila por PR que sigue sin Clave" \
+    "sin Clave|fijar VERSION 1.2.0|https://github.com/o/r/pull/162" \
+    "$(printf '%s\n' "$sc_filas" | awk -F'\t' '{print $5 "|" $6 "|" $10}')"
+  sc_tabla=$(REPO_NAME_WITH_OWNER_CACHE="$sc_est/repo.cache" WATCH_LOG="$sc_est/watch.log" \
+    DEVKIT_AHORA="$sc_ahora" ALARMAS_VISTAS="$sc_est/alarmas" ESPERA_CACHE="$espera_vacia" \
+    ESPERA_LOCK="$espera_vacia.lock" mostrar_estado 0 0 1 "" "" 2>/dev/null)
+  check "--estado: la tabla trae la fila sin Clave con el número del PR" si \
+    "$(printf '%s\n' "$sc_tabla" | grep -qE '#162 .*sin Clave .*fijar VERSION' && echo si || echo no)"
+  check "--estado: ESTADO sin Clave va en ámbar" si \
+    "$(formatear_fila - - 162 bucle 1h - "sin Clave" - - titulo 0 1 1 \
+        | grep -qF "$(colorear ambar "$(rellenar "sin Clave" "$ANCHO_ESTADO")" 1)" && echo si || echo no)"
+  check "--estado: sin owner/repo la columna PR conserva el número" si \
+    "$(formatear_fila - - 162 bucle 1h - "sin Clave" - - titulo | grep -qF '#162' && echo si || echo no)"
 
   # --tablero (DEVKIT-82): una sola consulta a notion.sh `activas`, con
   # "bloquea a" (misma caché de DEVKIT-63) y agrupada por Épica de origen
