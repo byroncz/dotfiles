@@ -1175,7 +1175,7 @@ a 5) y el workflow de GitHub (pasos 6 a 8). El paso 1 vale para ambos.
    El `apply` deja el sondeo **activo**, también si lo tenías pausado: desde aquí
    lanza una pasada cada 10 minutos, y hasta el paso 4 todas fallan sin encender
    nada. Si lo quieres [pausado](#pausar-y-reanudar-el-sondeo), como en
-   `devkit-dcz`, páusalo al terminar. Su log dice:
+   `devkit-dcz`, páusalo al terminar. El log de esas pasadas que fallan dice:
 
    ```text
    devkit-vigilante: no enciendo: no pude leer el secreto devkit-notion-token: …
