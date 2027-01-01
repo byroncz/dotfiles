@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# Prueba de que README.md apaga y reactiva el vigilante por los dos caminos
-# (DEVKIT-585), sin GCP ni red:
-#   - todo `gh workflow disable|enable` va en un bloque `sh` que además pausa o
-#     reanuda el sondeo, con el nombre de pasada.tf;
-#   - cada `pause|resume` del sondeo apunta a us-south1, donde vive (DEVKIT-602);
+# Prueba de que README.md apaga el vigilante por los dos caminos (DEVKIT-585) y
+# no reanuda por su cuenta un sondeo pausado a propósito (DEVKIT-548), sin GCP ni
+# red:
+#   - todo `gh workflow disable` va en un bloque `sh` que además pausa el sondeo,
+#     con el nombre de pasada.tf;
+#   - el sondeo se reanuda en un solo sitio, «Pausar y reanudar el sondeo», que
+#     además dice cómo comprobar su estado; quien reactiva el workflow enlaza ahí;
+#   - cada `describe|pause|resume` del sondeo apunta a us-south1, donde vive
+#     (DEVKIT-602);
 #   - `region_sondeo` vale us-south1 y los runbooks la nombran (DEVKIT-603);
 #   - cada runbook que toca el vigilante trae los comandos;
 #   - el plan de «Recrear la VM» nombra cada permiso que se reemplaza con la VM;
@@ -35,32 +39,30 @@ sondeo="$(awk '/^resource "google_cloud_scheduler_job" "sondeo"/ { s = 1 }
   s && $1 == "name" { gsub(/"/, "", $3); print $3; exit }' "$aqui/pasada.tf")"
 [ -n "$sondeo" ] || falla "no encontré el nombre del sondeo en pasada.tf"
 
-# Los dos caminos en el mismo bloque.
+# Apagar: los dos caminos en el mismo bloque.
 malos=""
 for bloque in "$tmp/bloques"/*.sh; do
-  for par in disable:pause enable:resume; do
-    grep -q "gh workflow ${par%:*} " "$bloque" || continue
-    grep -qF "gcloud scheduler jobs ${par#*:} $sondeo " "$bloque" ||
-      malos+="bloque de la línea $(basename "$bloque" .sh): ${par%:*} sin ${par#*:}"$'\n'
-  done
+  grep -q "gh workflow disable " "$bloque" || continue
+  grep -qF "gcloud scheduler jobs pause $sondeo " "$bloque" ||
+    malos+="bloque de la línea $(basename "$bloque" .sh): disable sin pause"$'\n'
 done
 # Fuera de un bloque `sh` no hay forma de poner el sondeo al lado.
 sueltos="$(awk '/^ *```/ { b = !b; next }
   !b && /gh workflow (disable|enable)/ { print "línea " NR ": " $0 }' "$readme")"
 if [ -z "$malos$sueltos" ]; then
-  ok "todo disable|enable del workflow va con el sondeo"
+  ok "todo disable del workflow va con la pausa del sondeo"
 else
-  falla "disable|enable del workflow sin el sondeo" "$malos$sueltos"
+  falla "disable del workflow sin el sondeo, o fuera de un bloque" "$malos$sueltos"
 fi
 
 # Cloud Scheduler no existe en northamerica-south1: el sondeo vive en us-south1.
-malos="$(awk -v c="gcloud scheduler jobs (pause|resume) $sondeo " '
+malos="$(awk -v c="gcloud scheduler jobs (describe|pause|resume) $sondeo " '
   $0 ~ c { n = NR; l = $0; if (/\\$/ && (getline s) > 0) l = l s
     if (l !~ /--location=us-south1([^a-z0-9-]|$)/) print "línea " n }' "$readme")"
 if [ -z "$malos" ]; then
-  ok "el sondeo se pausa y reanuda en us-south1"
+  ok "el sondeo se consulta, pausa y reanuda en us-south1"
 else
-  falla "pause|resume del sondeo sin --location=us-south1" "$malos"
+  falla "describe|pause|resume del sondeo sin --location=us-south1" "$malos"
 fi
 
 # seccion <título>: desde ese título hasta el siguiente.
@@ -86,25 +88,51 @@ for titulo in '## Desplegar desde cero' '## El vigilante que la enciende' \
   fi
 done
 
-# pide <título> <verbo del sondeo> <verbo del workflow>
-pide() {
+# apaga <título>: pausa el sondeo y desactiva el workflow.
+apaga() {
   local texto
   texto="$(seccion "$1")"
-  if grep -qF "gcloud scheduler jobs $2 $sondeo " <<<"$texto" &&
-    grep -q "gh workflow $3 " <<<"$texto"; then
-    ok "«${1#* }»: $2 y $3"
+  if grep -qF "gcloud scheduler jobs pause $sondeo " <<<"$texto" &&
+    grep -q "gh workflow disable " <<<"$texto"; then
+    ok "«${1#* }»: pause y disable"
   else
-    falla "«${1#* }»: falta $2 del sondeo o $3 del workflow"
+    falla "«${1#* }»: falta pause del sondeo o disable del workflow"
   fi
 }
-pide '### 1. Comprobar' pause disable
-pide '#### Si abandonas antes del `apply`' resume enable
-pide '### 5. Comprobar' resume enable
-pide '## Ciclo de ahorro: apagar y encender' pause disable
-pide '## Ciclo de ahorro: apagar y encender' resume enable
-pide '### Desactivarlo y reactivarlo' pause disable
-pide '### Desactivarlo y reactivarlo' resume enable
-pide '## Desmontar' pause disable
+# enciende <título>: reactiva el workflow y enlaza a cómo reanudar el sondeo.
+enciende() {
+  local texto
+  texto="$(seccion "$1")"
+  if grep -q "gh workflow enable " <<<"$texto" &&
+    grep -qF '](#pausar-y-reanudar-el-sondeo)' <<<"$texto"; then
+    ok "«${1#* }»: enable y enlace al sondeo"
+  else
+    falla "«${1#* }»: falta enable del workflow o el enlace al sondeo"
+  fi
+}
+apaga '### 1. Comprobar'
+apaga '## Ciclo de ahorro: apagar y encender'
+apaga '### Desactivarlo y reactivarlo'
+apaga '## Desmontar'
+enciende '#### Si abandonas antes del `apply`'
+enciende '### 5. Comprobar'
+enciende '## Ciclo de ahorro: apagar y encender'
+enciende '### Desactivarlo y reactivarlo'
+
+# Reanudar deshace una decisión: el comando vive en un solo sitio.
+sitio='### Pausar y reanudar el sondeo'
+total="$(grep -cF "gcloud scheduler jobs resume $sondeo " "$readme")"
+if [ "$total" = 1 ] &&
+  seccion "$sitio" | grep -qF "gcloud scheduler jobs resume $sondeo "; then
+  ok "el sondeo se reanuda solo en «${sitio#* }»"
+else
+  falla "resume del sondeo: debe salir una vez, en «${sitio#* }» (hay $total)"
+fi
+if seccion "$sitio" | grep -qF "gcloud scheduler jobs describe $sondeo "; then
+  ok "«${sitio#* }» dice cómo comprobar el estado"
+else
+  falla "«${sitio#* }» no trae el describe del sondeo"
+fi
 
 # El plan de «3. Un solo `apply`»: la instancia más cada permiso sobre ella.
 permisos="$(awk '/^resource / { n = ($2 == "\"google_compute_instance_iam_member\"") ? $3 : "" }
