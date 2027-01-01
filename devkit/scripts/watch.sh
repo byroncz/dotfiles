@@ -178,6 +178,9 @@
 # Un episodio es un informe `devkit-review` sin aprobar: el marcador
 # `devkit-espera` posterior a él dice que ya se avisó.
 #
+# Séptima alarma (DEVKIT-612): una Épica `Hecha` sin entrada de Documentación
+# que ningún agente está escribiendo. Ver `avisar_epicas_sin_documentar`.
+#
 # Tope duro de tiempo (DEVKIT-185): a diferencia de SKILL_TIMEOUT, que solo
 # avisa, `DEVKIT_WATCH_SKILL_KILL` (3600s por defecto, 3x SKILL_TIMEOUT) sí
 # corta -matar tarde es mejor que no matar-. `watch_long_running` mata el
@@ -273,6 +276,9 @@ SKILL_KILL="${DEVKIT_WATCH_SKILL_KILL:-$((SKILL_TIMEOUT * 3))}"
 ORPHAN_MAX_AGE="${DEVKIT_WATCH_ORPHAN_AGE:-1800}"
 # Espera continua de una aprobación antes de la sexta alarma (DEVKIT-470).
 APPROVAL_MAX_AGE="${DEVKIT_WATCH_APPROVAL_AGE:-1800}"
+# Segundos sin cambios de una Épica `Hecha` antes de alarmar que le falta la
+# Documentación (DEVKIT-612).
+DOC_EPICA_GRACIA="${DEVKIT_WATCH_DOC_EPICA_GRACIA:-300}"
 # Lanzamientos de `epic-plan` sobre una Épica que sigue sin hijas antes de
 # bloquearla (DEVKIT-519). Dos: con uno solo, una caída pasajera la bloquearía.
 PLAN_INTENTOS="${DEVKIT_WATCH_PLAN_INTENTOS:-2}"
@@ -1809,6 +1815,41 @@ arrastrar_hijas() {  # arrastrar_hijas <n>
   done < <(jq -r '.[] | [.id, .clave] | @tsv' <<<"$epicas")
 }
 
+# --- Épica Hecha sin entrada de Documentación (DEVKIT-612) -------------------
+# task-close.sh lanza el agente `task-document` de una Épica una sola vez, y si
+# el contenedor se apaga con el agente a medias nada lo reintenta (DEVKIT-595).
+# Lo único que sobrevive es Notion: cada pasada busca las Épicas `Hecha` con la
+# relación Documentación vacía y sin agente que la esté escribiendo. Solo deja
+# la ALARMA, una por Épica y por vida del contenedor; no lanza nada.
+# `DOC_EPICA_GRACIA` cubre los segundos entre que task-close.sh pasa la Épica a
+# `Hecha` y el agente aparece en `--agentes-vivos`; `editado` tiene resolución
+# de un minuto.
+avisar_epicas_sin_documentar() {
+  local codigo=$CODE epicas candidatas vivos clave
+  [ -n "$codigo" ] || return 0
+  # Sin respuesta de Notion no se sabe qué Épicas tienen entrada: no se alarma.
+  if ! epicas=$("$NOTION_BIN" epicas-hechas "$codigo" 2>/dev/null) \
+     || ! candidatas=$(jq -r --argjson gracia "$DOC_EPICA_GRACIA" '
+          .[] | select((.documentacion | length) == 0
+                       and now - (.editado | sub("\\.[0-9]+"; "") | fromdateiso8601) >= $gracia)
+          | .clave' 2>/dev/null <<<"$epicas"); then
+    launched "doc-epica:sin-respuesta" && return 0
+    mark "doc-epica:sin-respuesta"
+    log "no pude leer las Épicas Hechas: sin revisar cuáles quedaron sin Documentación"
+    return 0
+  fi
+  unmark "doc-epica:sin-respuesta"
+  [ -n "$candidatas" ] || return 0
+  # Sin la lista de agentes vivos tampoco se sabe si alguien la está escribiendo.
+  vivos=$("$DEVKIT_RUN" --agentes-vivos 2>/dev/null) || return 0
+  while IFS= read -r clave; do
+    launched "doc-epica:$clave" && continue
+    awk -F'\t' -v c="$clave" '$2 == c && $3 == "task-document" { f = 1 } END { exit !f }' <<<"$vivos" && continue
+    mark "doc-epica:$clave"
+    log "ALARMA: $clave es una Épica Hecha sin entrada de Documentación y nadie la está escribiendo; corre devkit-run task-document $clave"
+  done <<<"$candidatas"
+}
+
 # La siguiente card de la cola del proyecto, en bash (DEVKIT-120). Sustituye
 # a chain_next/task-next.sh (DEVKIT-56): antes solo miraba las hermanas de
 # una Épica, y solo se llamaba al OK del revisor y al merge. cola.sh mira el
@@ -2342,6 +2383,8 @@ pasada() {
   # puede tener hijas nuevas en Backlog -DEVKIT-121- que arrastrar_hijas pasa
   # a Lista, así cola.sh ya las ve en esta misma vuelta.
   [ -z "$CODE" ] || arrastrar_hijas "$(date +%s)"
+  # Antes del corte por modo alto: solo escribe en watch.log (DEVKIT-612).
+  avisar_epicas_sin_documentar
   # Cada pasada sin nada en curso, la cola drena sola (DEVKIT-120): no hace
   # falta comprobar aquí si hay una card activa, esa guarda ya vive dentro de
   # cola.sh. Antes de la consulta a GitHub: si el proyecto no tiene nada que

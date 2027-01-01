@@ -92,6 +92,11 @@
 #                                             hijas), como lista JSON
 #                                             (arrastre de hijas de Backlog a
 #                                             Lista de `watch.sh`, DEVKIT-121)
+#   notion.sh epicas-hechas <código>          Épicas del proyecto en Hecha,
+#                                             normalizadas como
+#                                             `epicas-abiertas` (`watch.sh`
+#                                             busca las que no tienen
+#                                             Documentación, DEVKIT-612)
 #   notion.sh epicas-backlog <código>         Épicas del proyecto en Backlog,
 #                                             normalizadas (con id), como
 #                                             lista JSON (grupo 3 de
@@ -976,6 +981,19 @@ cmd_epicas_abiertas() {  # cmd_epicas_abiertas <código>
   jq -c --arg codigo "$codigo" "map($NORMALIZA)" <<<"$filas"
 }
 
+# Épicas en Hecha (DEVKIT-612): `watch.sh` mira en `documentacion` cuáles
+# quedaron sin su entrada consolidada.
+cmd_epicas_hechas() {  # cmd_epicas_hechas <código>
+  local codigo=$1 proy filas
+  proy=$(proyecto_id "$codigo") || return
+  [ -n "$proy" ] || { err "no hay proyecto con Código $codigo"; return 1; }
+  filas=$(query_all "$(db_id tareas)" "$(jq -nc --arg p "$proy" \
+    '{and: [{property: "Proyecto", relation: {contains: $p}},
+            {property: "Nivel", select: {equals: "Épica"}},
+            {property: "Estado", select: {equals: "Hecha"}}]}')") || return
+  jq -c --arg codigo "$codigo" "map($NORMALIZA)" <<<"$filas"
+}
+
 # Épicas en Backlog (DEVKIT-122, grupo 3 de `cola.sh`, sin bandera desde
 # DEVKIT-128): misma forma que `epicas-abiertas`, acotada a Backlog en vez
 # de Lista/En progreso.
@@ -1662,6 +1680,16 @@ $(epica epica-51 51 Lista)],\"has_more\":false}"
     '{"and":[{"property":"Proyecto","relation":{"contains":"proy-1"}},{"property":"Nivel","select":{"equals":"Épica"}},{"or":[{"property":"Estado","select":{"equals":"Lista"}},{"property":"Estado","select":{"equals":"En progreso"}}]}]}' \
     "$(grep 'dbtareas' "$tmp/llamadas" | tail -1 | cut -d' ' -f3- | jq -c .filter)"
 
+  # epicas-hechas (DEVKIT-612): `documentacion` vacía es «sin entrada».
+  resp POST__databases_dbtareas_query "{\"results\":[$(epica epica-52 52 Hecha),\
+$(epica epica-53 53 Hecha | jq -c '.properties["Documentación"] = {relation: [{id: "doc-1"}]}')],\"has_more\":false}"
+  check "epicas-hechas: Clave, Estado y cuántas entradas de Documentación" \
+    '[{"clave":"DEVKIT-52","estado":"Hecha","docs":0},{"clave":"DEVKIT-53","estado":"Hecha","docs":1}]' \
+    "$(env "${entorno[@]}" bash "$HERE/notion.sh" epicas-hechas DEVKIT | jq -c '[.[] | {clave, estado, docs: (.documentacion | length)}]')"
+  check "epicas-hechas: el filtro es Nivel Épica y Estado Hecha" \
+    '{"and":[{"property":"Proyecto","relation":{"contains":"proy-1"}},{"property":"Nivel","select":{"equals":"Épica"}},{"property":"Estado","select":{"equals":"Hecha"}}]}' \
+    "$(grep 'dbtareas' "$tmp/llamadas" | tail -1 | cut -d' ' -f3- | jq -c .filter)"
+
   # sueltas (DEVKIT-119): Tareas en Lista sin Padre, grupo 2 de `cola.sh`. El
   # filtro es un solo "and" de cuatro condiciones (sin "or" que anidar) y
   # Padre va por `is_empty`, no por una lista de valores a excluir.
@@ -1749,6 +1777,7 @@ case "${1:-}" in
   epicas) cmd_epicas "${2:?código}" ;;
   activas) cmd_activas "${2:?código}" ;;
   epicas-abiertas) cmd_epicas_abiertas "${2:?código}" ;;
+  epicas-hechas) cmd_epicas_hechas "${2:?código}" ;;
   epicas-backlog) cmd_epicas_backlog "${2:?código}" ;;
   sueltas-backlog) cmd_sueltas_backlog "${2:?código}" ;;
   --test) run_tests ;;
