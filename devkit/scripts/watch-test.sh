@@ -3244,6 +3244,70 @@ check_igual "espera: y reintenta en la pasada siguiente" 1 "$(avisos)"
 espera_limpiar; espera_pr "$(hace_horas 2)"; espera_pasada --pasada-n 2
 check_igual "espera: el bucle real avisa y alarma una vez en dos pasadas" "1 1" "$(avisos) $(alarmas)"
 
+# --- Épica Hecha sin entrada de Documentación (DEVKIT-612) -------------------
+# Pasada completa con devkit-run.sh real: los agentes vivos salen de un `ps`
+# doble (`$EPI/procesos`), como los ve el bucle.
+EPI=$(mktemp -d -p "$TMP")
+mkdir -p "$EPI/ws/.devkit"
+printf 'project = "DEVKIT"\n' >"$EPI/ws/.devkit/devkit.toml"
+cat >"$EPI/notion.sh" <<'FIN'
+#!/usr/bin/env bash
+[ ! -e "$EPI_DIR/notion-falla" ] || exit 1
+case "$1" in
+  epicas-hechas) cat "$EPI_DIR/hechas.json" ;;
+  *) echo '[]' ;;
+esac
+FIN
+printf '#!/usr/bin/env bash\ncat "$EPI_DIR/procesos" 2>/dev/null\nexit 0\n' >"$EPI/ps"
+chmod +x "$EPI/notion.sh" "$EPI/ps"
+
+epi_card() {  # epi_card <Clave> <hace cuánto, formato de date -d> [entradas, JSON]
+  jq -nc --arg c "$1" --arg e "$(date -u -d "$2" +%Y-%m-%dT%H:%M:00.000Z)" --argjson d "${3:-[]}" \
+    '{clave: $c, editado: $e, documentacion: $d}'
+}
+epi_hechas() { printf '[%s]\n' "$(join "$@")" >"$EPI/hechas.json"; }
+epi_limpiar() { rm -rf "$EPI/run" "$EPI/watch.log" "$EPI/procesos" "$EPI/notion-falla"; }
+epi_pasada() {  # epi_pasada [--hook...]; acumula en watch.log y deja el rc en EPI_RC
+  env -u GH_TOKEN EPI_DIR="$EPI" DEVKIT_RUN_DIR="$EPI/run" DEVKIT_WATCH_LOG="$EPI/watch.log" \
+    DEVKIT_WS="$EPI/ws" DEVKIT_NOTION_BIN="$EPI/notion.sh" DEVKIT_COLA_BIN=true \
+    DEVKIT_RUN_BIN="$HERE/devkit-run.sh" DEVKIT_PS_BIN="$EPI/ps" DEVKIT_COSTOS_LOG="$EPI/costos.log" \
+    bash "$WATCH" "${@:---pasada}" >>"$EPI/watch.log" 2>&1
+  EPI_RC=$?
+}
+epi_alarmas() { grep -c 'ALARMA: .* sin entrada de Documentación' "$EPI/watch.log" 2>/dev/null || true; }
+epi_agente() { printf '4242 bash devkit-run.sh --worker /%s %s /run/devkit/x.log opus high 40\n' "$1" "$2" >"$EPI/procesos"; }
+
+epi_limpiar; epi_hechas "$(epi_card DEVKIT-595 '12 hours ago')"; epi_pasada
+check_igual "épica sin doc: tras un reinicio, con RUN_DIR vacío, alarma" 1 "$(epi_alarmas)"
+check_igual "épica sin doc: la alarma trae la Clave y el comando" 1 \
+  "$(grep -c 'ALARMA: DEVKIT-595 es una Épica Hecha sin entrada de Documentación y nadie la está escribiendo; corre devkit-run task-document DEVKIT-595$' "$EPI/watch.log")"
+epi_pasada; epi_pasada --pasada-n 2
+check_igual "épica sin doc: las pasadas siguientes no la repiten" 1 "$(epi_alarmas)"
+
+epi_limpiar; epi_hechas "$(epi_card DEVKIT-580 '12 hours ago' '["doc-1"]')"; epi_pasada
+check_igual "épica sin doc: con entrada ligada, nada" 0 "$(epi_alarmas)"
+
+epi_limpiar; epi_hechas "$(epi_card DEVKIT-595 '12 hours ago')"; epi_agente task-document DEVKIT-595
+epi_pasada
+check_igual "épica sin doc: con su task-document vivo, nada" 0 "$(epi_alarmas)"
+rm "$EPI/procesos"; epi_pasada
+check_igual "épica sin doc: si ese agente muere sin escribir, alarma" 1 "$(epi_alarmas)"
+epi_limpiar; epi_agente task-document DEVKIT-580; epi_pasada
+check_igual "épica sin doc: el task-document de otra Épica no la tapa" 1 "$(epi_alarmas)"
+
+epi_limpiar; epi_hechas "$(epi_card DEVKIT-595 'now')"; epi_pasada
+check_igual "épica sin doc: recién cerrada, todavía no alarma" 0 "$(epi_alarmas)"
+DEVKIT_WATCH_DOC_EPICA_GRACIA=0 epi_pasada
+check_igual "épica sin doc: el margen es configurable" 1 "$(epi_alarmas)"
+
+epi_limpiar; epi_hechas "$(epi_card DEVKIT-595 '12 hours ago')" "$(epi_card DEVKIT-86 '30 days ago')"
+: >"$EPI/notion-falla"; epi_pasada --pasada-n 2
+check_igual "épica sin doc: sin Notion la pasada termina y no alarma" "0 0" "$EPI_RC $(epi_alarmas)"
+check_igual "épica sin doc: y lo dice una sola vez" 1 \
+  "$(grep -c 'no pude leer las Épicas Hechas' "$EPI/watch.log")"
+rm "$EPI/notion-falla"; epi_pasada
+check_igual "épica sin doc: cuando Notion vuelve, una alarma por Épica" 2 "$(epi_alarmas)"
+
 # --- Sesión de Claude caducada (DEVKIT-388) ----------------------------------
 # De punta a punta con el JSON que dejó task-start-40.log: devkit-run.sh,
 # task-begin.sh y watch.sh reales; dobles de `claude` y de Notion.
