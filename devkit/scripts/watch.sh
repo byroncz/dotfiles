@@ -15,6 +15,7 @@
 #   sin PR: la misma Épica tras DEVKIT_WATCH_PLAN_INTENTOS   -> task-block.sh
 #   sin PR: Tarea En progreso sin nadie encima (--varada)   -> task-start (retoma, DEVKIT-551)
 #   sin PR: la misma Tarea tras DEVKIT_WATCH_RETOMAR_INTENTOS -> task-block.sh
+#   sin PR: Épica Hecha sin entrada de Documentación        -> task-document
 #
 # PR marcado draft en GitHub                                -> nada (DEVKIT-250)
 # mergeable=CONFLICTING en GitHub (con main)                -> task-fix "mezcla origin/main..."
@@ -179,7 +180,10 @@
 # `devkit-espera` posterior a él dice que ya se avisó.
 #
 # Séptima alarma (DEVKIT-612): una Épica `Hecha` sin entrada de Documentación
-# que ningún agente está escribiendo. Ver `avisar_epicas_sin_documentar`.
+# que ningún agente está escribiendo. El bucle además relanza `task-document`
+# para escribirla (DEVKIT-613): uno por pasada y hasta
+# `DEVKIT_WATCH_CONSOLIDAR_INTENTOS` veces (2 por defecto) por Épica, con la
+# cuenta en `.devkit/consolidar.local`. Ver `avisar_epicas_sin_documentar`.
 #
 # Tope duro de tiempo (DEVKIT-185): a diferencia de SKILL_TIMEOUT, que solo
 # avisa, `DEVKIT_WATCH_SKILL_KILL` (3600s por defecto, 3x SKILL_TIMEOUT) sí
@@ -291,6 +295,10 @@ RETOMAR_ESPERA="${DEVKIT_WATCH_RETOMAR_ESPERA:-600}"
 # de git; con otro, `motivo_de_espera` vería el workspace sucio.
 RETOMAR_INTENTOS="${DEVKIT_WATCH_RETOMAR_INTENTOS:-2}"
 RETOMAS_FILE="${DEVKIT_WATCH_RETOMAS_FILE:-$WS/.devkit/retomas.local}"
+# Relanzamientos de `task-document` sobre una Épica Hecha sin entrada antes de
+# dejar de intentarlo (DEVKIT-613); la cuenta se guarda igual que la de retomas.
+CONSOLIDAR_INTENTOS="${DEVKIT_WATCH_CONSOLIDAR_INTENTOS:-2}"
+CONSOLIDAR_FILE="${DEVKIT_WATCH_CONSOLIDAR_FILE:-$WS/.devkit/consolidar.local}"
 # Cierre y bloqueo en bash (DEVKIT-55). MERGED_INTERVAL es el tick del bucle de
 # PRs mergeados: una consulta liviana a GitHub (una lista de PRs) cada 30 s
 # cabe de sobra en el límite de 5000 peticiones por hora del token.
@@ -1408,40 +1416,42 @@ olvidar_varadas() { rm -f "$RUN_DIR"/varada-*; }
 # tiene que entrar a hacer `/login`.
 olvidar_retomas() { rm -f "$RETOMAS_FILE"; }
 
-retomas_de() {  # retomas_de <Clave>
+# Las cuatro funciones que siguen reciben el archivo: las usan también los
+# relanzamientos de `task-document` (DEVKIT-613).
+cuenta_de() {  # cuenta_de <archivo> <Clave>
   local n=""
-  [ ! -f "$RETOMAS_FILE" ] \
-    || n=$(awk -F'\t' -v c="$1" '$1 == c && $2 ~ /^[0-9]+$/ {n = $2} END {print n + 0}' "$RETOMAS_FILE")
+  [ ! -f "$1" ] \
+    || n=$(awk -F'\t' -v c="$2" '$1 == c && $2 ~ /^[0-9]+$/ {n = $2} END {print n + 0}' "$1")
   printf '%s\n' "${n:-0}"
 }
 
 # Reemplaza el archivo entero con `mv` y lo fuerza a disco: un apagado brusco
 # deja la cuenta anterior o la nueva, no un archivo a medias.
-reescribir_retomas() {  # reescribir_retomas <contenido>
-  local tmp="$RETOMAS_FILE.tmp.local"
-  [ -n "$1" ] || { rm -f "$RETOMAS_FILE"; return; }
-  mkdir -p "$(dirname "$RETOMAS_FILE")" && printf '%s\n' "$1" >"$tmp" || return 1
+reescribir_cuentas() {  # reescribir_cuentas <archivo> <contenido>
+  local tmp="$1.tmp.local"
+  [ -n "$2" ] || { rm -f "$1"; return; }
+  mkdir -p "$(dirname "$1")" && printf '%s\n' "$2" >"$tmp" || return 1
   sync "$tmp" 2>/dev/null
-  mv -f "$tmp" "$RETOMAS_FILE" || return 1
-  sync "$(dirname "$RETOMAS_FILE")" 2>/dev/null
+  mv -f "$tmp" "$1" || return 1
+  sync "$(dirname "$1")" 2>/dev/null
   return 0
 }
 
-guardar_retomas() {  # guardar_retomas <Clave> <n>; con 0 borra la card
+guardar_cuenta() {  # guardar_cuenta <archivo> <Clave> <n>; con 0 borra la card
   local resto=""
-  [ ! -f "$RETOMAS_FILE" ] || resto=$(awk -F'\t' -v c="$1" '$1 != c' "$RETOMAS_FILE") || return 1
-  [ "$2" -eq 0 ] || resto+="${resto:+$'\n'}$1"$'\t'"$2"
-  reescribir_retomas "$resto"
+  [ ! -f "$1" ] || resto=$(awk -F'\t' -v c="$2" '$1 != c' "$1") || return 1
+  [ "$3" -eq 0 ] || resto+="${resto:+$'\n'}$2"$'\t'"$3"
+  reescribir_cuentas "$1" "$resto"
 }
 
-# Deja solo las cards que la pregunta todavía nombra, `varada` u `ocupada`.
-podar_retomas() {  # podar_retomas <salida de cards_varadas>
+# Deja solo las cards que <filas> todavía nombra, en líneas `algo<TAB>Clave`.
+podar_cuentas() {  # podar_cuentas <archivo> <filas>
   local clave n quedan=""
-  [ -f "$RETOMAS_FILE" ] || return 0
+  [ -f "$1" ] || return 0
   while IFS=$'\t' read -r clave n; do
-    ! grep -q $'\t'"$clave\$" <<<"$1" || quedan+="${quedan:+$'\n'}$clave"$'\t'"$n"
-  done <"$RETOMAS_FILE"
-  reescribir_retomas "$quedan"
+    ! grep -q $'\t'"$clave\$" <<<"$2" || quedan+="${quedan:+$'\n'}$clave"$'\t'"$n"
+  done <"$1"
+  reescribir_cuentas "$1" "$quedan"
 }
 
 # La card agotó sus retomas. Si task-block.sh falla, la cuenta y la espera
@@ -1460,7 +1470,7 @@ bloquear_varada() {  # bloquear_varada <n> <Clave> <retomas>
     return
   fi
   rm -f "$RUN_DIR/varada-$clave"
-  guardar_retomas "$clave" 0
+  guardar_cuenta "$RETOMAS_FILE" "$clave" 0
   log "ALARMA: cola-$n: $clave sigue varada tras $intentos retomas; bloqueada"
 }
 
@@ -1480,7 +1490,7 @@ retomar_varada() {  # retomar_varada <n>
     RETOMAR_INTENTOS=2
   fi
   filas=$(cards_varadas 2>/dev/null) || return 1
-  podar_retomas "$filas"
+  podar_cuentas "$RETOMAS_FILE" "$filas"
   ahora=$(date +%s)
   while IFS=$'\t' read -r estado clave; do
     [ "$estado" = varada ] || continue
@@ -1498,7 +1508,7 @@ retomar_varada() {  # retomar_varada <n>
     [[ $vistas == *" ${marca##*/varada-} "* ]] || rm -f "$marca"
   done
   [ -n "$lista" ] || return 1
-  intentos=$(retomas_de "$lista")
+  intentos=$(cuenta_de "$RETOMAS_FILE" "$lista")
   if [ "$intentos" -ge "$RETOMAR_INTENTOS" ]; then
     # Bloquear no necesita el workspace limpio, pero sí que nadie más corra.
     if otros=$("$DEVKIT_RUN" --otros-agentes 2>&1); then
@@ -1517,13 +1527,13 @@ retomar_varada() {  # retomar_varada <n>
   rm -f "$RUN_DIR/varada-$lista"
   # La retoma se anota antes de lanzar: un apagado a mitad no la pierde. Sin
   # poder anotarla no se lanza, o el tope no regiría.
-  if ! guardar_retomas "$lista" $((intentos + 1)); then
+  if ! guardar_cuenta "$RETOMAS_FILE" "$lista" $((intentos + 1)); then
     log "ALARMA: cola-$n: no se pudo anotar la retoma de $lista en $RETOMAS_FILE; no se retoma"
     return 0
   fi
   lanzar_de_cola "$n" task-start "$lista" "retomada la card varada"
   case $? in
-    65|69|71) guardar_retomas "$lista" "$intentos" ;;
+    65|69|71) guardar_cuenta "$RETOMAS_FILE" "$lista" "$intentos" ;;
     *) log "cola-$n: retoma $((intentos + 1)) de $RETOMAR_INTENTOS de $lista" ;;
   esac
   return 0
@@ -1815,39 +1825,92 @@ arrastrar_hijas() {  # arrastrar_hijas <n>
   done < <(jq -r '.[] | [.id, .clave] | @tsv' <<<"$epicas")
 }
 
-# --- Épica Hecha sin entrada de Documentación (DEVKIT-612) -------------------
+# --- Épica Hecha sin entrada de Documentación (DEVKIT-612, DEVKIT-613) -------
 # task-close.sh lanza el agente `task-document` de una Épica una sola vez, y si
-# el contenedor se apaga con el agente a medias nada lo reintenta (DEVKIT-595).
+# el contenedor se apaga con el agente a medias no escribe nada (DEVKIT-595).
 # Lo único que sobrevive es Notion: cada pasada busca las Épicas `Hecha` con la
-# relación Documentación vacía y sin agente que la esté escribiendo. Solo deja
-# la ALARMA, una por Épica y por vida del contenedor; no lanza nada.
+# relación Documentación vacía y sin agente que la esté escribiendo, deja la
+# ALARMA, una por Épica y por vida del contenedor, y relanza `task-document`.
+# Lanza uno por pasada y ninguno mientras haya otro `task-document` vivo: varios
+# se encolan sobre `skill.lock` y frenan el resto del ciclo. En pausa sí lanza,
+# como el cierre de un PR mergeado; en alto y sin sesión, no.
+# Tras `CONSOLIDAR_INTENTOS` relanzamientos sin entrada deja de intentarlo. La
+# cuenta está en `$CONSOLIDAR_FILE`, que sobrevive a un reinicio, y se olvida
+# cuando la Épica ya tiene su entrada.
 # `DOC_EPICA_GRACIA` cubre los segundos entre que task-close.sh pasa la Épica a
 # `Hecha` y el agente aparece en `--agentes-vivos`; `editado` tiene resolución
 # de un minuto.
+
+# La cuenta se anota antes de lanzar: un apagado a mitad no la pierde. Sin
+# poder anotarla no se lanza, o el tope no regiría. No cuenta lo que
+# `devkit-run` cortó antes de correr (65, 69 y 71).
+relanzar_documentacion() {  # relanzar_documentacion <Clave> <relanzamientos previos>
+  local clave=$1 previos=$2 n=$(($2 + 1)) logf="$RUN_DIR/consolidar-$1.log" rc
+  if ! guardar_cuenta "$CONSOLIDAR_FILE" "$clave" "$n"; then
+    log "ALARMA: no se pudo anotar el relanzamiento de $clave en $CONSOLIDAR_FILE; no se relanza"
+    return
+  fi
+  DEVKIT_ORIGEN=bucle "$DEVKIT_RUN" task-document "$clave" >"$logf" 2>&1 </dev/null 3<&-
+  rc=$?
+  case "$rc" in
+    0) log "doc-epica $clave: relanzado task-document (intento $n de $CONSOLIDAR_INTENTOS)" ;;
+    65|69|71)
+      guardar_cuenta "$CONSOLIDAR_FILE" "$clave" "$previos"
+      launched "doc-epica-fallo:$clave:$rc" && return
+      mark "doc-epica-fallo:$clave:$rc"
+      log "ALARMA: no pude relanzar task-document de $clave (rc=$rc), no cuenta como intento; ver $logf" ;;
+    *) log "ALARMA: el relanzamiento $n de $CONSOLIDAR_INTENTOS de task-document de $clave falló (rc=$rc); ver $logf" ;;
+  esac
+}
+
 avisar_epicas_sin_documentar() {
-  local codigo=$CODE epicas candidatas vivos clave
+  local codigo=$CODE epicas filas vivos vencida clave intentos libre=si
   [ -n "$codigo" ] || return 0
-  # Sin respuesta de Notion no se sabe qué Épicas tienen entrada: no se alarma.
+  if [[ ! $CONSOLIDAR_INTENTOS =~ ^[0-9]{1,9}$ ]]; then
+    log "DEVKIT_WATCH_CONSOLIDAR_INTENTOS='$CONSOLIDAR_INTENTOS' no es un número entero; se ignora y rigen 2"
+    CONSOLIDAR_INTENTOS=2
+  fi
+  # Sin respuesta de Notion no se sabe qué Épicas tienen entrada: no se alarma ni
+  # se toca la cuenta. `filas` es `<pasó el margen: si|no><TAB>Clave` por cada
+  # Épica sin entrada.
   if ! epicas=$("$NOTION_BIN" epicas-hechas "$codigo" 2>/dev/null) \
-     || ! candidatas=$(jq -r --argjson gracia "$DOC_EPICA_GRACIA" '
-          .[] | select((.documentacion | length) == 0
-                       and now - (.editado | sub("\\.[0-9]+"; "") | fromdateiso8601) >= $gracia)
-          | .clave' 2>/dev/null <<<"$epicas"); then
+     || ! jq -es 'length == 1 and (.[0] | type == "array")' >/dev/null 2>&1 <<<"$epicas" \
+     || ! filas=$(jq -r --argjson gracia "$DOC_EPICA_GRACIA" '
+          .[] | select((.documentacion | length) == 0)
+          | [(if now - (.editado | sub("\\.[0-9]+"; "") | fromdateiso8601) >= $gracia
+              then "si" else "no" end), .clave] | @tsv' 2>/dev/null <<<"$epicas"); then
     launched "doc-epica:sin-respuesta" && return 0
     mark "doc-epica:sin-respuesta"
     log "no pude leer las Épicas Hechas: sin revisar cuáles quedaron sin Documentación"
     return 0
   fi
   unmark "doc-epica:sin-respuesta"
-  [ -n "$candidatas" ] || return 0
+  podar_cuentas "$CONSOLIDAR_FILE" "$filas"
+  grep -q '^si' <<<"$filas" || return 0
   # Sin la lista de agentes vivos tampoco se sabe si alguien la está escribiendo.
   vivos=$("$DEVKIT_RUN" --agentes-vivos 2>/dev/null) || return 0
-  while IFS= read -r clave; do
-    launched "doc-epica:$clave" && continue
+  if [ "$(modo_actual)" = alto ] || [ -f "$SESION_FILE" ] \
+     || awk -F'\t' '$3 == "task-document" { f = 1 } END { exit !f }' <<<"$vivos"; then
+    libre=no
+  fi
+  while IFS=$'\t' read -r -u 3 vencida clave; do
+    [ "$vencida" = si ] || continue
     awk -F'\t' -v c="$clave" '$2 == c && $3 == "task-document" { f = 1 } END { exit !f }' <<<"$vivos" && continue
-    mark "doc-epica:$clave"
-    log "ALARMA: $clave es una Épica Hecha sin entrada de Documentación y nadie la está escribiendo; corre devkit-run task-document $clave"
-  done <<<"$candidatas"
+    intentos=$(cuenta_de "$CONSOLIDAR_FILE" "$clave")
+    if [ "$intentos" -ge "$CONSOLIDAR_INTENTOS" ]; then
+      launched "doc-epica-tope:$clave" && continue
+      mark "doc-epica-tope:$clave"
+      log "ALARMA: $clave es una Épica Hecha sin entrada de Documentación y se agotó el tope de $CONSOLIDAR_INTENTOS relanzamientos de task-document; corre devkit-run task-document $clave"
+      continue
+    fi
+    if ! launched "doc-epica:$clave"; then
+      mark "doc-epica:$clave"
+      log "ALARMA: $clave es una Épica Hecha sin entrada de Documentación y nadie la está escribiendo; el bucle relanza task-document"
+    fi
+    [ "$libre" = si ] || continue
+    relanzar_documentacion "$clave" "$intentos"
+    libre=no
+  done 3<<<"$filas"
 }
 
 # La siguiente card de la cola del proyecto, en bash (DEVKIT-120). Sustituye
@@ -2383,7 +2446,7 @@ pasada() {
   # puede tener hijas nuevas en Backlog -DEVKIT-121- que arrastrar_hijas pasa
   # a Lista, así cola.sh ya las ve en esta misma vuelta.
   [ -z "$CODE" ] || arrastrar_hijas "$(date +%s)"
-  # Antes del corte por modo alto: solo escribe en watch.log (DEVKIT-612).
+  # Antes del corte por modo alto: ahí solo escribe la ALARMA (DEVKIT-612).
   avisar_epicas_sin_documentar
   # Cada pasada sin nada en curso, la cola drena sola (DEVKIT-120): no hace
   # falta comprobar aquí si hay una card activa, esa guarda ya vive dentro de

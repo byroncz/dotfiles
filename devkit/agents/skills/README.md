@@ -16,7 +16,7 @@ con `claude -p "/nombre argumentos"`.
 | `task-submit` | En progreso → Revisión automática | Agente |
 | `pr-review` | Revisión automática → Lista para merge, o se queda. → Bloqueada si un criterio quedó en `No verificado (permisos)` y no hay nada más que corregir (DEVKIT-471) | `watch.sh` (headless) o humano |
 | `task-fix` | Revisión automática o Lista para merge → Revisión automática. Con `mergeable=CONFLICTING` (PR en conflicto con `main`, DEVKIT-262), mezcla `origin/main` con un commit de merge antes que cualquier otro hallazgo | `watch.sh` (headless) o humano |
-| `task-document` | Entrada "decisión" (PR marcado `Tipo: decisión`) o entrada consolidada de una Épica cerrada; no cambia el Estado. La entrada "cambio" ordinaria la escribe `task-document.sh`, sin agente | `watch.sh` si el PR trae la marca; `task-close.sh` para una Épica, o para un PR con la marca que se cerró sin entrada |
+| `task-document` | Entrada "decisión" (PR marcado `Tipo: decisión`) o entrada consolidada de una Épica cerrada; no cambia el Estado. La entrada "cambio" ordinaria la escribe `task-document.sh`, sin agente | `watch.sh` si el PR trae la marca, y para la entrada consolidada de una Épica `Hecha` que sigue sin ella, hasta `DEVKIT_WATCH_CONSOLIDAR_INTENTOS` veces (2, DEVKIT-613); `task-close.sh` para una Épica, o para un PR con la marca que se cerró sin entrada |
 | `project-status` | Estado del proyecto y siguiente card libre | Humano o agente |
 | `template-update` | Sube la versión del template y pone al día `AGENTS.md` | Agente |
 | `template-propagate` | PR de actualización en cada proyecto | Agente, desde DEVKIT |
