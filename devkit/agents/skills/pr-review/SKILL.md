@@ -272,10 +272,10 @@ qué destruye- es `No verificado (humano)`.
    el veredicto, el script no publica nada y sale con 1: si el criterio falla,
    usa `CAMBIOS` y añade su hallazgo; si no, corrige la fila.
    Con alguna fila `No verificado (permisos)` el script nunca deja un `OK`:
-   publica el informe como `CAMBIOS` y, si no hay ningún `Falla` ni hallazgo
-   `alta` o `media` (un `Falla` sin hallazgo ya se rechazó arriba), bloquea la card con los comandos pendientes para el
-   humano (`task-block.sh`), porque `task-fix` no puede abrir un permiso. No
-   la bloquees ni comentes tú. Ese resultado es correcto: no reescribas la
+   publica el informe como `CAMBIOS` y, si no hay ningún hallazgo `alta` o
+   `media`, bloquea la card con los comandos pendientes para el humano
+   (`task-block.sh`), porque `task-fix` no puede abrir un permiso. No la
+   bloquees ni comentes tú. Ese resultado es correcto: no reescribas la
    fila como `(humano)` para evitarlo.
 5. Responde con una línea: PR, veredicto que dejó el script y número de
    hallazgos.
