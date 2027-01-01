@@ -271,6 +271,6 @@ Notion, proyecto `DEVKIT`. Resumen de este README, para quien no tiene el
 repo a mano: entrada
 ["Stack y comandos del devkit"](https://app.notion.com/p/3d427957d23d81c48debd29c70f68bcd).
 
-Este README se genera con `devkit/scripts/gen-readme.sh` y solo cambia en la
-card de release de cada versión; ninguna card ordinaria lo edita (regla
-completa en [`AGENTS.md`](AGENTS.md)).
+Este README se genera con `devkit/scripts/gen-readme.sh`, nunca a mano: la
+card que cambia una de sus fuentes lo regenera en el mismo PR, y el CI lo
+comprueba (regla completa en [`AGENTS.md`](AGENTS.md)).
