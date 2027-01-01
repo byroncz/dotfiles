@@ -18,6 +18,16 @@ codeload.github.com
 ghcr.io
 *.ghcr.io
 
+# Logs de CI, job por job (DEVKIT-390). La API de GitHub redirige el log de un
+# job a una de estas cuentas de Azure, y `gh run view --log` va ahí cuando el
+# zip del run no lo trae. Los tres patrones cubren exactamente las cuentas
+# que GitHub publica (`gh api meta`, `.domains.actions_inbound`): 0-19, 30-49 y
+# 100-199. No abrir `*.blob.core.windows.net` ni `productionresultssa*`: esos
+# nombres los registra cualquiera y serían una salida de datos.
+productionresultssa[0-9].blob.core.windows.net
+productionresultssa[134][0-9].blob.core.windows.net
+productionresultssa1[0-9][0-9].blob.core.windows.net
+
 # Notion (MCP alojado y API)
 mcp.notion.com
 api.notion.com
