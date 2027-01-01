@@ -6,6 +6,7 @@
 #
 # Pasa si el instalador sale con 0, y el `.env` del proyecto de prueba y el
 # `VERSION` del template instalado dicen la última etiqueta sin la `v`.
+# Esa versión sale en una línea `nota `, que `autopruebas.sh` deja en el log de CI.
 #
 # Reintenta mientras la versión que leyó el instalador no sea la última
 # etiqueta: `raw.githubusercontent.com` guarda `VERSION` cinco minutos, y entre
@@ -61,7 +62,7 @@ while :; do
   instalar
   [ -n "$ultima" ] && [ "$leida" = "$ultima" ] && break
   [ "$SECONDS" -lt "$limite" ] || break
-  printf 'INFO el instalador leyó "%s" y la última etiqueta es "%s"; reintento en %s s\n' \
+  printf 'nota el instalador leyó "%s" y la última etiqueta es "%s"; reintento en %s s\n' \
     "$leida" "$ultima" "$pausa"
   sleep "$pausa"
 done
@@ -75,7 +76,7 @@ check ".env dice DEVKIT_VERSION=$ultima" "$ultima" "$env_version"
 check "el VERSION del template instalado dice $ultima" "$ultima" "$template_version"
 check "no escribe en ~/.devkit" no "$([ -e "$tmp/home/.devkit" ] && echo si || echo no)"
 
-printf 'INFO última etiqueta v%s; instalado: DEVKIT_VERSION=%s, VERSION del template %s\n' \
+printf 'nota última etiqueta v%s; instalado: DEVKIT_VERSION=%s, VERSION del template %s\n' \
   "$ultima" "$env_version" "$template_version"
 [ "$fail" -eq 0 ] || sed 's/^/instalador: /' "$tmp/out"
 exit "$fail"
