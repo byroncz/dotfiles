@@ -191,7 +191,7 @@ variable "region_sondeo" {
 }
 
 variable "cron_sondeo" {
-  description = "Cada cuánto Cloud Scheduler lanza la pasada, en formato cron."
+  description = "Cada cuánto Cloud Scheduler lanza la pasada, en formato cron, mientras el job no esté pausado (ver README)."
   type        = string
   default     = "*/10 * * * *"
 }

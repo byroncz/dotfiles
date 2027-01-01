@@ -12,7 +12,9 @@ on:
     # Cada 5 minutos, el mínimo de GitHub. Sin el minuto 0: a las horas en punto
     # los cron se retrasan más.
     - cron: '3-59/5 * * * *'
-  push: # solo adelanta el reloj tras un merge
+  # Tras un merge. Con el sondeo de GCP pausado (infra/gcp/README.md) es lo único
+  # que enciende la VM por sí solo: el cron de arriba no se cuenta.
+  push:
     branches: [main]
   workflow_dispatch:
 

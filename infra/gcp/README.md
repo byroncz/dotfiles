@@ -6,9 +6,10 @@ regla de firewall para IAP y una VM Spot ARM64 (`c4a-standard-2`, Debian 13, dis
 Claude y la cuenta de servicio de la VM, que solo alcanza ese bucket. También
 declara lo que [enciende la VM cuando hay
 trabajo](#el-vigilante-que-la-enciende): un sondeo de Cloud Scheduler que lanza
-un job de Cloud Run cada 10 minutos, y la identidad con la que GitHub la
-enciende tras un merge. Los valores están en `variables.tf`; por defecto
-describen el proyecto `devkit-dcz`.
+un job de Cloud Run, y la identidad con la que GitHub la enciende tras un merge.
+En `devkit-dcz` el sondeo [está pausado a propósito](#pausar-y-reanudar-el-sondeo):
+lo único que la enciende solo es un `push` a `main`. Los valores están en
+`variables.tf`; por defecto describen el proyecto `devkit-dcz`.
 
 Los comandos se corren en Cloud Shell (trae `terraform` y `gcloud`), desde
 `infra/gcp/`. Antes de cualquier `plan`, `apply` o `destroy`, define estas tres
@@ -69,6 +70,9 @@ Puede haber otros, así que decide el `plan`. Antes de aplicar, corre `terraform
 plan`: si propone reemplazar la instancia (`must be replaced`), no apliques y
 sigue [Recrear la VM](#recrear-la-vm).
 
+Además, **un `apply` reanuda el sondeo pausado**: si estaba pausado, [vuelve a
+pausarlo](#pausar-y-reanudar-el-sondeo) al terminar.
+
 ## Recrear la VM
 
 Con este procedimiento se recreó `devkit-dcz` el 2026-12-29, salvo el respaldo
@@ -101,7 +105,10 @@ VM='--project=devkit-dcz --zone=northamerica-south1-a'
 ### 1. Comprobar
 
 ```sh
-# ¿Corre el sondeo? Busca una ejecución de los últimos 10 minutos (hora UTC).
+# ¿El sondeo está PAUSED o ENABLED? Anótalo: al terminar lo dejas igual.
+gcloud scheduler jobs describe devkit-sondeo --project=devkit-dcz \
+  --location=us-south1 --format='value(state)'
+# Solo si está ENABLED: busca una ejecución de los últimos 10 minutos (hora UTC).
 date -u
 gcloud run jobs executions list --job=devkit-pasada \
   --project=devkit-dcz --region=northamerica-south1 \
@@ -111,10 +118,10 @@ gcloud beta compute advice capacity-history $VM --machine-type=c4a-standard-2 \
   --provisioning-model=SPOT --types=PREEMPTION,PRICE
 ```
 
-Si `capacity-history` falla, no sigas. Un sondeo sin ejecuciones recientes, en
-cambio, no detiene el procedimiento, ni hacia Spot ni de vuelta a estándar.
-Mientras siga así, una Spot expulsada no vuelve hasta el siguiente merge o un
-encendido a mano.
+Si `capacity-history` falla, no sigas. Un sondeo pausado o sin ejecuciones
+recientes, en cambio, no detiene el procedimiento, ni hacia Spot ni de vuelta a
+estándar. Mientras siga así, una Spot expulsada no vuelve hasta el siguiente
+merge o un encendido a mano.
 
 Ten a mano el token de Bitwarden y [desactiva el
 vigilante](#desactivarlo-y-reactivarlo) por los dos caminos; si no llegas al
@@ -241,13 +248,14 @@ precios](https://cloud.google.com/compute/disks-image-pricing).
 
 #### Si abandonas antes del `apply`
 
-Reactiva el vigilante por los dos caminos, en Cloud Shell:
+Reactiva el workflow, en Cloud Shell:
 
 ```sh
-gcloud scheduler jobs resume devkit-sondeo --project=devkit-dcz \
-  --location=us-south1
 gh workflow enable encender-vm -R byroncz/dotfiles
 ```
+
+El sondeo queda como estaba: solo si en el paso 1 decía `ENABLED`,
+[reanúdalo](#pausar-y-reanudar-el-sondeo).
 
 Si la VM quedó detenida,
 [enciéndela](#ciclo-de-ahorro-apagar-y-encender). En la VM:
@@ -293,8 +301,8 @@ Plan: 3 to add, 1 to change, 3 to destroy.
 
 Con la instancia se borran sus dos permisos, el del workflow (`arrancar_vm`) y
 el de la pasada (`pasada_arrancar_vm`), y se vuelven a dar. El cambio del sondeo
-sale de la pausa del paso 1: **`terraform apply` reanuda un sondeo pausado**,
-porque el Terraform no declara `paused`.
+sale de que está pausado: **`terraform apply` reanuda un sondeo pausado**, porque
+el Terraform no declara `paused`.
 
 **Si dice otra cosa, no apliques.** Si coincide, aplica y vuelve a pausarlo:
 
@@ -403,9 +411,10 @@ gcloud compute instances describe devkit $VM \
 gcloud compute disks describe devkit $VM --format='value(sizeGb)'   # 15
 gcloud compute instances get-iam-policy devkit $VM \
   --format='value(bindings.role)'   # projects/devkit-dcz/roles/devkitArrancarVm
-# Reactiva el vigilante por los dos caminos
-gcloud scheduler jobs resume devkit-sondeo --project=devkit-dcz \
-  --location=us-south1
+# El sondeo queda como en el paso 1. Si decía ENABLED, reanúdalo (ver abajo)
+gcloud scheduler jobs describe devkit-sondeo --project=devkit-dcz \
+  --location=us-south1 --format='value(state)'
+# Prueba la pasada y reactiva el workflow
 gcloud run jobs execute devkit-pasada --project=devkit-dcz \
   --region=northamerica-south1 --wait   # sin error: la pasada puede leer la VM
 gh workflow enable encender-vm -R byroncz/dotfiles
@@ -418,6 +427,9 @@ docker exec devkit-devkit git config --global user.name   # tu identidad
 docker exec devkit-devkit git -C /workspace status -sb    # tu rama y tus cambios
 docker exec devkit-devkit ls /home/dev/.claude/projects/-workspace/memory   # MEMORY.md
 ```
+
+Si en el paso 1 el sondeo decía `ENABLED`,
+[reanúdalo](#pausar-y-reanudar-el-sondeo).
 
 Si falta un archivo, sácalo de la instantánea: `gcloud compute disks create
 rescate $VM --type=hyperdisk-balanced --source-snapshot=devkit-antes-de-recrear`,
@@ -602,7 +614,8 @@ gcloud compute ssh devkit --project=devkit-dcz \
 
 Apagada, la VM no cobra cómputo; el disco sigue cobrando y conserva todo. Si la
 apagas a mano con trabajo pendiente, el [vigilante](#el-vigilante-que-la-enciende)
-la vuelve a encender en minutos. Antes,
+puede volver a encenderla: en minutos si el sondeo está activo, o con el siguiente
+merge si está [pausado](#pausar-y-reanudar-el-sondeo). Antes,
 [desactívalo](#desactivarlo-y-reactivarlo) por los dos caminos:
 
 ```sh
@@ -623,13 +636,14 @@ gcloud compute instances start devkit --project=devkit-dcz \
   --zone=northamerica-south1-a
 ```
 
-Cuando quieras que vuelva a encenderse sola, reactiva los dos:
+Cuando quieras que vuelva a encenderse tras un merge, reactiva el workflow:
 
 ```sh
-gcloud scheduler jobs resume devkit-sondeo --project=devkit-dcz \
-  --location=us-south1
 gh workflow enable encender-vm -R byroncz/dotfiles
 ```
+
+El sondeo se reanuda aparte, solo si quieres que [revise cada 10
+minutos](#pausar-y-reanudar-el-sondeo).
 
 Para encenderla no hace falta nada más. En cada encendido, el script de arranque
 (`startup.sh`) repasa esto, en orden. Lo que ya está instalado no se vuelve a
@@ -776,22 +790,24 @@ echo DEVKIT_APAGADO_LECTURAS=3 | sudo tee -a /etc/default/devkit-apagado
 ### Quién la vuelve a encender
 
 El vigilante no interpreta eventos: pregunta si hay trabajo. Por eso una sola
-pregunta cubre todos los casos. La hace el [sondeo](#el-vigilante-que-la-enciende)
-cada 10 minutos, y cada `push` a `main` la adelanta: tras un merge la VM
-enciende en alrededor de 1 minuto; en los demás casos, en la siguiente pasada del
-sondeo.
+pregunta cubre todos los casos. Lo que cambia es cuándo se hace: cada `push` a
+`main` la hace (tras un merge la VM enciende en alrededor de 1 minuto) y el
+[sondeo](#pausar-y-reanudar-el-sondeo), solo si está activo, cada 10 minutos. Con
+el sondeo pausado, lo que no trae un `push` espera al siguiente merge o a que la
+[enciendas a mano](#ciclo-de-ahorro-apagar-y-encender).
 
-| Qué pasa con la VM apagada | ¿La enciende? | Qué ve el vigilante |
-|---|---|---|
-| Se mergea un PR y queda trabajo | Sí | El PR mergeado sin cerrar (últimas 48 h) o una card en cola. |
-| Mueves una Tarea a `Lista` | Sí | Una card en cola. |
-| Apruebas o comentas un PR que esperaba | Sí | Al aprobar, auto-merge lo mergea y queda por cerrar; al comentar, queda por corregir. |
-| Desbloqueas una card | Sí | La card en cola (`Lista`) o en vuelo (`En progreso`). |
-| Hay que arrastrar una hija de `Backlog` a `Lista` | Sí | La hija en cola. |
-| Google expulsa una Spot VM a mitad de trabajo | Sí | La card en vuelo. |
+| Qué pasa con la VM apagada | Sondeo activo | Sondeo pausado | Qué ve el vigilante |
+|---|---|---|---|
+| Se mergea un PR y queda trabajo | La enciende | La enciende | El PR mergeado sin cerrar (últimas 48 h) o una card en cola. |
+| Apruebas un PR que esperaba | La enciende | La enciende, al mergearse | Auto-merge lo mergea y queda por cerrar. |
+| Comentas un PR que esperaba | La enciende | No | El PR por corregir. |
+| Mueves una Tarea a `Lista` | La enciende | No | Una card en cola. |
+| Desbloqueas una card | La enciende | No | La card en cola (`Lista`) o en vuelo (`En progreso`). |
+| Hay que arrastrar una hija de `Backlog` a `Lista` | La enciende | No | La hija en cola. |
+| Google expulsa una Spot VM a mitad de trabajo | La enciende | No | La card en vuelo. |
 
 - El comentario que cuenta es el del **PR en GitHub**. Un comentario en la card
-  de Notion no enciende la VM.
+  de Notion no cuenta como trabajo.
 - Con la VM encendida, el bucle [retoma solo la card que quedó `En
   progreso`](#la-card-que-quedó-en-progreso), también la que cortó una expulsión
   de Spot.
@@ -807,12 +823,12 @@ capacidad. Con lo que declara `main.tf`:
 - El aviso previo es de 120 segundos. Nada en la VM reacciona todavía a él: no
   cuentes con ese plazo para guardar trabajo.
 
-La enciende el [sondeo](#el-vigilante-que-la-enciende), en su siguiente pasada
-(como mucho 10 minutos después), si hay trabajo. Sin trabajo sigue apagada hasta
-que llegue. Si la zona no tiene capacidad Spot, el arranque falla, la ejecución
-del job queda fallida y la siguiente pasada lo reintenta. Con el vigilante
-desactivado o fallando, [enciéndela a
-mano](#ciclo-de-ahorro-apagar-y-encender).
+Con el [sondeo](#pausar-y-reanudar-el-sondeo) activo, la enciende su siguiente
+pasada (como mucho 10 minutos después), si hay trabajo. Con él pausado, sigue
+apagada hasta el siguiente merge. Si la zona no tiene capacidad Spot, el arranque
+falla, la ejecución queda fallida y lo reintenta la siguiente pasada o el
+siguiente merge. Para no esperar, o con el vigilante desactivado o fallando,
+[enciéndela a mano](#ciclo-de-ahorro-apagar-y-encender).
 
 #### La card que quedó `En progreso`
 
@@ -862,8 +878,8 @@ sección es el del sentido contrario (`STANDARD` a `SPOT`), donde esta variable
 fuerza el reemplazo. La vuelta no se ha medido: se espera lo mismo al revés.
 Cambia esto:
 
-- Paso 1: salta `capacity-history`, que solo mide expulsiones de Spot. Mira
-  igual si el sondeo corre; sin ejecuciones recientes tampoco te detienes.
+- Paso 1: salta `capacity-history`, que solo mide expulsiones de Spot. Anota
+  igual el estado del sondeo; pausado tampoco te detienes.
 - Paso 2: si aún existe la instantánea `devkit-antes-de-recrear` de una vez
   anterior, la nueva no se crea. Usa otro nombre en todos los comandos que la
   citan, o borra la vieja si ya no la necesitas.
@@ -887,8 +903,8 @@ sí:
 
 | Disparador | Dónde corre | Cuándo | Qué cubre |
 |---|---|---|---|
-| Sondeo: Cloud Scheduler (`devkit-sondeo`) lanza el job `devkit-pasada` | Cloud Run, dentro de GCP | Cada 10 minutos (`cron_sondeo`) | Todo el trabajo, incluido el que no deja un `push`: una card movida o desbloqueada, un comentario en un PR, una expulsión Spot. |
-| Workflow `encender-vm` (`.github/workflows/encender-vm.yml`) | Runner de GitHub | Con cada `push` a `main` y a mano (`gh workflow run encender-vm -R byroncz/dotfiles`) | El merge: no espera al sondeo. |
+| Sondeo: Cloud Scheduler (`devkit-sondeo`) lanza el job `devkit-pasada` | Cloud Run, dentro de GCP | **En `devkit-dcz`, nunca: [está pausado](#pausar-y-reanudar-el-sondeo).** Activo, cada 10 minutos (`cron_sondeo`) | Activo, todo el trabajo, incluido el que no deja un `push`: una card movida o desbloqueada, un comentario en un PR, una expulsión Spot. |
+| Workflow `encender-vm` (`.github/workflows/encender-vm.yml`) | Runner de GitHub | Con cada `push` a `main` y a mano (`gh workflow run encender-vm -R byroncz/dotfiles`) | El merge. |
 
 El sondeo, el job y sus cuentas los crea `terraform apply` (`pasada.tf`). Los
 valores de sus dos secretos (`devkit-notion-token` y `devkit-github-token`) no
@@ -924,6 +940,44 @@ El workflow declara además un cron (`3-59/5 * * * *`), pero **no se cuenta con
 DEVKIT-579). GitHub también [desactiva el
 workflow](#desactivarlo-y-reactivarlo) tras 60 días sin actividad en un repo
 público; el sondeo no depende de eso.
+
+### Pausar y reanudar el sondeo
+
+En `devkit-dcz` el sondeo **está pausado a propósito** (DEVKIT-548): lo único que
+enciende la VM por sí solo es un `push` a `main`. El job, sus cuentas y el
+workflow se conservan. La pausa se hace con `gcloud`, fuera de Terraform, y
+puede cambiar sin que este archivo se entere. Para saber cómo está ahora:
+
+```sh
+gcloud scheduler jobs describe devkit-sondeo --project=devkit-dcz \
+  --location=us-south1 --format='value(state)'
+```
+
+`PAUSED`: no lanza pasadas. `ENABLED`: lanza una cada 10 minutos (`cron_sondeo`).
+
+Para **reanudarlo** basta este comando; no hace falta `apply` ni tocar el
+workflow:
+
+```sh
+gcloud scheduler jobs resume devkit-sondeo --project=devkit-dcz \
+  --location=us-south1
+```
+
+Para volver a **pausarlo**:
+
+```sh
+gcloud scheduler jobs pause devkit-sondeo --project=devkit-dcz \
+  --location=us-south1
+```
+
+`resume` solo actúa sobre un job pausado y `pause` solo sobre uno activo:
+repetirlos responde con un error y no cambia nada.
+
+**Un `terraform apply` reanuda el sondeo.** `pasada.tf` no declara `paused`, y el
+proveedor de Google fijado en `.terraform.lock.hcl` (8.12.0) trata eso como
+«activo»: el `plan` muestra `~ paused = true -> false` en
+`google_cloud_scheduler_job.sondeo` y `apply` lo ejecuta. Si debe seguir
+pausado, vuelve a pausarlo después de cada `apply`.
 
 ### Qué pregunta
 
@@ -969,8 +1023,8 @@ gcloud logging read 'resource.type="cloud_run_job"
 ```
 
 Cloud Scheduler solo registra si GCP aceptó el lanzamiento: una pasada que falla
-se ve en el job, no en el sondeo. Ni el job ni el sondeo reintentan; la pasada
-siguiente llega sola.
+se ve en el job, no en el sondeo. Ni el job ni el sondeo reintentan: con el
+sondeo activo, la pasada siguiente llega sola.
 
 Límites:
 
@@ -984,8 +1038,9 @@ Límites:
 
 ### Cuánto cuesta al mes
 
-Lo que más cuesta es la VM mientras está encendida. El sondeo cuesta, como
-referencia, **0,35 USD al mes**:
+Lo que más cuesta es la VM mientras está encendida. El sondeo activo cuesta, como
+referencia, **0,35 USD al mes** (pausado no lanza ejecuciones, así que no suma
+esto):
 
 | Concepto | Cuenta del sondeo |
 |---|---|
@@ -1025,21 +1080,21 @@ gh workflow disable encender-vm -R byroncz/dotfiles
 
 ```sh
 # Reactivar
-gcloud scheduler jobs resume devkit-sondeo --project=devkit-dcz \
-  --location=us-south1
 gh workflow enable encender-vm -R byroncz/dotfiles
 ```
 
+El sondeo se deja como estaba antes de desactivar: si estaba activo,
+[reanúdalo](#pausar-y-reanudar-el-sondeo). Ahí mismo está el efecto de un
+`terraform apply`, que lo reanuda.
+
 | Si solo apagas | Sigue vivo |
 |---|---|
-| El workflow | El sondeo: con trabajo, enciende la VM en la siguiente pasada, como mucho 10 minutos después. |
+| El workflow | El sondeo, si está activo: con trabajo, enciende la VM en la siguiente pasada, como mucho 10 minutos después. |
 | El sondeo | El workflow: la enciende con un `push` a `main`, a mano y con su cron, cuando GitHub lo cumple. |
 
 Pausado, el sondeo no lanza pasadas; el job y los secretos siguen intactos, así
 que un `gcloud run jobs execute devkit-pasada` a mano todavía puede encender la
 VM.
-**Cualquier `terraform apply` reanuda el sondeo**: si debe seguir pausado, vuelve
-a pausarlo al terminar.
 
 Para que las ejecuciones del workflow salgan omitidas en vez de desactivarlo,
 borra la variable (`gh variable delete GCP_WIF_PROVIDER -R byroncz/dotfiles`) y
@@ -1117,8 +1172,10 @@ a 5) y el workflow de GitHub (pasos 6 a 8). El paso 1 vale para ambos.
    valor**. Si ya aplicaste al [desplegar desde cero](#desplegar-desde-cero), salta
    este paso.
 
-   Desde aquí el sondeo lanza una pasada cada 10 minutos, y hasta el paso 4 todas
-   fallan sin encender nada. Su log dice:
+   El `apply` deja el sondeo **activo**, también si lo tenías pausado: desde aquí
+   lanza una pasada cada 10 minutos, y hasta el paso 4 todas fallan sin encender
+   nada. Si lo quieres [pausado](#pausar-y-reanudar-el-sondeo), como en
+   `devkit-dcz`, páusalo al terminar. El log de esas pasadas que fallan dice:
 
    ```text
    devkit-vigilante: no enciendo: no pude leer el secreto devkit-notion-token: …
@@ -1266,11 +1323,12 @@ Para reactivarlos:
 ```sh
 gcloud iam service-accounts enable \
   devkit-pasada@devkit-dcz.iam.gserviceaccount.com --project=devkit-dcz
-gcloud scheduler jobs resume devkit-sondeo --project=devkit-dcz \
-  --location=us-south1
 gcloud iam workload-identity-pools update devkit-github \
   --project=devkit-dcz --location=global --no-disabled
 ```
+
+Si el sondeo estaba activo antes del corte,
+[reanúdalo](#pausar-y-reanudar-el-sondeo).
 
 **Antes de quitarlo del todo:** revisa [si el `terraform apply` de ese paso borra
 el disco de la VM](#antes-de-un-apply-sobre-una-vm-que-ya-existe).
@@ -1294,8 +1352,9 @@ crear antes en el mismo proyecto, recupéralos (`undelete`) e impórtalos.
 
 Seis mediciones sobre la VM real, después de [ponerlo en
 marcha](#ponerlo-en-marcha-una-sola-vez). La primera conviene tomarla antes,
-entre los pasos 2 y 4 de esa lista. En Cloud Shell, define primero estos
-atajos:
+entre los pasos 2 y 4 de esa lista. Las mediciones 1, 2, 4 y 5 necesitan el
+sondeo activo: si está [pausado](#pausar-y-reanudar-el-sondeo), reanúdalo antes y
+vuelve a pausarlo al terminar. En Cloud Shell, define primero estos atajos:
 
 ```sh
 estado() {
@@ -1407,10 +1466,12 @@ y la medición no vale: repítela.
 
 **3. Un merge a `main` la enciende sin esperar al sondeo.** Deja listo para
 mergear un PR cuyo título empiece por una Clave `DEVKIT-<n>`: el vigilante no
-cuenta los demás. Con la VM apagada, espera a que `pasadas 1` muestre una
-ejecución nueva terminada en `bien` (una `en curso` todavía puede ver el PR
-mergeado), para tener casi 10 minutos sin sondeo. Mergea el PR (el PR mergeado
-sin cerrar es el trabajo pendiente) y corre enseguida:
+cuenta los demás. La VM tiene que estar apagada. Solo si el sondeo está activo,
+espera a que `pasadas 1` muestre una ejecución nueva terminada en `bien` (una
+`en curso` todavía puede ver el PR mergeado), para tener casi 10 minutos sin
+sondeo; [pausado](#pausar-y-reanudar-el-sondeo), no esperes: esa ejecución no va
+a llegar. Mergea el PR (el PR mergeado sin cerrar es el trabajo pendiente) y
+corre enseguida:
 
 ```sh
 esperar

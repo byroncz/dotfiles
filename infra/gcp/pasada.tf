@@ -207,8 +207,8 @@ resource "google_cloud_run_v2_job" "pasada" {
       service_account = google_service_account.pasada.email
       # El mismo límite que el workflow de GitHub: 15 minutos.
       timeout = "900s"
-      # Sin reintentos: la pasada siguiente llega sola a los 10 minutos (el
-      # sondeo, abajo) y cada reintento se factura como otra ejecución.
+      # Sin reintentos: cada uno se factura como otra ejecución, y la pasada
+      # siguiente la lanza el sondeo (abajo) o, si está pausado, un merge.
       max_retries = 0
 
       containers {
@@ -274,6 +274,11 @@ resource "google_cloud_run_v2_job_iam_member" "sondeo_lanzar" {
   }
 }
 
+# OJO: este job puede estar pausado fuera de Terraform (en devkit-dcz lo está a
+# propósito, DEVKIT-548), así que leer este archivo no dice si corre. Y como no
+# declara `paused`, un `apply` lo reanuda (proveedor 8.12.0: el `plan` muestra
+# `paused = true -> false`). Cómo comprobarlo, pausarlo y reanudarlo:
+# README.md, «Pausar y reanudar el sondeo».
 resource "google_cloud_scheduler_job" "sondeo" {
   name        = "devkit-sondeo"
   description = "devkit: lanza la pasada del vigilante"
