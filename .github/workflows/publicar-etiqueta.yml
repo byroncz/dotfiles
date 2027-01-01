@@ -17,6 +17,7 @@ on:
 
 permissions:
   contents: write # crear la release y su etiqueta
+  pull-requests: read # leer los «Cambios requeridos» del PR de la versión
 
 # Nunca dos publicaciones a la vez, y la que va no se cancela.
 concurrency:

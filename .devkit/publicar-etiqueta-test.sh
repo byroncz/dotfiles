@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Autoprueba de `publicar-etiqueta.sh` (DEVKIT-606). Sin red: un repositorio
-# temporal hace de `origin`, con sus etiquetas, y un doble de `gh` anota con qué
-# argumentos lo llamaron.
+# Autoprueba de `publicar-etiqueta.sh` (DEVKIT-606, DEVKIT-608). Sin red: un
+# repositorio temporal hace de `origin`, con sus etiquetas, y un doble de `gh`
+# responde a `api` y anota cómo lo llamaron para publicar.
 set -u
 script=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/publicar-etiqueta.sh || exit 1
 tmp=$(mktemp -d) || exit 1
@@ -10,13 +10,29 @@ fail=0
 origin="$tmp/origin"
 repo="$tmp/repo"
 
+# `api` responde con $GH_DIR/latest.json o pulls.json; sin el archivo falla como
+# un 404. `release create` anota sus argumentos y copia el archivo de notas.
 cat >"$tmp/gh-doble" <<'DOBLE'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >>"$GH_LOG"
+if [ "$1" = api ]; then
+  printf '%s\n' "$2" >>"$GH_DIR/api.log"
+  case $2 in
+  */releases/latest) respuesta=$GH_DIR/latest.json ;;
+  *) respuesta=$GH_DIR/pulls.json ;;
+  esac
+  cat "$respuesta" 2>/dev/null && exit 0
+  echo '{"message":"Not Found"}'
+  exit 1
+fi
+printf '%s\n' "$*" >>"$GH_DIR/gh.log"
+previo=
+for a in "$@"; do
+  [ "$previo" = --notes-file ] && cp "$a" "$GH_DIR/notas"
+  previo=$a
+done
 exit "${GH_RC:-0}"
 DOBLE
 chmod +x "$tmp/gh-doble"
-
 check() { # check <nombre> <esperado> <obtenido>
   if [ "$2" = "$3" ]; then
     printf 'ok   %s\n' "$1"
@@ -54,12 +70,12 @@ etiquetar() {
   for t in "$@"; do git -C "$origin" tag "$t" main; done
 }
 correr() { # correr <nombre> <código esperado>
-  rm -f "$tmp/gh.log"
-  DEVKIT_WS="$repo" DEVKIT_GH_BIN="$tmp/gh-doble" GH_LOG="$tmp/gh.log" \
+  rm -f "$tmp/gh.log" "$tmp/api.log" "$tmp/notas"
+  DEVKIT_WS="$repo" DEVKIT_GH_BIN="$tmp/gh-doble" GH_DIR="$tmp" \
     bash "$script" >"$tmp/out" 2>&1
   check "$1" "$2" "$?"
 }
-llamadas() { cat "$tmp/gh.log" 2>/dev/null; }
+llamadas() { sed 's/--notes-file .*/--notes-file NOTAS/' "$tmp/gh.log" 2>/dev/null; }
 publicacion() { # publicacion <versión> <commit>: la línea que anota el doble
   printf 'release create v%s --target %s --title v%s --generate-notes' "$1" "$2" "$1"
 }
@@ -128,5 +144,53 @@ version 3.0.0
 g remote set-url origin "$tmp/no-existe"
 correr "origin ilegible" 1
 check "sin leer origin no publica" "" "$(llamadas)"
+
+# --- Notas de la release (DEVKIT-608) ----------------------------------------
+# El PR #7 sigue abierto y no cuenta. El cuerpo del #12 trae CRLF, como uno
+# editado en la web, un `### ` dentro de la sección y `## Card` después.
+nuevo_repo
+version 1.2.0
+etiquetar v1.2.0 v2.0.0
+version 2.1.0
+fija=$(g rev-parse HEAD)
+commit "otro cambio"
+g push -q origin main
+printf '{"tag_name":"v1.2.0"}\n' >"$tmp/latest.json"
+jq -n '[
+  {number: 7, merged_at: null, body: "## Cambios requeridos\nde un PR abierto"},
+  {number: 12, merged_at: "2026-01-01T00:00:00Z",
+   body: ("## Qué cambia\r\nx\r\n\r\n## Cambios requeridos\r\n\r\n" +
+     "- Correr `devkit rebuild`\r\n\r\n### Detalle\r\ny\r\n\r\n## Card\r\nurl")}
+]' >"$tmp/pulls.json"
+desde="$(publicacion 2.1.0 "$fija") --notes-start-tag v1.2.0"
+
+correr "PR con la sección" 0
+check "publica desde la última release, con notas" "$desde --notes-file NOTAS" "$(llamadas)"
+check "las notas son la sección del PR" \
+  $'## Cambios requeridos\n\n- Correr `devkit rebuild`\n\n### Detalle\ny' "$(cat "$tmp/notas")"
+check "pide el PR del commit de VERSION" si \
+  "$(grep -qxF "repos/{owner}/{repo}/commits/$fija/pulls" "$tmp/api.log" && echo si || echo no)"
+contiene "nombra el PR" "del PR #12"
+
+sin_seccion() { # sin_seccion <caso> <pulls.json> <texto del log>
+  printf '%s\n' "$2" >"$tmp/pulls.json"
+  correr "$1: sale con 0" 0
+  check "$1: publica solo con las notas generadas" "$desde" "$(llamadas)"
+  contiene "$1: lo dice en el log" "$3"
+}
+fusionado='"number":12,"merged_at":"2026-01-01T00:00:00Z"'
+sin_seccion "PR sin la sección" "[{$fusionado,\"body\":\"## Qué cambia\\nx\"}]" \
+  "el PR #12 no trae «## Cambios requeridos»"
+sin_seccion "sección vacía" "[{$fusionado,\"body\":\"## Cambios requeridos\\n\\n## Card\"}]" \
+  "el PR #12 no trae «## Cambios requeridos»"
+sin_seccion "PR sin cuerpo" "[{$fusionado,\"body\":null}]" \
+  "el PR #12 no trae «## Cambios requeridos»"
+sin_seccion "commit sin PR" "[]" "$fija no tiene un PR mergeado"
+
+rm "$tmp/pulls.json" "$tmp/latest.json"
+correr "api sin respuesta: sale con 0" 0
+check "publica sin etiqueta de inicio ni notas" "$(publicacion 2.1.0 "$fija")" "$(llamadas)"
+contiene "avisa que no leyó el PR" "no pude leer el PR de $fija"
+contiene "avisa que no leyó la última release" "no pude leer la última release"
 
 exit "$fail"
