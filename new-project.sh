@@ -161,11 +161,21 @@ fi
   echo "DEVKIT_OAUTH_PORT=$oauth_port"
 } > "$dir/.env"
 
+# El archivo de inicio depende del shell de quien instala: SHELL, no el `sh` que
+# corre este script. Con otro shell no se sabe cuál lee, así que no se nombra.
+linea_path='export PATH="$HOME/.devkit/bin:$PATH"'
+case "${SHELL:-}" in
+  */zsh)  paso_path="añade ~/.devkit/bin al PATH:  echo '$linea_path' >> ~/.zprofile" ;;
+  */bash) paso_path="añade ~/.devkit/bin al PATH:  echo '$linea_path' >> ~/.bashrc" ;;
+  *)      paso_path="añade ~/.devkit/bin al PATH: pon esta línea en el archivo de inicio de tu shell
+       $linea_path" ;;
+esac
+
 cat <<EOF
 
 listo. Ahora:
   1. edita $dir/devkit.env
-  2. añade ~/.devkit/bin al PATH:  echo 'export PATH="\$HOME/.devkit/bin:\$PATH"' >> ~/.zprofile
+  2. $paso_path
   3. levanta:  devkit up $proj
   puerto asignado al retorno OAuth: $oauth_port (en $dir/.env)
 EOF
