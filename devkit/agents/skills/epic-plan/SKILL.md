@@ -36,8 +36,28 @@ Argumento: Clave de la Épica (`CÓDIGO-n`).
      criterios de ese tipo y costó 125 turnos y tres revisiones; DEVKIT-74,
      seis líneas de cambio, 93 turnos igual: el tamaño de la card, no el del
      cambio, dispara el costo.
-   - El conjunto cubre todos los criterios de la Épica y nada más. Lo que
-     exceda el alcance va a una Épica nueva en Por refinar vía `task-create`.
+   - El conjunto cubre todos los criterios de la Épica y nada más. Distingue
+     dos cosas que se parecen (DEVKIT-624):
+     - **Texto que el cambio deja falso**: queda dentro del alcance y nunca
+       sale a `Por refinar`. La prueba no depende de tu criterio: si el
+       cambio de la Épica deja falso un texto versionado del repo,
+       corregirlo es parte de la Épica. Si el texto seguiría siendo cierto
+       después del cambio, es trabajo nuevo y puede salir.
+     - **Trabajo nuevo**, que excede el alcance: va a una Épica nueva en Por
+       refinar vía `task-create` y ahí espera al humano. Trabajo nuevo nunca
+       nace en `Lista` ni entra como criterio de una card de esta Épica.
+
+     Dónde entra la corrección de un texto que queda falso:
+     - En el mismo archivo o el mismo comando que cambia una hija: criterio
+       de aceptación de esa hija.
+     - En un archivo aparte que ninguna otra hija toca: una hija más de la
+       misma Épica, en `Lista`, con la que hace el cambio en `Depende de`
+       (antes de ese merge, la corrección describiría algo que no existe).
+     - En un archivo aparte que otra hija ya toca: criterio de esa otra, que
+       va después de la que hace el cambio y la lleva en `Depende de`.
+     - Si la Épica es un solo cambio, la corrección no la parte en dos hijas:
+       entra como criterio de la propia card, sea cual sea el archivo (ver
+       "Conversión en Tarea").
    - Cuántas hijas (DEVKIT-500): las que den las reglas de arriba. No hay
      mínimo: nunca inventes hijas de relleno ni bloquees una Épica por
      pequeña. Decide sin preguntar:
@@ -95,10 +115,10 @@ Argumento: Clave de la Épica (`CÓDIGO-n`).
 5. Si alguna hija ya existe (misma Épica como Padre), no la dupliques:
    reutilízala y ajusta `Orden`.
 6. Crea las hijas con `task-create`, con `Padre` = la Épica, `Nivel` Tarea,
-   `Orden` 1..n, `Depende de` según la regla del paso 3 (vacío si no
-   comparte archivos con ninguna anterior), y `Estado` **`Lista`**: la
-   aprobación de la Épica cubre a sus hijas. En las Notas de cada hija con
-   `Depende de`, una línea con el motivo: qué archivos comparten.
+   `Orden` 1..n, `Depende de` según las reglas del paso 3 (vacío si ninguna
+   lo pide), y `Estado` **`Lista`**: la aprobación de la Épica cubre a sus
+   hijas. En las Notas de cada hija con `Depende de`, una línea con el
+   motivo: qué archivos comparten o de qué cambio depende.
 7. Publica en la Épica un comentario con el desglose: una línea por hija con
    Clave, título y dependencias ("espera a Hecha de X" o "sin
    dependencias"). Si el paso 4 partió la Épica, agrega una
@@ -127,12 +147,16 @@ propia card.
 2. Publica en la card un comentario, antes de cambiar nada: "Convertida de
    Épica a Tarea por epic-plan: <el cambio, en una frase>. Es un solo cambio
    observable y una Épica con una sola hija es una capa de más. Corre como card
-   suelta." Si ya está de un intento anterior, no lo repitas.
-3. En una sola actualización de la card: `Nivel` = Tarea y `Estado` = `Lista`.
-   Si `Prioridad` está vacía, pon `media`; si `Agente` está vacío, el agente en
-   curso (`claude` o `codex`): sin ellos la cola no la ordena bien. No toques
-   el resto: el cuerpo (con sus Criterios de aceptación), `Tipo` y `Depende de`
-   quedan como estaban.
+   suelta." Si el cambio deja falso algún texto (regla del paso 3), añade al
+   comentario "Criterios añadidos:" y cada uno tal como va a quedar en el
+   cuerpo. Si el comentario ya está de un intento anterior, no lo repitas.
+3. Si hay criterios que añadir, agrégalos antes de convertir al final de los
+   Criterios de aceptación de la card, sin reescribir los que ya están ni
+   duplicar los de un intento anterior. Después, en una sola actualización:
+   `Nivel` = Tarea y `Estado` = `Lista`. Si `Prioridad` está vacía, pon
+   `media`; si `Agente` está vacío, el agente en curso (`claude` o `codex`):
+   sin ellos la cola no la ordena bien. No toques nada más: `Tipo`,
+   `Depende de` y el resto del cuerpo quedan como estaban.
 4. Termina aquí. No crees hijas, no la pases a `En progreso` y no lances
    `task-start`: el bucle la toma de `Lista` como card suelta.
 
