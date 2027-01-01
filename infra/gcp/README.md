@@ -1466,10 +1466,12 @@ y la medición no vale: repítela.
 
 **3. Un merge a `main` la enciende sin esperar al sondeo.** Deja listo para
 mergear un PR cuyo título empiece por una Clave `DEVKIT-<n>`: el vigilante no
-cuenta los demás. Con la VM apagada, espera a que `pasadas 1` muestre una
-ejecución nueva terminada en `bien` (una `en curso` todavía puede ver el PR
-mergeado), para tener casi 10 minutos sin sondeo. Mergea el PR (el PR mergeado
-sin cerrar es el trabajo pendiente) y corre enseguida:
+cuenta los demás. La VM tiene que estar apagada. Solo si el sondeo está activo,
+espera a que `pasadas 1` muestre una ejecución nueva terminada en `bien` (una
+`en curso` todavía puede ver el PR mergeado), para tener casi 10 minutos sin
+sondeo; [pausado](#pausar-y-reanudar-el-sondeo), no esperes: esa ejecución no va
+a llegar. Mergea el PR (el PR mergeado sin cerrar es el trabajo pendiente) y
+corre enseguida:
 
 ```sh
 esperar
