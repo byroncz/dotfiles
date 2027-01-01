@@ -245,6 +245,17 @@ token="$home/.devkit/bws-token"
 [ -s "$token" ] ||
   echo "devkit-startup: $token falta o está vacío y devkit arranca sin secretos; escribe el token ahí y corre: $devkit recreate $DEVKIT_PROJECT" >&2
 
+# `devkit` en el PATH de las sesiones interactivas (DEVKIT-616): si el
+# `.bashrc` no nombra `.devkit/bin`, se le agrega la línea al final, en un
+# renglón propio. Como el usuario, para que el archivo siga siendo suyo. `$HOME`
+# y `$PATH` van sin expandir: los resuelve cada sesión.
+linea_path='export PATH="$HOME/.devkit/bin:$PATH"'
+runuser -u "$DEVKIT_USER" -- sh -c '
+  grep -qF .devkit/bin "$1" 2>/dev/null && exit 0
+  [ ! -s "$1" ] || [ -z "$(tail -c 1 "$1")" ] || echo >> "$1" || exit 1
+  printf "%s\n" "$2" >> "$1"' sh "$home/.bashrc" "$linea_path" ||
+  echo "devkit-startup: no se pudo poner devkit en el PATH; para hacerlo a mano corre como $DEVKIT_USER: printf '\n%s\n' '$linea_path' >> $home/.bashrc" >&2
+
 # Proyecto devkit (DEVKIT-529): si falta, se instala con lo que declara
 # Terraform. La marca queda desde que este script va a crear `devkit.env` hasta
 # que le pone el repositorio: sin ella, un corte entre ambos pasos dejaría el de

@@ -30,7 +30,19 @@ case "$1 ${2:-}" in
 esac
 FIN
 printf '#!/bin/sh\necho "dev:x:1000:1000::%s:/bin/sh"\n' "$tmp/home" > "$tmp/bin/getent"
-printf '#!/bin/sh\necho "runuser $*" >> "$CONSULTAS"\nshift 3\nexec "$@"\n' > "$tmp/bin/runuser"
+# El de `runuser` anota además con qué usuario se toca el `.bashrc`; con
+# `$ESTADO/niega-bashrc` rechaza esa llamada y deja pasar las demás.
+cat > "$tmp/bin/runuser" <<'FIN'
+#!/bin/sh
+echo "runuser $*" >> "$CONSULTAS"
+case "$*" in
+  *"/.bashrc "*)
+    echo "$2" >> "$ESTADO/usuario-bashrc"
+    [ ! -e "$ESTADO/niega-bashrc" ] || exit 1 ;;
+esac
+shift 3
+exec "$@"
+FIN
 # El doble de `devkit` anota también el repositorio que ve al levantar.
 cat > "$tmp/devkit-doble" <<'FIN'
 #!/bin/sh
@@ -230,6 +242,64 @@ comprobar "con token, dev creado: no avisa" sin_aviso_token
 caso "con token, sin dev: devkit up" "" 0 "$levantar"
 comprobar "con token, sin dev: no avisa" sin_aviso_token
 rm -f "$token"
+
+# `devkit` en el PATH (DEVKIT-616): una línea al final del `.bashrc`, por los dos
+# finales del arranque. Se compara el archivo byte a byte.
+bashrc="$tmp/home/.bashrc"
+linea_path='export PATH="$HOME/.devkit/bin:$PATH"'
+bashrc_es() { printf '%s\n' "$@" | cmp - "$bashrc"; }
+
+rm -f "$bashrc" "$ESTADO/usuario-bashrc"
+caso "sin .bashrc, dev creado: levanta" "devkit-p devkit-p-proxy" 0 "$arriba"
+comprobar "sin .bashrc: nace con la línea, sin expandir" bashrc_es "$linea_path"
+comprobar "sin .bashrc: se escribe como el usuario" \
+  test "$(cat "$ESTADO/usuario-bashrc")" = dev
+caso "segundo arranque: levanta" "devkit-p devkit-p-proxy" 0 "$arriba"
+caso "tercer arranque: levanta" "" 0 "$levantar"
+comprobar "tres arranques: una sola línea" \
+  test "$(grep -c '\.devkit/bin' "$bashrc")" = 1
+
+printf '# mío\nalias ll="ls -l"' > "$bashrc"
+caso ".bashrc sin salto de línea final, sin dev: devkit up" "" 0 "$levantar"
+comprobar ".bashrc sin salto de línea final: conserva lo que había" \
+  bashrc_es '# mío' 'alias ll="ls -l"' "$linea_path"
+
+printf '# mío\n' > "$bashrc"
+caso ".bashrc con salto de línea final: arranca" "" 0 "$levantar"
+comprobar ".bashrc con salto de línea final: sin renglón vacío de más" \
+  bashrc_es '# mío' "$linea_path"
+
+# La línea que imprime el instalador y otra forma de nombrar la carpeta. Sin
+# salto de línea final: tampoco se agrega.
+for ya in "$linea_path" 'PATH=$PATH:~/.devkit/bin'; do
+  printf '# mío\n%s' "$ya" > "$bashrc"
+  cp "$bashrc" "$tmp/antes"
+  caso "ya nombra .devkit/bin ($ya): arranca" "" 0 "$levantar"
+  comprobar "ya nombra .devkit/bin ($ya): queda igual" cmp "$tmp/antes" "$bashrc"
+done
+
+# Root no escribe: si `runuser` rechaza la llamada, el archivo no cambia.
+printf '# mío\n' > "$bashrc"
+: > "$ESTADO/niega-bashrc"
+caso "runuser rechaza la escritura: arranca igual" "" 0 "$levantar"
+comprobar "runuser rechaza la escritura: el archivo queda igual" bashrc_es '# mío'
+rm -f "$ESTADO/niega-bashrc"
+
+# Sin poder escribir: `.bashrc` es un directorio. El comando del aviso, con el
+# archivo ya reparado, tiene que poner la línea en un renglón propio.
+aviso_path="devkit-startup: no se pudo poner devkit en el PATH; para hacerlo a mano corre como dev: "
+avisa_path() { grep -q "^$aviso_path" "$tmp/salida"; }
+rm -f "$bashrc"
+mkdir "$bashrc"
+caso "no puede escribir .bashrc, dev creado: levanta igual" "devkit-p devkit-p-proxy" 0 "$arriba"
+comprobar "no puede escribir .bashrc, dev creado: avisa en el log" avisa_path
+caso "no puede escribir .bashrc, sin dev: devkit up igual" "" 0 "$levantar"
+comprobar "no puede escribir .bashrc, sin dev: avisa en el log" avisa_path
+rmdir "$bashrc"
+printf '# mío' > "$bashrc"
+sed -n "s|^$aviso_path||p" "$tmp/salida" > "$tmp/a-mano"
+sh "$tmp/a-mano"
+comprobar "el comando del aviso pone la línea" bashrc_es '# mío' "$linea_path"
 
 raiz="$tmp/raiz"
 timer="$raiz/etc/systemd/system/devkit-apagado.timer"
