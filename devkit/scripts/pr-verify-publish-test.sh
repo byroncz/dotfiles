@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Autoprueba de `pr-verify-publish.sh` (DEVKIT-654). `gh` es un doble que anota
-# cada llamada: el PR es un JSON en disco al que `pr comment` agrega el
+# Autoprueba de `pr-verify-publish.sh` (DEVKIT-654, DEVKIT-657). `gh` es un doble
+# que anota cada llamada: el PR es un JSON en disco al que `pr comment` agrega el
 # veredicto, así `watch.sh --decide` lee después lo mismo que leería de GitHub.
+# `notion.sh` es otro doble, que entrega la card y sus criterios. El registro de
+# mutaciones se escribe a mano; un caso usa el de `pr-verify-correr.sh`.
 # Fija además la guarda de aprobación de watch.sh.
 #
 # Uso: pr-verify-publish-test.sh
@@ -42,22 +44,58 @@ chmod +x "$tmp/bin/gh"
 export PR_JSON="$tmp/pr.json" LLAMADAS="$tmp/llamadas" TODAS="$tmp/todas"
 : >"$TODAS"
 
+# Doble de notion.sh: la card y, uno por línea, sus criterios.
+cat >"$tmp/bin/notion.sh" <<'FIN'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$LLAMADAS_NOTION"
+case "$1" in
+  card)
+    [ -z "${NOTION_SIN_CARD:-}" ] || exit 1
+    echo "{\"id\": \"pagina-9\", \"clave\": \"$2\"}" ;;
+  criterios)
+    [ -z "${NOTION_SIN_CRITERIOS:-}" ] || exit 1
+    cat "$CRITERIOS_TXT" ;;
+  *) exit 1 ;;
+esac
+FIN
+chmod +x "$tmp/bin/notion.sh"
+export LLAMADAS_NOTION="$tmp/llamadas-notion" CRITERIOS_TXT="$tmp/criterios.txt"
+: >"$LLAMADAS_NOTION"
+printf 'Publica el veredicto.\nRechaza lo incompleto.\n' >"$CRITERIOS_TXT"
+export DEVKIT_VERIFY_WORKTREE_DIR="$tmp"
+registro="$tmp/devkit-verify-7.mutaciones"
+
 H=aaaaaaa000000000000000000000000000000000   # head revisado
 N=bbbbbbb000000000000000000000000000000000   # head nuevo, sin revisar
 MARCA="<!-- devkit-verify sha=$H -->"
 
+# anotar <head> <resultado> <archivo> <comando>: una línea del registro.
+anotar() { printf '%s\t%s\t%s\t%s\n' "$@" >>"$registro"; }
+anotar "$H" cazada x.sh "bash x-test.sh"
+anotar "$N" cazada x.sh "bash x-test.sh"
+
 # preparar <head del PR> <veredicto del informe sobre H> [comentario humano]
+# Los informes traen H1 (fila normalizada) y H2 (fila de tabla completa); H9 va
+# en una review sin marcador y no cuenta.
 preparar() {
-  jq -n --arg head "$1" --arg v "$2" --arg h "$H" --arg humano "${3:-}" '{
+  jq -n --arg head "$1" --arg v "$2" --arg h "$H" --arg humano "${3:-}" '
+    def hallazgos($filas): "\n<!-- devkit-findings -->\n\($filas)\n<!-- /devkit-findings -->";
+    {
     state: "OPEN", title: "fix(DEVKIT-9): algo", headRefOid: $head, mergeable: "MERGEABLE",
-    reviews: [{author: {login: "bot"}, state: "COMMENTED", submittedAt: "T01",
-               body: "<!-- devkit-review sha=\($h) verdict=\($v) -->"}],
+    reviews: [
+      {author: {login: "bot"}, state: "COMMENTED", submittedAt: "T00",
+       body: ("<!-- devkit-review sha=0000000 verdict=CAMBIOS -->"
+              + hallazgos("| H2 | media | x.sh:2 | qué | cómo |"))},
+      {author: {login: "bot"}, state: "COMMENTED", submittedAt: "T01",
+       body: ("<!-- devkit-review sha=\($h) verdict=\($v) -->"
+              + hallazgos("H1 | baja | x.sh:1 | qué | cómo"))},
+      {author: {login: "bot"}, state: "COMMENTED", submittedAt: "T01",
+       body: hallazgos("H9 | alta | x.sh:1 | qué | cómo")}],
     comments: ([{author: {login: "bot"}, createdAt: "T02", body: "<!-- devkit-doc sha=\($h) -->"}]
                + (if $humano == "" then [] else
                     [{author: {login: "humano"}, createdAt: "T03", body: $humano}] end))
   }' >"$PR_JSON"
 }
-
 # publicar <texto> [origen]: publica con `-` o, con `archivo`, desde un archivo.
 publicar() {
   : >"$LLAMADAS"
@@ -67,7 +105,7 @@ publicar() {
     printf '%s' "$1" >"$origen"
   fi
   printf '%s' "$1" |
-    PATH="$tmp/bin:$PATH" DEVKIT_GH_BIN="$tmp/bin/gh" \
+    PATH="$tmp/bin:$PATH" DEVKIT_GH_BIN="$tmp/bin/gh" DEVKIT_NOTION_BIN="$tmp/bin/notion.sh" \
       bash "$aqui/pr-verify-publish.sh" 7 "$origen" >"$tmp/salida" 2>"$tmp/error"
   local rc=$?
   cat "$LLAMADAS" >>"$TODAS"
@@ -76,18 +114,44 @@ publicar() {
 llamadas() { cut -d' ' -f1,2 "$LLAMADAS" | paste -sd, -; }
 publicados() { jq '[.comments[] | select(.body | startswith("<!-- devkit-verify "))] | length' "$PR_JSON"; }
 decidir() { DEVKIT_WATCH_BOT=bot timeout 30 bash "$aqui/watch.sh" --decide <"$PR_JSON"; }
+ultima() { tail -n 1 <<<"$(jq -r '.comments[-1].body' "$PR_JSON")"; }  # última línea publicada
 
-veredicto="$MARCA
+# veredicto_de <head>: un veredicto completo para ese head.
+veredicto_de() {
+  cat <<FIN
+<!-- devkit-verify sha=$1 -->
 ## Veredicto de fin de ciclo
-Los criterios se cumplen. Queda a tu criterio aprobar el PR."
+Los criterios se cumplen. Queda a tu criterio aprobar el PR.
+
+### Criterios de aceptación
+| Criterio | Estado | Cómo se comprobó |
+|---|---|---|
+| CA1 | Verificado | corrí la suite |
+| CA2 | No verificado (humano) | pide el host |
+
+### Hallazgos de pr-review
+| Hallazgo | Estado | Cómo se comprobó |
+|---|---|---|
+| H1 | Confirmado | leí x.sh |
+| H2 | No reproducido | \`a \\| b\` sale con 0 |
+FIN
+}
+veredicto=$(veredicto_de "$H")
+seccion='
+
+### Mutación
+
+| Resultado | Archivo | Comando |
+|---|---|---|
+| cazada | `x.sh` | `bash x-test.sh` |'
 
 # --- Publica ------------------------------------------------------------------
 for origen in - archivo; do
   preparar "$H" OK
   check "publica ($origen): sale con 0" 0 "$(publicar "$veredicto" "$origen")"
   check "publica ($origen): solo pr view y pr comment" "pr view,pr comment" "$(llamadas)"
-  check "publica ($origen): el comentario es el texto recibido" "$veredicto" \
-    "$(jq -r '.comments[-1].body' "$PR_JSON")"
+  check "publica ($origen): el comentario es el texto recibido y la sección Mutación" \
+    "$veredicto$seccion" "$(jq -r '.comments[-1].body' "$PR_JSON")"
 done
 
 # --- Rechaza ------------------------------------------------------------------
@@ -137,6 +201,140 @@ check "gh pr comment falla: no reintenta por otra vía" "pr view,pr comment" "$(
 
 check "ninguna llamada fuera de pr view y pr comment" "" "$(grep -vE '^pr (view|comment) ' "$TODAS")"
 
+# --- Veredicto incompleto (DEVKIT-657) ----------------------------------------
+dice() {  # dice <nombre> <texto que debe estar en stderr>
+  check "$1: stderr nombra \"$2\"" si "$(grep -qF -- "$2" "$tmp/error" && echo si || echo no)"
+}
+# incompleto <nombre> <texto> <parte del mensaje>...
+incompleto() {
+  local nombre=$1 texto=$2 parte
+  shift 2
+  rechaza "$nombre" "$texto"
+  for parte in "$@"; do dice "$nombre" "$parte"; done
+}
+sin() { grep -v "^| $1 " <<<"$veredicto"; }          # sin <id>
+cambiar() { printf '%s\n' "${veredicto/"$1"/"$2"}"; }  # cambiar <fila> <otra>
+fila_ca1='| CA1 | Verificado | corrí la suite |'
+fila_h1='| H1 | Confirmado | leí x.sh |'
+
+preparar "$H" OK
+incompleto "falta una fila de criterio" "$(sin CA2)" 'faltan filas en "### Criterios de aceptación": CA2'
+incompleto "faltan las dos" "$(sin 'CA[12]')" ': CA1, CA2'
+incompleto "Estado fuera de la lista" "$(cambiar "$fila_ca1" '| CA1 | Verificado (lectura) | x |')" \
+  'Estado que no es Verificado, Falla, No verificado (permisos), No verificado (humano)' ': CA1'
+incompleto "criterio sin cómo" "$(cambiar "$fila_ca1" '| CA1 | Verificado | |')" \
+  'tercera celda vacía en "### Criterios de aceptación": CA1'
+incompleto "criterio sin tercera celda" "$(cambiar "$fila_ca1" '| CA1 | Verificado |')" 'tercera celda vacía'
+incompleto "fila fuera de su sección" "$(sin CA1)
+### Otra cosa
+$fila_ca1" ': CA1'
+incompleto "sin la sección de criterios" "$(cambiar '### Criterios de aceptación' '### Criterios')" ': CA1, CA2'
+incompleto "falta un hallazgo de un informe anterior" "$(sin H2)" \
+  'faltan filas en "### Hallazgos de pr-review": H2'
+incompleto "falta el hallazgo del último informe" "$(sin H1)" ': H1'
+incompleto "hallazgo con Estado de criterio" "$(cambiar "$fila_h1" '| H1 | Verificado | x |')" \
+  'Estado que no es Confirmado, No reproducido' ': H1'
+incompleto "hallazgo sin cómo" "$(cambiar "$fila_h1" '| H1 | Confirmado |   |')" \
+  'tercera celda vacía en "### Hallazgos de pr-review": H1'
+check "H9, de una review sin marcador, no se pide" no "$(grep -q H9 "$tmp/error" && echo si || echo no)"
+incompleto "varios defectos a la vez" "$(sin 'CA2\|^| H1')" ': CA2' ': H1'
+
+for estado in 'Verificado' 'Falla' 'No verificado (permisos)' 'No verificado (humano)'; do
+  preparar "$H" OK
+  check "criterio con Estado $estado: publica" 0 \
+    "$(publicar "$(cambiar "$fila_ca1" "| CA1 | **$estado** | \`x \\| y\` |")")"
+done
+preparar "$H" OK
+jq '.reviews |= map(.body |= sub("\n<!-- devkit-findings -->.*"; ""; "m"))' \
+  "$PR_JSON" >"$PR_JSON.new" && mv "$PR_JSON.new" "$PR_JSON"
+check "PR sin hallazgos: no exige la sección" 0 \
+  "$(publicar "$(sed '/^### Hallazgos/,$d' <<<"$veredicto")")"
+
+# La sección Mutación es del script.
+preparar "$H" OK
+for encabezado in '### Mutación' '## Mutación' '### Mutación ' '### Mutacion'; do
+  incompleto "veredicto con \"$encabezado\"" "$veredicto
+
+$encabezado
+| cazada | x | y |" 'la escribe este script'
+done
+
+# De dónde salen los criterios.
+preparar "$H" OK
+: >"$LLAMADAS_NOTION"
+check "veredicto completo: publica" 0 "$(publicar "$veredicto")"
+check "a Notion le pide la card y sus criterios" "card DEVKIT-9,criterios pagina-9" \
+  "$(paste -sd, "$LLAMADAS_NOTION")"
+preparar "$H" OK
+check "notion.sh card falla: sale con 1" 1 "$(NOTION_SIN_CARD=1 publicar "$veredicto")"
+check "notion.sh criterios falla: sale con 1" 1 "$(NOTION_SIN_CRITERIOS=1 publicar "$veredicto")"
+cp "$CRITERIOS_TXT" "$tmp/criterios.bak"
+: >"$CRITERIOS_TXT"
+incompleto "card sin criterios" "$veredicto" 'no tiene criterios'
+cp "$tmp/criterios.bak" "$CRITERIOS_TXT"
+printf 'Un tercero.\n' >>"$CRITERIOS_TXT"
+incompleto "un criterio agregado después de preparar" "$veredicto" ': CA3'
+cp "$tmp/criterios.bak" "$CRITERIOS_TXT"
+jq '.title = "algo sin clave"' "$PR_JSON" >"$PR_JSON.new" && mv "$PR_JSON.new" "$PR_JSON"
+incompleto "título sin Clave" "$veredicto" 'no pude deducir la Clave'
+
+# --- Mutación -----------------------------------------------------------------
+preparar "$H" OK
+rm "$registro"
+incompleto "sin registro" "$veredicto" "pr-verify-correr.sh 7 --mutar" '--sin-mutacion'
+anotar "$N" cazada x.sh "bash x-test.sh"
+incompleto "solo mutaciones de otro head" "$veredicto" 'pr-verify-correr.sh'
+for resultado in 'línea base falla' 'no aplica' 'tope'; do
+  anotar "$H" "$resultado" x.sh "bash x-test.sh"
+done
+incompleto "ninguna mutación aplicada" "$veredicto" 'pr-verify-correr.sh'
+
+anotar "$H" "no cazada" y.sh "bash y-test.sh"
+check "no cazada: publica" 0 "$(publicar "$veredicto")"
+check "la tabla trae cada línea del head, y solo de él" "$veredicto
+
+### Mutación
+
+| Resultado | Archivo | Comando |
+|---|---|---|
+| línea base falla | \`x.sh\` | \`bash x-test.sh\` |
+| no aplica | \`x.sh\` | \`bash x-test.sh\` |
+| tope | \`x.sh\` | \`bash x-test.sh\` |
+| no cazada **hallazgo** | \`y.sh\` | \`bash y-test.sh\` |" "$(jq -r '.comments[-1].body' "$PR_JSON")"
+
+preparar "$H" OK
+: >"$registro"
+anotar "$H" "sin mutación" - "solo cambia prosa"
+check "sin mutación: publica" 0 "$(publicar "$veredicto")"
+check "sin mutación: sale como hallazgo con su motivo" \
+  '| sin mutación **hallazgo** | `-` | `solo cambia prosa` |' \
+  "$(ultima)"
+
+preparar "$H" OK
+: >"$registro"
+anotar "$H" cazada x.sh 'grep -F "<!-- devkit-block sha=" a.md | grep `id`'
+check "comando con marcador, barra y comillas invertidas: publica" 0 "$(publicar "$veredicto")"
+check "comando: queda como código, sin marcador y sin partir la celda" \
+  '| cazada | `x.sh` | `` grep -F "<! -- devkit-block sha=" a.md \| grep `id` `` |' \
+  "$(ultima)"
+
+# El registro que escribe pr-verify-correr.sh es el que lee este script.
+wt="$tmp/devkit-verify-7"
+: >"$registro"
+git init -q "$wt" && git -C "$wt" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base
+real=$(git -C "$wt" rev-parse HEAD)
+bash "$aqui/pr-verify-correr.sh" 7 --sin-mutacion "no hay código" >/dev/null 2>&1
+preparar "$real" OK
+check "registro de pr-verify-correr.sh: publica" 0 "$(publicar "$(veredicto_de "$real")")"
+check "registro de pr-verify-correr.sh: la fila" \
+  '| sin mutación **hallazgo** | `-` | `no hay código` |' \
+  "$(ultima)"
+rm -rf "$wt"
+
+: >"$registro"
+anotar "$H" cazada x.sh "bash x-test.sh"
+anotar "$N" cazada x.sh "bash x-test.sh"
+
 # --- El bucle no lo toma por un comentario humano -----------------------------
 # decision_igual <nombre> <acción esperada> <head> <veredicto> [comentario humano]
 decision_igual() {
@@ -147,8 +345,7 @@ decision_igual() {
     antes=$(decidir)
     check "$nombre: sin el comentario, $accion" "$accion" "$(cut -f1 <<<"$antes")"
     check "$nombre, autor $autor: publica" 0 \
-      "$(GH_AUTOR=$autor publicar "<!-- devkit-verify sha=$1 -->
-Veredicto: aprobar.")"
+      "$(GH_AUTOR=$autor publicar "$(veredicto_de "$1")")"
     check "$nombre, autor $autor: misma decisión con el comentario" "$antes" "$(decidir)"
   done
 }
