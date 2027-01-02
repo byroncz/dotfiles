@@ -1,6 +1,6 @@
 ---
 name: task-fix
-description: Corrige un PR dentro del ciclo automático. Lee el bloque devkit-findings del último informe de pr-review con veredicto CAMBIOS, o el comentario del humano sobre una card en Lista para merge, aplica los cambios en la rama de la card, hace push, responde en el PR con una línea por hallazgo y deja la card en Revisión automática. La lanza el bucle del contenedor en modo headless, o el humano. Argumento: la Clave; opcionalmente el texto de un comentario humano.
+description: Corrige un PR dentro del ciclo automático. Lee el bloque devkit-findings del último informe de pr-review con veredicto CAMBIOS, o el comentario del humano sobre una card en Lista para merge, aplica los cambios en la rama de la card, hace push, responde en el PR con una línea por hallazgo y deja la card en Revisión automática, o en Lista para merge si no hubo commits y el último informe de ese head es OK. La lanza el bucle del contenedor en modo headless, o el humano. Argumento: la Clave; opcionalmente el texto de un comentario humano.
 ---
 
 # task-fix
@@ -21,8 +21,8 @@ trabajo de `pr-review`.
    ser `Revisión automática` o `Lista para merge`. Si es `Bloqueada` y llegó
    texto como argumento (un comentario humano), sigue igual: es justo el
    bloqueo que deja la excepción del paso 9 cuando un hallazgo necesitó
-   aprobación humana, y el paso 9 ya devuelve la card a `Revisión automática`
-   al terminar (DEVKIT-142: sin esto, `fix-humano` nunca la atendía y el
+   aprobación humana, y al publicar la respuesta (paso 8) la card sale de
+   `Bloqueada` sola (DEVKIT-142: sin esto, `fix-humano` nunca la atendía y el
    comentario del humano quedaba atascado). En cualquier otro estado, o sin
    texto como argumento, responde el estado y termina. Toma el número de PR
    de la propiedad `PR`; si está vacía, comenta en la card que falta el PR y
@@ -205,8 +205,13 @@ trabajo de `pr-review`.
    `manual=1`). Si aborta, deja el motivo en watch.log y en la card. Si
    aborta, no insistas ni reescribas la respuesta para forzarla: ya quedó el
    motivo; termina sin repetir el paso 9.
-9. `Estado` de la card = `Revisión automática`, venga de ahí o de
-   `Lista para merge`. No comentes en la card: el ciclo vive en el PR.
+9. No cambies el `Estado` de la card: `fix-publish.sh` ya lo fijó al publicar
+   y lo dice en su última línea (DEVKIT-480). Deja `Lista para merge` si el
+   último informe es OK y no hubo commits sobre el head que ese informe
+   revisó -no queda nada que revisar y decide el humano-; si no,
+   `Revisión automática`. Solo si sale con 3 (publicó, pero no pudo mover la
+   card), muévela tú al `Estado` que indica. No comentes en la card: el ciclo
+   vive en el PR.
    Excepción (DEVKIT-142): si tu respuesta publicada trae al menos un
    hallazgo `descartado | necesita aprobación humana: ...`, no dejes la card
    en `Revisión automática` -bloquéala en su lugar:
@@ -296,7 +301,9 @@ igual; sigue esta sección entera en vez del resto del paso 3 y de los pasos
    nuevo queda distinto del que revisó el último informe, así que el ciclo
    sigue con `revisar`: `decide` en `watch.sh` ya lo hace solo, sin caso
    especial para esto.
-8. `Estado` de la card = `Revisión automática`, igual que el paso 9.
+8. No cambies el `Estado` de la card: `fix-publish.sh` ya la dejó en
+   `Revisión automática`, porque el merge trae un commit; si sale con 3, muévela
+   tú, igual que en el paso 9.
 9. Limpia la copia de trabajo si la creaste, toca `/run/devkit/poke` y
    responde con una línea, igual que los pasos 10 a 12.
 

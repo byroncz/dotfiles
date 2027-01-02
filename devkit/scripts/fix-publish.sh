@@ -32,6 +32,12 @@
 # la primera línea y el bloque `<!-- devkit-fixes --> ... <!-- /devkit-fixes
 # -->` con una línea por hallazgo (paso 8 de task-fix/SKILL.md).
 #
+# Tras publicar fija el Estado de la card (DEVKIT-480): `Lista para merge` si
+# el último informe es OK y la respuesta no trae commits sobre el head que ese
+# informe revisó; si no, `Revisión automática`. Con un hallazgo que necesita
+# aprobación humana no la toca: la bloquea el paso 9 de la skill. Sale con 3 si
+# publicó pero no pudo mover la card.
+#
 # Borra <archivo> al salir, publicación exitosa o no (mismo criterio que
 # review-publish.sh, DEVKIT-99): un residuo deja el árbol sucio y bloquea la
 # siguiente card (`task-begin.sh` rechaza con árbol sucio antes de mirar
@@ -78,17 +84,23 @@ alarma() {  # alarma <motivo>
     >> "$WATCH_LOG" 2>/dev/null
 }
 
-# Comenta el motivo en la Notion card de la Clave del título del PR. No hace
-# fallar el script si algo de esto no responde: el motivo ya quedó en
-# stderr y en watch.log, que es lo que no depende de Notion.
-comentar_card() {  # comentar_card <texto>
-  local titulo clave card card_id
+# Deja en `clave` y `card_id` la card que nombra el título del PR.
+card_del_pr() {
+  local titulo card
+  card_id=""
   titulo=$("$GH" pr view "$numero" --json title --jq '.title // ""' 2>/dev/null)
   clave=$(printf '%s\n' "$titulo" | sed -nE 's/^((feat|fix|chore)\(([A-Z][A-Z0-9]+-[0-9]+)\):|([A-Z][A-Z0-9]+-[0-9]+)).*/\3\4/p')
-  [ -n "$clave" ] || return 0
-  card=$("$NOTION" card "$clave" 2>/dev/null) || return 0
+  [ -n "$clave" ] || return 1
+  card=$("$NOTION" card "$clave" 2>/dev/null) || return 1
   card_id=$(jq -r '.id // ""' <<<"$card")
-  [ -n "$card_id" ] || return 0
+  [ -n "$card_id" ]
+}
+
+# Comenta el motivo en la card. No hace fallar el script si algo de esto no
+# responde: el motivo ya quedó en stderr y en watch.log, que es lo que no
+# depende de Notion.
+comentar_card() {  # comentar_card <texto>
+  card_del_pr || return 0
   "$NOTION" comentar "$card_id" "$1" >/dev/null 2>&1
 }
 
@@ -203,3 +215,32 @@ elif ! "$GH" pr comment --body-file "$archivo" "$numero" >/dev/null; then
 fi
 
 echo "fix-publish: PR $numero, respuesta publicada (review=$review_sha)"
+
+# --- Estado de la card (DEVKIT-480) -------------------------------------------
+# Va aquí y no en la prosa de la skill porque nadie más lo corrige: con el
+# head sin cambios desde un informe OK, `decide` de watch.sh devuelve `nada` y
+# la card quedaría en Revisión automática, frenando la cola.
+if sed -n '/<!-- devkit-fixes -->/,/<!-- \/devkit-fixes -->/p' "$archivo" \
+     | grep -qiE '^[^ ]+ \| descartado \| necesita aprobaci(o|ó)n humana'; then
+  echo "fix-publish: PR $numero, hay un hallazgo que necesita aprobación humana; bloquea la card"
+  exit 0
+fi
+
+# El head del PR lo dice GitHub y el de la respuesta lo escribió el corrector:
+# los dos deben ser el revisado, así un `gh` atrasado tras el push no cuela. Sin
+# respuesta de `gh`, Revisión automática.
+destino="Revisión automática"
+head_pr=$("$GH" pr view "$numero" --json headRefOid --jq .headRefOid 2>/dev/null)
+fix_sha=$(printf '%s' "$marcador_fix" | sed -nE 's/.* sha=([0-9a-f]+).*/\1/p')
+if [ "$marcador_verdict" = OK ] && [ "$marcador_sha" = "$head_pr" ] && [ "$marcador_sha" = "$fix_sha" ]; then
+  destino="Lista para merge"
+fi
+
+if ! card_del_pr || ! "$NOTION" set "$card_id" "Estado=$destino"; then
+  motivo="respuesta publicada, pero no pude pasar ${clave:-la card} a $destino"
+  err "$motivo: muévela tú"
+  printf '%s ALARMA: fix-publish PR #%s: %s\n' "$(date +%FT%T%:z)" "$numero" "$motivo" \
+    >> "$WATCH_LOG" 2>/dev/null
+  exit 3
+fi
+echo "fix-publish: PR $numero, $clave en $destino"
