@@ -31,16 +31,23 @@
 #
 # La Clave sale del título del PR, y los criterios y los hallazgos se leen al
 # publicar, no de un material preparado antes. Al final del comentario este
-# script agrega `### Mutación`, con cada línea del registro de ese head; un
-# veredicto que ya trae ese encabezado se rechaza.
+# script agrega dos secciones, y un veredicto que ya trae uno de esos
+# encabezados se rechaza:
+#   - `### Coincidencias con otros PR abiertos` (DEVKIT-658): una línea por cada
+#     archivo del PR que toca también otro PR abierto, según
+#     `pr-solape.sh --pr`, o `Ninguna.`. Si la comparación falla no publica: un
+#     veredicto sin la sección se leería como «no hay coincidencias»;
+#   - `### Mutación`, con cada línea del registro de ese head.
 #
-# Sus únicas llamadas a GitHub son `gh pr view` y `gh pr comment`; de Notion
-# solo lee la card y sus criterios.
+# Sus llamadas a GitHub son `gh pr view`, la de `pr-solape.sh` (`gh pr list`) y
+# `gh pr comment`; de Notion solo lee la card y sus criterios. La comparación es
+# `DEVKIT_SOLAPE_BIN` (por defecto, `pr-solape.sh` junto a este script).
 # Sale con 0 si publicó, 1 si no publicó y 64 si faltan argumentos.
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GH="${DEVKIT_GH_BIN:-gh}"
 NOTION="${DEVKIT_NOTION_BIN:-$HERE/notion.sh}"
+SOLAPE="${DEVKIT_SOLAPE_BIN:-$HERE/pr-solape.sh}"
 
 err() { printf 'pr-verify-publish: %s\n' "$*" >&2; }
 rechazar() { err "$*; no publico"; exit 1; }
@@ -73,9 +80,15 @@ IFS= read -r primera <"$texto"
 if tail -n +2 "$texto" | grep -qF -e '<!-- devkit-' -e '<!-- /devkit-'; then
   rechazar "el texto trae otro \"<!-- devkit-\" o \"<!-- /devkit-\" además del de la primera línea; quítalo o cítalo sin el \"<!--\""
 fi
-if tr -d '\r' <"$texto" | grep -qE '^ {0,3}#{1,6}[[:space:]]+Mutaci(ó|o)n[[:space:]#]*$'; then
-  rechazar "el veredicto trae el encabezado \"### Mutación\"; quítalo, esa sección la escribe este script"
-fi
+# seccion_propia <nombre> <patrón>: rechaza un veredicto que ya trae el
+# encabezado de una sección que escribe este script.
+seccion_propia() {
+  if tr -d '\r' <"$texto" | grep -qE "^ {0,3}#{1,6}[[:space:]]+$2[[:space:]#]*\$"; then
+    rechazar "el veredicto trae el encabezado \"### $1\"; quítalo, esa sección la escribe este script"
+  fi
+}
+seccion_propia 'Mutación' 'Mutaci(ó|o)n'
+seccion_propia 'Coincidencias con otros PR abiertos' 'Coincidencias con otros PR abiertos'
 
 # --- Lo que el veredicto debe cubrir (DEVKIT-657) ----------------------------
 titulo=$(jq -r '.title // ""' <<<"$pr")
@@ -171,20 +184,37 @@ if [ "${#problemas[@]}" -gt 0 ]; then
   rechazar "el veredicto está incompleto"
 fi
 
-# --- La sección de mutación ---------------------------------------------------
-# Cada celda va como código y sin `<!--`: un comando que busque un marcador no
-# puede dejarlo en el comentario, que watch.sh leería como uno de verdad.
-filas=$(jq -Rr --arg head "$head" '
-  def celda:
-    gsub("<!--"; "<! --") | gsub("\\|"; "\\|") | . as $t
+# --- Las secciones del script -------------------------------------------------
+# Todo dato ajeno (archivo, comando, motivo) va como código y sin `<!--`: uno
+# que traiga un marcador no puede dejarlo en el comentario, que watch.sh leería
+# como uno de verdad. Una celda de tabla escapa además la `|`.
+codigo='
+  def codigo:
+    gsub("<!--"; "<! --") | . as $t
     | (([match("`+"; "g").length] | max // 0) + 1) as $n
     | ("`" * $n) as $cerca
     | if $n == 1 then "`\($t)`" else "\($cerca) \($t) \($cerca)" end;
+  def celda: gsub("\\|"; "\\|") | codigo;
+'
+
+# Cada línea es `#<PR> <Clave> <archivo>`; solo el archivo puede traer espacios.
+solape=$("$SOLAPE" --pr "$numero") || rechazar "no pude comparar los archivos del PR $numero con los de otros PR abiertos"
+if [ -n "$solape" ]; then
+  coincidencias=$(jq -Rr "$codigo"'
+    capture("^(?<pr>[^ ]+) (?<clave>[^ ]+) (?<archivo>.*)$")
+    | "- \(.pr) \(.clave) \(.archivo | codigo)"
+  ' <<<"$solape") || rechazar "no pude escribir las coincidencias del PR $numero"
+else
+  coincidencias='Ninguna.'
+fi
+printf '\n\n### Coincidencias con otros PR abiertos\n\n%s\n' "$coincidencias" >>"$texto"
+
+filas=$(jq -Rr --arg head "$head" "$codigo"'
   split("\t") | select(.[0] == $head)
   | (if .[1] == "no cazada" or .[1] == "sin mutación" then " **hallazgo**" else "" end) as $marca
   | "| \(.[1])\($marca) | \(.[2] // "-" | celda) | \(.[3:] | join(" ") | celda) |"
 ' "$registro") || rechazar "no pude leer $registro"
-printf '\n\n### Mutación\n\n| Resultado | Archivo | Comando |\n|---|---|---|\n%s\n' "$filas" >>"$texto"
+printf '\n### Mutación\n\n| Resultado | Archivo | Comando |\n|---|---|---|\n%s\n' "$filas" >>"$texto"
 
 "$GH" pr comment --body-file "$texto" "$numero" >/dev/null || { err "gh pr comment falló sobre el PR $numero"; exit 1; }
 echo "pr-verify-publish: PR $numero, veredicto publicado"

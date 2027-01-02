@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Autoprueba de pr-solape.sh (DEVKIT-647) sobre un repo de prueba en un
-# directorio temporal y un doble de `gh` que registra cada llamada.
+# directorio temporal y un doble de `gh` que registra cada llamada. Cubre además
+# el modo `--pr` (DEVKIT-658), que no mira el repo.
 #
 # Uso: pr-solape-test.sh
 set -u
@@ -53,12 +54,12 @@ pr() {  # pr <número> <rama> <archivo>...: un PR como lo entrega `gh`
 abiertos() {  # abiertos <pr>...: lo que responde `gh pr list`
   printf '%s\n' "$@" | jq -cs . >"$tmp/lista"
 }
-# correr: deja stdout en `salida`, stderr en $tmp/err, el código en `rc` y las
+# correr [argumento]...: deja stdout en `salida`, stderr en $tmp/err, el código en `rc` y las
 # llamadas al doble en $tmp/llamadas.
 correr() {
   : >"$tmp/llamadas"
-  salida=$(DEVKIT_WS="$ws" DEVKIT_GH_BIN="$tmp/gh-doble" GH_LISTA="$tmp/lista" \
-    GH_LLAMADAS="$tmp/llamadas" bash "$aqui/pr-solape.sh" 2>"$tmp/err")
+  salida=$(DEVKIT_WS="${WS_PRUEBA:-$ws}" DEVKIT_GH_BIN="$tmp/gh-doble" GH_LISTA="$tmp/lista" \
+    GH_LLAMADAS="$tmp/llamadas" bash "$aqui/pr-solape.sh" "$@" 2>"$tmp/err")
   rc=$?
 }
 caso() {  # caso <nombre> <salida esperada>: corre y espera salir con 0
@@ -109,5 +110,52 @@ check "gh caído: sale con 1" 1 "$rc"
 check "gh caído: no imprime coincidencias" "" "$salida"
 check "gh caído: lo dice por stderr" 1 "$(grep -c 'pr-solape.sh: gh no pudo' "$tmp/err")"
 check "gh caído: una sola llamada" 1 "$(wc -l <"$tmp/llamadas" | tr -d ' ')"
+
+
+# --- --pr (DEVKIT-658) --------------------------------------------------------
+# El directorio no es un repo: si el modo `--pr` mirara la rama o el árbol,
+# fallaría.
+mkdir "$tmp/sin-repo"
+export WS_PRUEBA="$tmp/sin-repo"
+caso_pr() {  # caso_pr <nombre> <salida esperada>: corre `--pr 9` y espera 0
+  correr --pr 9
+  check "--pr, $1: sale con 0" 0 "$rc"
+  check "--pr, $1: salida" "$2" "$salida"
+}
+
+abiertos "$(pr 7 fix/DEVKIT-2-otra app.sh nuevo.sh)" "$(pr 9 feat/DEVKIT-3-pedida app.sh)"
+caso_pr "una coincidencia" "#7 DEVKIT-2 app.sh"
+check "--pr: una sola llamada a gh" \
+  "pr list --state open --limit 100 --json number,headRefName,files" "$(cat "$tmp/llamadas")"
+
+abiertos "$(pr 7 fix/DEVKIT-2-otra otro.sh)" "$(pr 9 feat/DEVKIT-3-pedida app.sh)"
+caso_pr "ninguna coincidencia" ""
+
+abiertos "$(pr 9 feat/DEVKIT-3-pedida app.sh otro.sh)"
+caso_pr "el propio PR excluido" ""
+
+# Con la rama actual en la lista, ese PR también cuenta: solo se excluye el 9.
+abiertos "$(pr 9 feat/DEVKIT-3-pedida "dir/guía nueva.md" app.sh)" \
+  "$(pr 12 feat/DEVKIT-1-propia app.sh)" "$(pr 7 fix/DEVKIT-2-otra "dir/guía nueva.md")"
+WS_PRUEBA="$ws" caso_pr "sobre la rama de otro PR" \
+  "#7 DEVKIT-2 dir/guía nueva.md
+#12 DEVKIT-1 app.sh"
+
+abiertos "$(pr 7 fix/DEVKIT-2-otra app.sh)"
+correr --pr 9
+check "--pr que no está abierto: sale con 1" 1 "$rc"
+check "--pr que no está abierto: no imprime coincidencias" "" "$salida"
+check "--pr que no está abierto: lo dice por stderr" 1 "$(grep -c 'el PR 9 no está' "$tmp/err")"
+
+for malo in "" nueve; do
+  correr --pr $malo
+  check "--pr '$malo': sale con 1" 1 "$rc"
+  check "--pr '$malo': no llama a gh" "" "$(cat "$tmp/llamadas")"
+done
+
+GH_CAIDO=1 correr --pr 9
+check "--pr, gh caído: sale con 1" 1 "$rc"
+check "--pr, gh caído: no imprime coincidencias" "" "$salida"
+check "--pr, gh caído: lo dice por stderr" 1 "$(grep -c 'pr-solape.sh: gh no pudo' "$tmp/err")"
 
 exit "$fallos"
