@@ -113,7 +113,7 @@ abortar() {  # abortar <motivo>
 
 # --- Ids válidos: devkit-findings del último informe del PR, si su veredicto
 # vigente es CAMBIOS (mismo jq que review-prep.sh/decide) -------------------
-pr_json=$("$GH" pr view "$numero" --json reviews,headRefOid 2>/dev/null) || { err "gh pr view $numero no respondió"; exit 1; }
+pr_json=$("$GH" pr view "$numero" --json reviews 2>/dev/null) || { err "gh pr view $numero no respondió"; exit 1; }
 marcador=$(jq -r '
   [.reviews[] | select(.body | test("<!-- devkit-review "))] | sort_by(.submittedAt) | last | .body // ""
 ' <<<"$pr_json")
@@ -226,10 +226,11 @@ if sed -n '/<!-- devkit-fixes -->/,/<!-- \/devkit-fixes -->/p' "$archivo" \
   exit 0
 fi
 
-# El head del PR se leyó arriba y el de la respuesta lo escribió el corrector:
-# los dos deben ser el revisado, así un `gh` atrasado tras el push no cuela.
+# El head del PR lo dice GitHub y el de la respuesta lo escribió el corrector:
+# los dos deben ser el revisado, así un `gh` atrasado tras el push no cuela. Sin
+# respuesta de `gh`, Revisión automática.
 destino="Revisión automática"
-head_pr=$(jq -r '.headRefOid // ""' <<<"$pr_json")
+head_pr=$("$GH" pr view "$numero" --json headRefOid --jq .headRefOid 2>/dev/null)
 fix_sha=$(printf '%s' "$marcador_fix" | sed -nE 's/.* sha=([0-9a-f]+).*/\1/p')
 if [ "$marcador_verdict" = OK ] && [ "$marcador_sha" = "$head_pr" ] && [ "$marcador_sha" = "$fix_sha" ]; then
   destino="Lista para merge"
