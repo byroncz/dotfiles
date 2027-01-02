@@ -16,7 +16,7 @@
 set -u
 export LC_ALL=C.UTF-8
 aqui="$(cd "$(dirname "$0")" && pwd)"
-readme="$aqui/README.md"
+readme="${README_PRUEBA:-$aqui/README.md}"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/bloques"
@@ -155,11 +155,10 @@ else
   falla "el plan no dice $total to add y $total to destroy"
 fi
 
-# La intro trae un marcador `<usuario>` que no es shell.
 malos=""
 for bloque in "$tmp/bloques"/*.sh; do
-  grep -q '=<usuario>' "$bloque" && continue
-  salida="$(bash -n "$bloque" 2>&1)" || malos+="$salida"$'\n'
+  salida="$(bash -n <"$bloque" 2>&1)" ||
+    malos+="bloque de la línea $(basename "$bloque" .sh) del README:"$'\n'"$salida"$'\n'
 done
 if [ -z "$malos" ]; then ok "bash -n de los bloques sh"; else falla "bash -n" "$malos"; fi
 
@@ -173,5 +172,17 @@ for ancla in $(tr '\n' ' ' <"$readme" | grep -oE '\]\(#[^)]+\)' |
   grep -qxF -- "$ancla" "$tmp/anclas" || rotos+="#$ancla"$'\n'
 done
 if [ -z "$rotos" ]; then ok "enlaces internos"; else falla "enlaces sin título" "$rotos"; fi
+
+# La prueba sobre un README roto: dice la línea del bloque y el ancla sin título.
+if [ -z "${README_PRUEBA:-}" ]; then
+  printf 'intro\n\n```sh\nif\n```\n[roto](#no-existe)\n' >"$tmp/roto.md"
+  salida="$(README_PRUEBA="$tmp/roto.md" bash "$0")"
+  if grep -qF 'bloque de la línea 3 del README' <<<"$salida" &&
+    grep -qF '#no-existe' <<<"$salida"; then
+    ok "detecta el bloque y el enlace rotos"
+  else
+    falla "no detecta el bloque o el enlace rotos" "$salida"
+  fi
+fi
 
 exit "$fallos"

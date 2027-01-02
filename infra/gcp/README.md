@@ -16,7 +16,7 @@ Los comandos se corren en Cloud Shell (trae `terraform` y `gcloud`), desde
 variables:
 
 ```sh
-export TF_VAR_devkit_user=<usuario>
+export TF_VAR_devkit_user="<usuario>"
 export TF_VAR_devkit_version=dev
 export TF_VAR_devkit_repo=https://github.com/byroncz/dotfiles.git
 ```
