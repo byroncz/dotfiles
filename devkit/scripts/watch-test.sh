@@ -3477,31 +3477,45 @@ check_igual "sesión: con otra causa, --estado dice el motivo real y no pide /lo
 ses_estado=$(DEVKIT_PS_BIN="$SES/ps-caido" ses_run --estado --foto 2>&1)
 check_igual "sesión: con otra causa y el bucle caído, --estado no promete un reintento" "1 1 0" \
   "$(grep -c '^ALERTA: Claude no responde: API Error: 529 overloaded; bucle parado, nadie reintenta (hace' <<<"$ses_estado") $(grep -c '(en espera).*Claude no responde' <<<"$ses_estado") $(grep -c 'reintenta solo' <<<"$ses_estado")"
-# SIN SEÑAL con el bucle vivo (H9): en alto y sin GH_TOKEN `pasada` corre la
-# sonda pero no da el tick, así que la alerta no afirma que esté parado ni que
-# reintente. Cada caso aísla su causa (H10): en alto hay token y un `gh` doble,
-# así solo el modo puede suprimir el tick.
+# Alto y sin GH_TOKEN con el bucle vivo (H9, DEVKIT-494): `pasada` corre la
+# sonda, no consulta GitHub y deja el tick que lo dice, así que `--estado` no
+# presenta el bucle como caído. Cada caso aísla su causa (H10): en alto hay
+# token y un `gh` doble, así solo el modo puede suprimir la consulta.
 mkdir -p "$SES/bin"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$SES/bin/gh"
 chmod +x "$SES/bin/gh"
 : >"$SES/sobrecarga"
 for ses_caso in alto sin-token; do
-  sed -i '/ consultando GitHub$/d' "$SES/run/watch.log"
+  sed -i -E '/ (consultando GitHub$|sin consultar GitHub: )/d' "$SES/run/watch.log"
   ses_token=(-u GH_TOKEN)
+  ses_tick='sin consultar GitHub: falta GH_TOKEN o .git'
+  ses_bucle='bucle: vivo sin GitHub (falta GH_TOKEN o .git), último tick hace'
   if [ "$ses_caso" = alto ]; then
     echo alto >"$SES/run/modo"
     ses_token=(GH_TOKEN=x PATH="$SES/bin:$PATH")
+    ses_tick='sin consultar GitHub: modo alto'
+    ses_bucle='bucle: vivo, en modo alto no consulta GitHub'
   fi
   ses_antes=$(llamadas_ses)
   env "${ses_token[@]}" "${ses_env[@]}" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" \
     bash "$WATCH" --pasada >"$SES/pasada.out" 2>&1
-  check_igual "sesión, $ses_caso: la pasada corre la sonda y no da el tick" "1 0" \
-    "$(($(llamadas_ses) - ses_antes)) $(cat "$SES/pasada.out" "$SES/run/watch.log" | grep -c 'consultando GitHub$')"
+  check_igual "sesión, $ses_caso: la pasada corre la sonda y deja el tick sin consulta" "1 0 1" \
+    "$(($(llamadas_ses) - ses_antes)) $(grep -c 'consultando GitHub$' "$SES/run/watch.log") $(grep -c " $ses_tick\$" "$SES/pasada.out")"
+  # `--pasada` solo escribe en su salida: el bucle real la redirige a watch.log.
+  cat "$SES/pasada.out" >>"$SES/run/watch.log"
   ses_estado=$(DEVKIT_PS_BIN="$SES/ps-vivo" ses_run --estado --foto 2>&1)
-  check_igual "sesión, $ses_caso: --estado no afirma que el bucle esté parado ni que reintente" "1 1 0" \
-    "$(grep -c '^ALERTA: Claude no responde: API Error: 529 overloaded; bucle sin señal reciente (normal en modo alto o sin GH_TOKEN) (hace' <<<"$ses_estado") $(grep -c '(en espera).*Claude no responde' <<<"$ses_estado") $(grep -cE 'bucle parado|reintenta' <<<"$ses_estado")"
+  check_igual "sesión, $ses_caso: la cabecera nombra el caso, sin SIN SEÑAL ni parado" "1 0" \
+    "$(grep -c "^$ses_bucle" <<<"$ses_estado") $(grep -cE 'SIN SEÑAL|parado' <<<"$ses_estado")"
+  check_igual "sesión, $ses_caso: la alerta dice que el bucle reintenta solo" "1 1" \
+    "$(grep -c '^ALERTA: Claude no responde: API Error: 529 overloaded; el bucle reintenta solo (hace' <<<"$ses_estado") $(grep -c '(en espera).*Claude no responde' <<<"$ses_estado")"
   rm -f "$SES/run/modo"
 done
+# Sin tick ninguno, en modo trabajo: puede estar colgado, y la alerta no
+# afirma que esté parado ni que reintente.
+sed -i -E '/ (consultando GitHub$|sin consultar GitHub: )/d' "$SES/run/watch.log"
+ses_estado=$(DEVKIT_PS_BIN="$SES/ps-vivo" ses_run --estado --foto 2>&1)
+check_igual "sesión, sin tick: la alerta no afirma que el bucle esté parado ni que reintente" "1 0" \
+  "$(grep -c '^ALERTA: Claude no responde: API Error: 529 overloaded; bucle sin señal reciente (hace' <<<"$ses_estado") $(grep -cE 'bucle parado|reintenta' <<<"$ses_estado")"
 rm "$SES/sobrecarga"
 ses_run --sonda-sesion
 ses_estado=$(ses_run --estado --foto 2>&1)
