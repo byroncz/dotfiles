@@ -85,6 +85,18 @@ closed() { comment "$BOT" "$1" "<!-- devkit-closed sha=$2 -->"; }
 doc() { comment "$BOT" "$1" "<!-- devkit-doc sha=$2 -->"; }
 join() { local IFS=,; printf '%s' "$*"; }
 
+# esperar <comando...>: sondea hasta que salga con 0, con un tope común; sale
+# con 1 si vence. Ningún caso duerme un tiempo fijo para "dar tiempo"
+# (DEVKIT-640).
+TOPE_ESPERA=30
+esperar() {
+  local fin=$((SECONDS + TOPE_ESPERA))
+  until "$@"; do
+    [ "$SECONDS" -lt "$fin" ] || return 1
+    sleep 0.05
+  done
+}
+
 # check <nombre> <acción esperada> <head> <reviews...> -- <comments...>
 check() {
   local name=$1 want=$2 head=$3; shift 3
@@ -1056,14 +1068,20 @@ check_igual "sin PR: la alarma sigue igual" 1 "$(huerfana ninguno "En progreso" 
 # que arma `devkit-run.sh --worker` ("--worker /<skill> <Clave> ..."), así que
 # no hace falta lanzar un `claude -p` de verdad para probar el comando.
 FAKE_WORKER="$TMP/fake-worker.sh"
-cat >"$FAKE_WORKER" <<'FIN'
+# Vive hasta que la prueba lo suelta con `kill`, con 300 s de tope. Espera en un
+# `read` del propio bash: matarlo no deja un `sleep` huérfano.
+mkfifo "$TMP/fake-suelta"
+cat >"$FAKE_WORKER" <<FIN
 #!/usr/bin/env bash
-sleep 5
+exec 3<>"$TMP/fake-suelta"
+read -r -t 300 -u 3 _
 FIN
 chmod +x "$FAKE_WORKER"
+# Recién lanzado, el proceso todavía muestra los argumentos de esta prueba.
+fake_visible() { ps -o args= -ww -p "$1" 2>/dev/null | grep -qF -- "$FAKE_WORKER --"; }
 "$FAKE_WORKER" --worker /task-fix DEVKIT-46 extra "$TMP/fake.log" modelo-x esfuerzo-x 10 &
 FAKE_PID=$!
-sleep 0.3
+esperar fake_visible "$FAKE_PID"
 AGENTES=$(bash "$WATCH" --agentes-vivos)
 kill "$FAKE_PID" 2>/dev/null
 wait "$FAKE_PID" 2>/dev/null
@@ -1078,7 +1096,7 @@ fi
 # DEVKIT-57, --agentes-vivos no lo veía.
 "$FAKE_WORKER" --sync /pr-review 41 &
 FAKE_PID=$!
-sleep 0.3
+esperar fake_visible "$FAKE_PID"
 AGENTES=$(bash "$WATCH" --agentes-vivos)
 kill "$FAKE_PID" 2>/dev/null
 wait "$FAKE_PID" 2>/dev/null
@@ -2547,15 +2565,16 @@ rm -f "$LIMP/ws/sucio.txt"
 # 2. Candado ocupado por otra skill (el caso real del 2026-09-16): tampoco
 #    toca nada, y también queda dicho.
 R2="$TMP/limp-candado"; mkdir -p "$R2"
+mkfifo "$R2/suelta"
 (
   exec 9>"$R2/skill.lock"
   flock 9
   touch "$R2/tomado"
-  sleep 3
+  exec 3<>"$R2/suelta"
+  read -r -t 300 -u 3 _
 ) &
 holder=$!
-i=0
-while [ ! -e "$R2/tomado" ] && [ "$i" -lt 50 ]; do sleep 0.05; i=$((i + 1)); done
+esperar test -e "$R2/tomado"
 limp_run "$R2"
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 OUT="$R2/watch.log"
@@ -3938,15 +3957,6 @@ real_bash() { env -u GH_TOKEN -u DEVKIT_ORIGEN "${real_env[@]}" bash "$@"; }
 real_pasada() { real_bash "$WATCH" --pasada >>"$REAL/run/watch.log" 2>&1; }
 real_planificar() { real_bash "$HERE/cola.sh" --planificar 2>&1; }
 real_lanzando() { grep -c ' lanzando (origen=' "$REAL/run/watch.log"; }
-# real_esperar <comando...>: sondea hasta que salga con 0, con 20 s de tope.
-real_esperar() {
-  local i
-  for ((i = 0; i < 200; i++)); do
-    "$@" && return 0
-    sleep 0.1
-  done
-  return 1
-}
 real_libre() { real_otros=$(real_bash "$HERE/devkit-run.sh" --otros-agentes 2>&1); }
 real_terminado() {
   grep -qF 'terminado [epic-plan-1]:' "$REAL/run/watch.log" && ! kill -0 -- "-$real_grupo" 2>/dev/null
@@ -3954,14 +3964,14 @@ real_terminado() {
 
 # Con otro `claude -p` a la vista, el bucle espera y no lanza: si quedó vivo
 # alguno de la corrida, se dice aquí en vez de dejar fallos sin causa.
-real_esperar real_libre
+esperar real_libre
 check_igual "real: precondición, ningún otro claude -p vivo" 0 \
   "$(real_libre; printf '%s' "$?")"
 check_igual "real: antes de lanzar, la cola ofrece la Épica" $'planificar\tDEVKIT-9521' \
   "$(real_planificar)"
 
 real_pasada
-real_esperar test -s "$REAL/grupo"
+esperar test -s "$REAL/grupo"
 real_grupo=$(cat "$REAL/grupo" 2>/dev/null)
 check_igual "real: primera pasada, el epic-plan queda vivo" si \
   "$(kill -0 -- "-${real_grupo:-0}" 2>/dev/null && echo si || echo no)"
@@ -3988,7 +3998,7 @@ check_igual "real: --estado muestra una fila, con la Épica en CARD y bucle en L
   "$(grep -cE 'epic-plan +DEVKIT-9521 +[^ ]+ +bucle ' <<<"$real_estado")"
 
 printf 'x\n' 1<>"$REAL/suelta"
-real_esperar real_terminado
+esperar real_terminado
 check_igual "real: liberado, el worker termina" si "$(real_terminado && echo si || echo no)"
 check_igual "real: terminado y todavía sin hijas, la cola la ofrece otra vez" \
   $'planificar\tDEVKIT-9521' "$(real_planificar)"
