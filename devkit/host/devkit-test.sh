@@ -1350,12 +1350,15 @@ mkdir -p "$sw/.devkit"
 export DEVKIT_SETUP_KILL_AFTER=1
 # Sin la imagen no hay usuario `devsetup`: un doble de devkit-setpriv corre el
 # comando como quien prueba (DEVKIT-452). El cambio de usuario real se prueba
-# más abajo, dentro de un contenedor.
+# más abajo, dentro de un contenedor. El doble anota el entorno que recibe y no
+# corre el `kill -1` del final: mataría los procesos de quien prueba.
 cat > "$TMP/devkit-setpriv" <<'EOF'
 #!/bin/sh
+env >>"${0%/*}/entorno-setpriv"
 u=${1#--reuid=}
 shift 2
 [ "$*" = "id -u" ] && { echo "$u"; exit 0; }
+case "$*" in *"kill -KILL -1"*) exit 0 ;; esac
 exec "$@"
 EOF
 chmod +x "$TMP/devkit-setpriv"
@@ -1433,11 +1436,14 @@ check "setup: tope + gracia dejan al menos 120 s al resto del arranque" si \
   "$([ -n "$set_tope" ] && [ -n "$set_gracia" ] && [ -n "$espera_max" ] && [ $((set_tope + set_gracia + 120)) -le "$espera_max" ] && echo si || echo no)"
 
 # H2 (PR 167): setup.sh no ve los tokens del contenedor, pero sí lo mínimo.
+: > "$TMP/entorno-setpriv"
 printf '#!/usr/bin/env bash\nprintf "%%s|%%s|%%s|%%s\\n" "${BWS_ACCESS_TOKEN:-}" "${CLAUDE_CODE_OAUTH_TOKEN:-}" "${GH_TOKEN:-}" "${HTTPS_PROXY:-}" > .devkit/setup.env\n[ -n "${HOME:-}" ] && [ -n "${PATH:-}" ]\n' > "$sw/.devkit/setup.sh"
 BWS_ACCESS_TOKEN=secreto1 CLAUDE_CODE_OAUTH_TOKEN=secreto2 GH_TOKEN=secreto3 HTTPS_PROXY=http://proxy:8888 \
   DEVKIT_WS="$sw" bash "$SETUP_RUN" >/dev/null 2>&1
 check "setup: sale 0 con el entorno mínimo (HOME y PATH presentes)" 0 "$?"
 check "setup: no ve BWS_ACCESS_TOKEN, CLAUDE_CODE_OAUTH_TOKEN ni GH_TOKEN, pero sí el proxy" "|||http://proxy:8888" "$(cat "$sw/.devkit/setup.env" 2>/dev/null)"
+# DEVKIT-452: nada de lo que corre como `devsetup` lleva los tokens.
+check "setup: ninguna llamada a devkit-setpriv lleva los tokens" 0 "$(grep -c '=secreto[123]$' "$TMP/entorno-setpriv")"
 
 # La plantilla de un proyecto nuevo.
 nuevo2="$TMP/proyecto-nuevo-setup"
@@ -1505,6 +1511,8 @@ if [ "${GITHUB_ACTIONS:-}" = true ] || [ "${DEVKIT_TEST_IMAGEN:-}" = 1 ]; then
     check "aislado: no toca CLAUDE.md ni .claude" no "$(dato control)"
     check "aislado: sale por el proxy" por-proxy "$(dato proxy)"
     check "aislado: puede reabrir /dev/stderr" si "$(dato reabre_salida)"
+    check "aislado: setup.sh dejó un hijo en segundo plano" si "$(dato hijo_lanzado)"
+    check "aislado: el hijo en segundo plano ya no existe" no "$(dato hijo_vivo)"
     check "aislado: dev usa lo que instaló" instalada "$(dato dev_usa_herramienta)"
     check "aislado: dev reescribe lo que creó" si "$(dato dev_reescribe)"
     check "aislado: dev borra lo que creó" si "$(dato dev_borra)"

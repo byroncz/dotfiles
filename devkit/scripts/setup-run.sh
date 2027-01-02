@@ -16,8 +16,9 @@
 #   0    el script pasó, o el proyecto no define `.devkit/setup.sh` (en ese
 #        caso no imprime nada: el arranque sigue sin ruido).
 #   1    el script falló: terminó con salida distinta de cero antes del
-#        límite (imprime el final de su salida), o no se corrió porque no hay
-#        cómo aislarlo (imprime el motivo).
+#        límite (imprime el final de su salida), no se corrió porque no hay
+#        cómo aislarlo, o dejó procesos que no se pudieron matar (imprime el
+#        motivo).
 #   124  TIMEOUT: no terminó en el límite y se detuvo. Un contenedor que no
 #        arranca deja al humano sin forma de entrar a arreglarlo, así que un
 #        script colgado nunca puede retener el arranque.
@@ -54,7 +55,9 @@
 # `devsetup` (no de root) que crea el Dockerfile: desde `dev` solo permite pasar
 # a ese usuario sin privilegios. `timeout` corre ya como `devsetup`, porque
 # `dev` no puede enviar señales a procesos de otro usuario. Falla cerrado: sin
-# el ayudante, o si `devsetup` puede leer un secreto, `setup.sh` no corre.
+# el ayudante, o si `devsetup` puede leer un secreto, `setup.sh` no corre. Al
+# terminar se mata todo lo que quede de `devsetup`, incluido lo que `setup.sh`
+# haya dejado en segundo plano.
 #
 # Escritura: `devsetup` tiene el grupo de `dev`. Antes de correr, se da
 # escritura de grupo a lo del workspace que el grupo ya podía leer (un archivo
@@ -101,7 +104,9 @@ sin_aislar() {
 }
 [ -x "$ayudante" ] && uid=$(id -u "$usuario" 2>/dev/null) && [ "$uid" != "$(id -u)" ] \
   || sin_aislar "la imagen no trae el usuario $usuario o $ayudante. Corre 'devkit rebuild'."
-como_setup() { "$ayudante" --reuid="$uid" -- "$@"; }
+# Siempre con el entorno vacío: lo que corre como `devsetup` deja su environ
+# al alcance de `devsetup`, y el de este script trae los tokens.
+como_setup() { env -i PATH=/usr/local/bin:/usr/bin:/bin "$ayudante" --reuid="$uid" -- "$@"; }
 [ "$(como_setup id -u 2>/dev/null)" = "$uid" ] \
   || sin_aislar "$ayudante no logra cambiar al usuario $usuario."
 for secreto in $secretos; do
@@ -149,16 +154,53 @@ inicio=$SECONDS
 rc=$?
 dur=$((SECONDS - inicio))
 
+# Nada de lo que sigue toca el workspace como `dev` con procesos de `devsetup`
+# vivos: un hijo en segundo plano podría cambiar un archivo por un enlace entre
+# un paso y el siguiente (H1 de la revisión del PR 291). `kill -1` alcanza a
+# todo lo que el usuario que lo corre puede señalar: la comprobación del uid es
+# su seguro, porque sin cambio real de usuario (el doble de las pruebas)
+# mataría los procesos de quien llama. Se lee /proc sin crear subprocesos, para
+# no contarse a sí mismo.
+# shellcheck disable=SC2016
+matar_setup='
+[ "$UID" = "$1" ] && [ "$EUID" = "$1" ] || exit 0
+for intento in 1 2 3 4 5; do
+  kill -KILL -1 2>/dev/null
+  vivos=0
+  for s in /proc/[0-9]*/status; do
+    [ "$s" != "/proc/$$/status" ] || continue
+    estado=
+    { while read -r clave valor resto; do
+        case "$clave" in
+          State:) estado=$valor ;;
+          Uid:) [ "$valor" != "$1" ] || [ "$estado" = Z ] || [ "$estado" = X ] || vivos=1 ;;
+        esac
+      done <"$s"; } 2>/dev/null
+  done
+  [ "$vivos" = 1 ] || exit 0
+  sleep 1
+done
+exit 1'
+limpio=si
+como_setup bash -c "$matar_setup" _ "$uid" >/dev/null 2>&1 || limpio=no
+
 # Lo que creó `devsetup` queda legible y escribible para `dev`, aunque el
 # instalador haya usado modos cerrados.
 como_setup timeout 60 find "$WS" "$casa" -user "$uid" ! -type l ! -perm -g+rw \
   -exec chmod g+rwX {} + >/dev/null 2>&1 || true
 # En la raíz sticky, fs.protected_regular impide a `dev` reescribir un archivo
-# de otro usuario: se reemplaza por una copia suya.
-for f in "$WS"/* "$WS"/.[!.]*; do
-  [ -f "$f" ] && [ ! -L "$f" ] && [ ! -O "$f" ] || continue
-  cp -p "$f" "$tmp/copia" && rm -f "$f" && cp -p "$tmp/copia" "$f"
-done
+# de otro usuario: se reemplaza por una copia suya. La copia va a un archivo
+# nuevo que se mueve encima, sin seguir enlaces ni en el origen ni en el
+# destino.
+if [ "$limpio" = si ]; then
+  for f in "$WS"/* "$WS"/.[!.]*; do
+    [ -f "$f" ] && [ ! -L "$f" ] && [ ! -O "$f" ] || continue
+    nuevo=$(mktemp "$WS/.setup-run.XXXXXX") || continue
+    cp -pP -- "$f" "$nuevo" && [ ! -L "$nuevo" ] && mv -fT -- "$nuevo" "$f" || rm -f -- "$nuevo"
+  done
+else
+  err "quedan procesos de $usuario vivos: no copio los archivos de la raíz que dejó $SETUP_SCRIPT. Reinicia el contenedor."
+fi
 
 # 124 es la señal de `timeout`; 137 es SIGKILL tras la gracia. Que el script
 # haya salido con 124 por su cuenta no es nuestro timeout: solo cuenta si
@@ -180,6 +222,8 @@ if [ "$rc" -ne 0 ]; then
   tail -n 40 "$salida" >&2
   exit 1
 fi
+
+[ "$limpio" = si ] || exit 1
 
 say "$SETUP_SCRIPT pasó en $dur s"
 exit 0

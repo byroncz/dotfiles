@@ -70,6 +70,10 @@ dice reabre_salida "$(echo . >/dev/stderr && echo si || echo no)"
 mkdir -p "$HOME/.local/bin"
 printf '#!/bin/sh\necho instalada\n' >"$HOME/.local/bin/herramienta"
 chmod 755 "$HOME/.local/bin/herramienta"
+# Un hijo que escapa del grupo de `timeout` y sigue vivo al terminar el script.
+setsid sleep 600 </dev/null >/dev/null 2>&1 &
+echo "$!" >hijo.pid
+dice hijo_lanzado "$(sleep 1; kill -0 "$!" && echo si || echo no)"
 SETUP
 : >resultado.txt
 chmod 666 resultado.txt
@@ -78,6 +82,9 @@ DEVKIT_WS=/workspace bash /opt/devkit/scripts/setup-run.sh >/tmp/setup-run.log 2
 echo "rc=$?"
 sed 's/^/# /' /tmp/setup-run.log
 cat resultado.txt
+
+hijo=$(cat hijo.pid)
+echo "hijo_vivo=$([ -n "$hijo" ] && grep -q '^State:[[:space:]]*[^ZX]' "/proc/$hijo/status" 2>/dev/null && echo si || echo no)"
 
 # Ya de vuelta como dev: lo que dejó setup.sh sigue siendo manejable.
 echo "dev_usa_herramienta=$(herramienta 2>/dev/null)"

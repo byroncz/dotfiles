@@ -170,6 +170,8 @@ declara sus paquetes de sistema en `apt`, instala sus herramientas en
   `postinstall` de `npm ci` o un build de `uv sync` de un paquete comprometido
   no los ve. Si la imagen no puede garantizarlo, `setup.sh` no corre y el
   arranque lo avisa.
+- Al terminar se mata todo proceso que `setup.sh` haya dejado en segundo plano:
+  no sirve para arrancar un servicio.
 - El aislamiento cubre la instalación, no lo instalado: las dependencias las
   ejecuta después `dev` (en `verify.sh`, por ejemplo), con los secretos a su
   alcance. Instala solo lo fijado en un lockfile con hash.

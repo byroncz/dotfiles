@@ -16,6 +16,8 @@
 #    - Sin stdin: no pidas nada por teclado.
 #    - Aislado: no puede leer /run/devkit, /run/secrets, el HOME de `dev` ni el
 #      entorno de los procesos del arranque. No hereda los tokens.
+#    - Al terminar se mata todo lo que haya dejado en segundo plano: no sirve
+#      para arrancar un servicio.
 #    - Escribe en el workspace, salvo .git, .claude, .devkit, .vscode,
 #      .mcp.json, CLAUDE.md y AGENTS.md.
 #      Tampoco renombra ni borra lo que `dev` ya tenía en la raíz.
