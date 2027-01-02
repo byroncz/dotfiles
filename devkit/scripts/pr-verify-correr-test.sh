@@ -105,6 +105,16 @@ check "corrida: deshace un commit y un cambio de rama sin mover main" 0 \
 intacto "corrida que comitea"
 check "corrida: main sigue en su sitio" "$head" "$(git -C "$repo" rev-parse main)"
 
+
+# Un worktree parado en una rama, no en HEAD suelto: lo que se comitee allí se
+# descarta y la rama vuelve a su head.
+en_rama="$tmp/wt/devkit-verify-10"
+git -C "$repo" worktree add -q -b revision "$en_rama"
+check "worktree en una rama: sale con 0" 0 \
+  "$(correr 10 -- bash -c 'echo x >>suite.sh && git -c user.name=p -c user.email=p@x commit -qam x; echo y >>lib/suma.sh')"
+check "worktree en una rama: vuelve a la rama, en su head y limpio" "revision $head " \
+  "$(git -C "$en_rama" branch --show-current) $(git -C "$en_rama" rev-parse HEAD) $(git -C "$en_rama" status --porcelain)"
+
 # --- procesos ---
 check "corrida: sale normal aunque deje un proceso" 0 \
   "$(correr 7 -- bash -c "sleep 60 & echo \$! >'$tmp/huerfano'")"
