@@ -4536,4 +4536,40 @@ check_log "sin Clave: cerrado o mergeado, lo da por resuelto" \
   'PR #165 deja de estar sin Clave: ya no está abierto'
 check_igual "sin Clave: cerrado, una sola salida" 1 "$(sc_salidas 165)"
 
+# --- Opción desconocida (DEVKIT-557) ----------------------------------------
+# Caja propia y siempre bajo timeout: un workspace vacío, sin `.git` ni
+# devkit.toml, y sin GH_TOKEN. Si el bucle llega a arrancar, no consulta
+# GitHub, Notion ni la cola, y el caso falla en vez de colgar la suite.
+OPC=$(mktemp -d -p "$TMP")
+mkdir "$OPC/ws"
+opc_rechaza() {  # opc_rechaza <nombre> <workspace> <opción>
+  local rc
+  env -u GH_TOKEN DEVKIT_WS="$2" DEVKIT_RUN_DIR="$OPC/run" \
+    timeout "$TOPE_ESPERA" bash "$WATCH" "$3" >"$OPC/out" 2>"$OPC/err"
+  rc=$?
+  check_igual "$1: sale con 64" 64 "$rc"
+  check_igual "$1: la nombra en stderr" "watch.sh: opción desconocida: $3" "$(cat "$OPC/err")"
+  check_igual "$1: no arranca el bucle" "" "$(cat "$OPC/out")"
+}
+opc_rechaza "opción desconocida" "$OPC/ws" --no-existe
+opc_rechaza "opción desconocida sin workspace" "$OPC/no-hay" --no-existe
+opc_rechaza "argumento sin guiones" "$OPC/ws" cualquiercosa
+check_igual "opción desconocida: no crea RUN_DIR" no "$([ -e "$OPC/run" ] && echo si || echo no)"
+
+# Sin argumentos el bucle arranca. `timeout` abre un grupo de procesos con su
+# PID y le reenvía la señal, así que el grupo vacío prueba que no quedó vivo
+# ni el vigilante de modo alto.
+opc_grupo_vacio() {  # opc_grupo_vacio <pgid>
+  ps -e -o pgid=,stat= | awk -v g="$1" '$1 == g && $2 !~ /^Z/ { v = 1 } END { exit v }'
+}
+env -u GH_TOKEN DEVKIT_WS="$OPC/ws" DEVKIT_RUN_DIR="$OPC/run" \
+  timeout $((TOPE_ESPERA * 2)) bash "$WATCH" >"$OPC/out" 2>&1 &
+OPC_PID=$!
+esperar grep -q 'vigilancia iniciada' "$OPC/out"
+check_igual "sin argumentos: arranca el bucle" 0 "$?"
+kill "$OPC_PID" 2>/dev/null
+wait "$OPC_PID" 2>/dev/null
+esperar opc_grupo_vacio "$OPC_PID"
+check_igual "sin argumentos: al detenerlo no queda ningún proceso" 0 "$?"
+
 exit $fail

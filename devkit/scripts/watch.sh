@@ -140,7 +140,8 @@
 # `bash watch.sh --decide-merged < pr.json` la del PR mergeado, para el JSON
 # de `gh pr view <N> --json comments`. Los hooks `--quota-hit`, `--quota-reset`
 # y `--run-skill` prueban el relanzamiento por cuota agotada y por error
-# transitorio; ver watch-test.sh.
+# transitorio; ver watch-test.sh. Sin argumentos arranca el bucle; un primer
+# argumento que no sea una de las opciones sale con 64 y la nombra en stderr.
 #
 # `bash watch.sh --pendiente` (DEVKIT-532) responde qué haría el bucle en su
 # siguiente pasada, sin hacerlo: solo lee, no necesita que exista RUN_DIR y
@@ -217,6 +218,30 @@
 # `--vigilar-alto-once`, `--pasada` y `--pasada-n` prueban cada pieza sin
 # tocar GitHub; ver watch-test.sh.
 set -u
+
+# Una opción que no está en la lista se rechaza antes de tocar nada
+# (DEVKIT-557): si sigue de largo, arranca un segundo bucle real junto al del
+# contenedor. No basta un `*)` en el despacho del final: para entonces el
+# `case` de entorno ya creó RUN_DIR, o ya salió con 0 por falta de workspace.
+# Quien agregue una opción la escribe en esta lista y también donde se atiende
+# (el `case` de despacho, al final del archivo).
+opcion_desconocida() {
+  printf 'watch.sh: opción desconocida: %s\n' "$1" >&2
+  exit 64
+}
+if [ "$#" -gt 0 ]; then
+  case "$1" in
+    --decide|--decide-merged|--pendiente|--varada|--key-of) ;;
+    --quota-hit|--quota-reset|--sleep-or-poke|--run-skill|--cycle-cost) ;;
+    --orphan-branch|--rama-huerfana|--agentes-vivos|--merged-once|--block-pr) ;;
+    --lanzar-cola|--lanzar-cola-n|--intentar-lanzar-cola|--modo-actual) ;;
+    --vigilar-alto-once|--pasada|--pasada-n|--espera-aprobacion) ;;
+    --arrastrar-hijas|--documentar|--fix|--caso-fix|--caso-revisar) ;;
+    --caso-fix-humano|--caso-mezclar|--procesar-pr) ;;
+    *) opcion_desconocida "$1" ;;
+  esac
+fi
+
 WS="${DEVKIT_WS:-/workspace}"
 RUN_DIR="${DEVKIT_RUN_DIR:-/run/devkit}"
 LAUNCHED="$RUN_DIR/launched"
@@ -2738,7 +2763,8 @@ modo_pendiente() {
 # DEVKIT_TASK_BLOCK_BIN o dobles de notion.sh y devkit-run.sh; `--fix`, en
 # ambos; `--caso-fix`/`--caso-revisar`/`--procesar-pr`, en los mismos que
 # `--fix`/`--run-skill` y en DEVKIT_RUN_DIR para `launched`. Ver
-# watch-test.sh.
+# watch-test.sh. Una opción nueva se agrega también a la lista del principio
+# del archivo; sin eso se rechaza como desconocida (DEVKIT-557).
 case "${1:-}" in
   --pendiente)
     modo_pendiente
@@ -2882,6 +2908,11 @@ case "${1:-}" in
     CODE="${5:-}"
     procesar_pr "${2:-}" "${3:-}" "${4:-}" "${6:-false}"
     exit 0
+    ;;
+  ?*)
+    # Está en la lista del principio y no tiene rama aquí: tampoco arranca el
+    # bucle.
+    opcion_desconocida "$1"
     ;;
 esac
 
