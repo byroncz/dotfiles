@@ -10305,8 +10305,7 @@ FIN
   # fallaría con COLUMNS=60.
   local sleeper_ww logf_larga_ww ww_pid watch_ww tabla_ww
   sleeper_ww="$tmp/sleeper-ww"
-  printf '#!/usr/bin/env bash\nsleep 5\n' >"$sleeper_ww"
-  chmod +x "$sleeper_ww"
+  doble_retenido "$sleeper_ww" </dev/null
   logf_larga_ww="$tmp/ww/relleno-$(printf 'x%.0s' $(seq 1 80))/task-start-1.log"
   mkdir -p "$(dirname "$logf_larga_ww")"
   "$sleeper_ww" --worker /task-start DEVKIT-9 "$logf_larga_ww" opus high 40 &
@@ -10314,6 +10313,8 @@ FIN
   watch_ww="$tmp/ww/watch.log"
   printf '%s task-start-1 lanzando (origen=humano): "/task-start DEVKIT-9" log=%s\n' \
     "$(date -u +%FT%T%:z)" "$logf_larga_ww" >"$watch_ww"
+  # Con `.vivo` escrito, `ps` ya lo muestra con sus argumentos.
+  esperar test -s "$sleeper_ww.vivo"
   tabla_ww=$(COLUMNS=60 estado_filas "$watch_ww" "$(date +%s)")
   kill "$ww_pid" 2>/dev/null; wait "$ww_pid" 2>/dev/null
   check "estado_filas con COLUMNS=60 y ps real: sigue viendo el proceso (-ww)" "en curso" \
@@ -10327,7 +10328,7 @@ FIN
   # `claude -p` del mismo prompt: uno bajo un worker viejo (55500), otro bajo
   # la raíz real.
   local root_pid pslist_conf salida_conf claude_nuevo_pid
-  sleep 5 &
+  sleep 300 &  # vive hasta el `kill` de abajo
   root_pid=$!
   claude_nuevo_pid=$((root_pid + 20000))
   pslist_conf="$tmp/ps-confirmar"
