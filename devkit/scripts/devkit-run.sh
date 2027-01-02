@@ -62,9 +62,11 @@
 #     antes hacía `--estado` a secas); sin tty (pipe, `$(...)`, redirección)
 #     siempre es foto, con o sin bandera. La cabecera de seguimiento trae
 #     `bucle: ...`:
-#     `vivo` (tick reciente), `esperando <skill>-<n>` (una skill de origen
-#     bucle en curso explica la falta de tick, sin alarma), `SIN SEÑAL` (ni lo
-#     uno ni lo otro) o `MUERTO` (watch.sh no está en `ps`).
+#     `vivo` (tick reciente; `vivo sin GitHub` si falta GH_TOKEN o .git),
+#     `esperando <skill>-<n>` (una skill de origen bucle en curso explica la
+#     falta de tick, sin alarma), `en modo alto` (no consulta GitHub; no exige
+#     tick), `SIN SEÑAL` (nada de lo anterior) o `MUERTO` (watch.sh no está en
+#     `ps`).
 #   devkit-run --tablero [--foto]
 #     Cards activas del proyecto (Lista, En progreso, Revisión automática,
 #     Lista para merge, Bloqueada) en una tabla de consola: Clave, Estado,
@@ -2104,16 +2106,15 @@ atender_sesion_caducada() {  # atender_sesion_caducada <prompt> <log> [estado pr
 # es de autenticación; con otra causa (cuota, un 529) un /login no arregla nada.
 # <bucle_texto> es el de `senal_bucle`, y decide qué se promete:
 #   MUERTO             no hay watch.sh: nadie reintenta.
-#   SIN SEÑAL          watch.sh está en `ps`, sin tick reciente. En modo alto o
-#                      sin GH_TOKEN `pasada` corre la sonda y no da el tick; si
-#                      no es eso, puede estar colgado. No se afirma ni que
-#                      reintenta ni que está parado.
-#   vivo o esperando   reintenta solo.
+#   SIN SEÑAL          watch.sh está en `ps`, sin tick reciente: puede estar
+#                      colgado. No se afirma ni que reintenta ni que está parado.
+#   el resto           (vivo, esperando, modo alto) reintenta solo: `pasada`
+#                      corre la sonda en cualquier modo, con o sin GitHub.
 aviso_sesion() {  # aviso_sesion [bucle_texto]
   local _desde motivo="" causa="" sigue
   case "${1:-}" in
     *MUERTO*) sigue="bucle parado, nadie reintenta" ;;
-    *'SIN SEÑAL'*) sigue="bucle sin señal reciente (normal en modo alto o sin GH_TOKEN)" ;;
+    *'SIN SEÑAL'*) sigue="bucle sin señal reciente" ;;
     *) sigue="el bucle reintenta solo" ;;
   esac
   IFS=$'\t' read -r _desde motivo causa 2>/dev/null <"$SESION_FILE"
@@ -4395,8 +4396,9 @@ mostrar_estado() {  # mostrar_estado [permitir_refresco_cuota=1] [idx=0] [fijo=1
 # síncrona -`run_skill` espera a que termine antes de seguir con el próximo
 # PR- así que el tick "consultando GitHub" no puede llegar mientras esa skill
 # sigue corriendo, y una corrección larga (13 min con DEVKIT-87) disparaba
-# `SIN SEÑAL` con el bucle vivo. Orden de las cuatro ramas, cada una excluye
-# a las de abajo:
+# `SIN SEÑAL` con el bucle vivo. El tick es la línea que `pasada` deja en cada
+# vuelta: "consultando GitHub" o, si no consulta, "sin consultar GitHub:
+# <motivo>" (DEVKIT-494). Orden de las ramas, cada una excluye a las de abajo:
 #   1. `watch.sh` no está en `ps`: `MUERTO`, no hay bucle que espere nada.
 #   2. Una fila `en curso` de origen `bucle`, salvo `task-start` (DEVKIT-97
 #      H2), explica la falta de tick: el bucle está esperando a esa skill, no
@@ -4409,9 +4411,14 @@ mostrar_estado() {  # mostrar_estado [permitir_refresco_cuota=1] [idx=0] [fijo=1
 #      pr-review/task-fix/task-close/task-document (`--sync`, con `wait`).
 #      Contarlo aquí taparía un SIN SEÑAL real de `watch.sh` mientras ese
 #      worker, ajeno al tick, sigue corriendo.
-#   3. Sin skill que lo explique, el último tick (o su ausencia total) más
-#      viejo que el doble de INTERVALO_BUCLE: `SIN SEÑAL` de verdad.
-#   4. Cualquier otro caso: vivo, con la edad del último tick.
+#   3. Modo alto: `en modo alto`, sin mirar la edad del tick (DEVKIT-494). El
+#      modo se lee de MODO_FILE, no del log: vale aunque la pasada que lo
+#      anuncia no haya llegado. A cambio, en alto no se detecta un bucle colgado.
+#   4. Sin skill ni modo que lo explique, el último tick (o su ausencia total)
+#      más viejo que el doble de INTERVALO_BUCLE: `SIN SEÑAL` de verdad.
+#   5. Cualquier otro caso: vivo, con la edad del último tick; "sin GitHub" si
+#      ese tick dice que falta GH_TOKEN o .git. Lo decide el log y no el entorno
+#      del monitor, que es otro proceso y puede tener otras variables.
 # Por `ps` de PS_BIN y `estado_filas` sobre el mismo `wlog`, como el resto de
 # este archivo, para poder fijarlo en la autoprueba.
 # <color> no vacío pinta la rama `SIN SEÑAL`/`MUERTO` en rojo (DEVKIT-81 H4,
@@ -4440,15 +4447,21 @@ senal_bucle() {  # senal_bucle <watch.log> <ahora epoch> [color]
       return 0
     fi
   done < <(estado_filas "$wlog" "$ahora")
-  tick=$(grep -E '^[^ ]+ consultando GitHub$' "$wlog" 2>/dev/null | tail -1 | awk '{print $1}')
+  if [ "$(modo_actual)" = alto ]; then
+    printf 'bucle: vivo, en modo alto no consulta GitHub\n'
+    return 0
+  fi
+  tick=$(grep -E '^[^ ]+ (consultando GitHub$|sin consultar GitHub: )' "$wlog" 2>/dev/null | tail -1)
   if [ -z "$tick" ]; then
     printf '%sbucle: SIN SEÑAL, watch.sh vive pero sin ningún tick "consultando GitHub" todavía%s\n' "$rojo" "$reset"
     return 0
   fi
-  t0=$(date -d "$tick" +%s 2>/dev/null || echo "$ahora")
+  t0=$(date -d "${tick%% *}" +%s 2>/dev/null || echo "$ahora")
   edad=$((ahora - t0))
   if [ "$edad" -gt "$((2 * INTERVALO_BUCLE))" ]; then
     printf '%sbucle: SIN SEÑAL hace %s%s\n' "$rojo" "$(hace "$edad")" "$reset"
+  elif [[ $tick == *' falta GH_TOKEN o .git' ]]; then
+    printf 'bucle: vivo sin GitHub (falta GH_TOKEN o .git), último tick hace %s\n' "$(hace "$edad")"
   else
     printf 'bucle: vivo, último tick hace %s\n' "$(hace "$edad")"
   fi
@@ -10006,6 +10019,9 @@ FIN
     "$([ "$total_muchas" -le $((20 - 3)) ] && echo 1 || echo 0)"
 
   # DEVKIT-81: señal de vida del bucle en la cabecera de `--estado --seguir`.
+  # `senal_bucle` lee el modo (DEVKIT-494): sin un MODO_FILE inexistente, un
+  # /run/devkit/modo en alto del host rompería estas pruebas.
+  MODO_FILE="$tmp/senal-sin-modo"
   local pslist_bucle_vivo pslist_sin_bucle tick_log tick_viejo_log
   pslist_bucle_vivo="$tmp/ps-bucle-vivo"
   printf '#!/usr/bin/env bash\necho "1 bash /workspace/devkit/scripts/watch.sh"\n' >"$pslist_bucle_vivo"
@@ -10042,6 +10058,55 @@ FIN
     "$(PS_BIN="$pslist_bucle_vivo" senal_bucle "$tick_viejo_log" "$ahora" 1)"
   check "senal_bucle: vivo no se pinta aunque se pida color" "bucle: vivo, último tick hace 1m" \
     "$(PS_BIN="$pslist_bucle_vivo" senal_bucle "$tick_log" "$ahora" 1)"
+
+  # DEVKIT-494: un bucle vivo que no consulta GitHub no se presenta como
+  # caído. Cada caso arma lo que ve la cabecera de `--estado` (línea del bucle
+  # y punto) y la fila (en espera), con la misma foto de `ps` y watch.log.
+  visto_494() {  # visto_494 <ps> <watch.log> -> "<bucle> | <palabra del punto> | <DETALLE>"
+    local bucle
+    bucle=$(PS_BIN="$1" senal_bucle "$2" "$ahora")
+    printf '%s | %s | %s' "$bucle" \
+      "$(punto_estado "" "$bucle" 0 1 0 0 | cut -d' ' -f2-)" \
+      "$(ESPERA_CACHE="$tmp/494-espera" ESPERA_LOCK="$tmp/494-espera.lock" COLA_BIN=false \
+          fila_en_espera "$2" "$ahora" "$bucle" | awk -F'\t' '{print $6}')"
+  }
+  printf '%s\t0\t0\t0\t-\n' "$(date +%s)" >"$tmp/494-espera"
+  local alto_494="modo alto: no se toma la siguiente card de la cola hasta reanudar"
+  printf '%s vigilancia iniciada (cada 120s)\n' "$(date -u -d "@$((ahora - 3600))" +%FT%TZ)" >"$tmp/494-sin-tick.log"
+  { cat "$tmp/494-sin-tick.log"; cat "$tick_viejo_log"; } >"$tmp/494-tick-viejo.log"
+  MODO_FILE="$tmp/494-modo"
+  echo alto >"$MODO_FILE"
+  check "DEVKIT-494: alto con watch.sh vivo y tick viejo, nombra el modo y no está parado" \
+    "bucle: vivo, en modo alto no consulta GitHub | en espera | $alto_494" \
+    "$(visto_494 "$pslist_bucle_vivo" "$tmp/494-tick-viejo.log")"
+  check "DEVKIT-494: alto con watch.sh vivo y ningún tick, igual" \
+    "bucle: vivo, en modo alto no consulta GitHub | en espera | $alto_494" \
+    "$(visto_494 "$pslist_bucle_vivo" "$tmp/494-sin-tick.log")"
+  local modo_494
+  for modo_494 in trabajo pausa alto; do
+    echo "$modo_494" >"$MODO_FILE"
+    check "DEVKIT-494: sin watch.sh en ps, MUERTO y bucle parado en modo $modo_494" \
+      "bucle: MUERTO, no encuentro watch.sh en ps | parado | bucle parado" \
+      "$(visto_494 "$pslist_sin_bucle" "$tmp/494-tick-viejo.log")"
+  done
+  echo trabajo >"$MODO_FILE"
+  check "DEVKIT-494: trabajo con watch.sh vivo y tick viejo, sigue SIN SEÑAL" \
+    "bucle: SIN SEÑAL hace 5m | parado | bucle parado" \
+    "$(visto_494 "$pslist_bucle_vivo" "$tmp/494-tick-viejo.log")"
+  printf '%s sin consultar GitHub: falta GH_TOKEN o .git\n' "$(date -u -d "@$((ahora - 60))" +%FT%TZ)" \
+    >"$tmp/494-sin-github.log"
+  check "DEVKIT-494: sin GH_TOKEN con tick reciente, vivo sin GitHub" \
+    "bucle: vivo sin GitHub (falta GH_TOKEN o .git), último tick hace 1m" \
+    "$(PS_BIN="$pslist_bucle_vivo" senal_bucle "$tmp/494-sin-github.log" "$ahora")"
+  printf '%s sin consultar GitHub: falta GH_TOKEN o .git\n' \
+    "$(date -u -d "@$((ahora - 2 * INTERVALO_BUCLE - 60))" +%FT%TZ)" >"$tmp/494-sin-github-viejo.log"
+  check "DEVKIT-494: sin GH_TOKEN con tick viejo, SIN SEÑAL" "bucle: SIN SEÑAL hace 5m" \
+    "$(PS_BIN="$pslist_bucle_vivo" senal_bucle "$tmp/494-sin-github-viejo.log" "$ahora")"
+  printf '%s sin consultar GitHub: modo alto\n' "$(date -u -d "@$((ahora - 60))" +%FT%TZ)" >"$tmp/494-reanudado.log"
+  check "DEVKIT-494: recién reanudado, el tick dado en alto vale como señal" "bucle: vivo, último tick hace 1m" \
+    "$(PS_BIN="$pslist_bucle_vivo" senal_bucle "$tmp/494-reanudado.log" "$ahora")"
+  MODO_FILE="$tmp/494-sin-modo"
+  unset -f visto_494
 
   # DEVKIT-97: caso 2, una fila en curso de origen bucle explica por qué el
   # tick no llegó -`run_skill` en watch.sh espera de forma síncrona a que la

@@ -2528,9 +2528,7 @@ pasada() {
   modo=$(modo_actual)
   registrar_cambio_modo "$modo"
   # Con la sesión caducada (DEVKIT-388), una llamada de prueba por pasada, en
-  # cualquier modo, y no nace ninguna skill. El tick "consultando GitHub" de más
-  # abajo sigue saliendo salvo en alto o sin GH_TOKEN: ahí la sonda corre igual,
-  # pero `senal_bucle` dice SIN SEÑAL con el bucle vivo.
+  # cualquier modo, y no nace ninguna skill.
   [ ! -f "$SESION_FILE" ] || "$DEVKIT_RUN" --sonda-sesion || true
 
   CODE=$(project_code)
@@ -2547,7 +2545,10 @@ pasada() {
   # siguiente `--estado` sin esperar el resto del intervalo.
   [ -z "$CODE" ] || intentar_lanzar_cola "$(date +%s)"
 
-  [ "$modo" != alto ] || return 0
+  # Toda pasada deja un tick, consulte o no GitHub (DEVKIT-494): `senal_bucle`
+  # corre en otro proceso y solo por watch.log sabe que el bucle sigue vivo.
+  # Sin el de alto, `--reanudar` mostraba SIN SEÑAL hasta la pasada siguiente.
+  [ "$modo" != alto ] || { log "sin consultar GitHub: modo alto"; return 0; }
 
   if hay_github; then
     BOT="$(gh api user --jq .login 2>/dev/null)"
@@ -2585,6 +2586,8 @@ pasada() {
     # Al final (DEVKIT-470): una card que quedó en Lista para merge en esta
     # misma pasada se avisa sin esperar el intervalo siguiente.
     avisar_espera_aprobacion
+  else
+    log "sin consultar GitHub: falta GH_TOKEN o .git"
   fi
 }
 
