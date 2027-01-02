@@ -881,6 +881,11 @@ model_effort_of() {  # model_effort_of <prompt> [ronda]
 # Vale lo mismo durante toda la sesión, aunque el agente invoque `task-submit`
 # como sub-skill dentro de ella.
 #
+# DEVKIT_CLAVE es la Clave de la card de este lanzamiento, la primera de la
+# primera línea del prompt (DEVKIT-644): `hook-stop.sh` juzga esa card y no la
+# que diga la rama del workspace. Va vacía si el prompt no nombra ninguna
+# (pr-review recibe un número de PR), para no heredar la de quien llama.
+#
 # Líneas "NOMBRE=valor" de ENV_HEREDABLE presentes en el entorno de quien
 # llama, para copiarlas al `claude -p` hijo con `env -i` (DEVKIT-65). Función
 # aparte para poder probarla sin lanzar nada de verdad.
@@ -1015,8 +1020,9 @@ perfil_disallow_de() {  # perfil_disallow_de <skill>
 }
 
 run_claude() {  # run_claude <prompt> <modelo> <esfuerzo>
-  local skill prompt=$1
+  local skill clave prompt=$1
   skill=$(printf '%s' "$1" | sed -nE 's#^/([a-zA-Z-]+).*#\1#p')
+  clave=$(printf '%s' "$1" | head -1 | grep -oE '[A-Z][A-Z0-9]+-[0-9]+' | head -1)
   # Preparación mecánica de pr-review (DEVKIT-93): antes de gastar un solo
   # turno de Opus, `review-prep.sh` repite los pasos 1 a 5 de la skill y sus
   # comprobaciones de la rúbrica en bash. Salida 3: nada que revisar (PR
@@ -1046,7 +1052,7 @@ $material"
   fi
   local -a extra=(
     "DEVKIT_ORIGEN=" "DEVKIT_MODELO_FORZADO=" "DEVKIT_RONDA="
-    "DEVKIT_MODEL=$2" "DEVKIT_EFFORT=$3" "DEVKIT_SKILL=$skill"
+    "DEVKIT_MODEL=$2" "DEVKIT_EFFORT=$3" "DEVKIT_SKILL=$skill" "DEVKIT_CLAVE=$clave"
     "DEVKIT_SCRIPTS_DIR=$HERE" "DEVKIT_RUN_DIR=$RUN_DIR"
   )
   [ -z "${DEVKIT_LOCK_HELD:-}" ] || extra+=("DEVKIT_LOCK_HELD=$DEVKIT_LOCK_HELD")
@@ -8434,6 +8440,26 @@ FIN
   check "worker exporta DEVKIT_SKILL con el nombre de la skill lanzada" "task-fix" \
     "$(jq -r .result "$tmp/run/espejo-skill.log" 2>/dev/null)"
 
+  # DEVKIT-644: la Clave del lanzamiento llega igual, y es la de la primera
+  # línea del prompt: ni la que nombre un comentario después, ni la heredada.
+  local espejo_clave
+  espejo_clave="$tmp/claude-espejo-clave"
+  cat >"$espejo_clave" <<'FIN'
+#!/usr/bin/env bash
+printf '{"result":"%s","total_cost_usd":0,"num_turns":1}\n' "${DEVKIT_CLAVE:-vacío}"
+FIN
+  chmod +x "$espejo_clave"
+  DEVKIT_CLAVE=DEVKIT-9 DEVKIT_CLAUDE_BIN="$espejo_clave" DEVKIT_RUN_DIR="$tmp/run" DEVKIT_WS="$tmp" \
+    bash "$HERE/devkit-run.sh" --worker $'/task-fix DEVKIT-3 igual que en DEVKIT-4\nver DEVKIT-5' \
+    "$tmp/run/espejo-clave.log" modelo-x high 40 >/dev/null 2>&1
+  check "worker exporta DEVKIT_CLAVE con la card del lanzamiento" "DEVKIT-3" \
+    "$(jq -r .result "$tmp/run/espejo-clave.log" 2>/dev/null)"
+  DEVKIT_CLAVE=DEVKIT-9 DEVKIT_CLAUDE_BIN="$espejo_clave" DEVKIT_RUN_DIR="$tmp/run" DEVKIT_WS="$tmp" \
+    bash "$HERE/devkit-run.sh" --worker $'/task-fix sin card\nver DEVKIT-5' \
+    "$tmp/run/espejo-sin-clave.log" modelo-x high 40 >/dev/null 2>&1
+  check "worker sin Clave en el prompt no hereda DEVKIT_CLAVE" "vacío" \
+    "$(jq -r .result "$tmp/run/espejo-sin-clave.log" 2>/dev/null)"
+
   # H1 de pr-review (DEVKIT-65): DEVKIT_LANZADOR=watch, que watch.sh fija al
   # llamar a --sync para que task-fix sepa que lo lanzó el bucle y no firme
   # manual=1, debe llegar al `claude -p` hijo pese a ENV_LIMPIO=1 y su lista
@@ -13218,6 +13244,18 @@ FIN
 
   check "hook-stop: fuera de task-start/task-fix, no hace nada" "" \
     "$(echo '{}' | DEVKIT_SKILL=pr-review DEVKIT_WS="$hs_dir/ws" DEVKIT_RUN_DIR="$hs_dir/run" bash "$HERE/hook-stop.sh")"
+  # DEVKIT-644: sesión lanzada para DEVKIT-9301 con el workspace en la rama de
+  # la 9302. En cada estado que haría bloquear, la salida va vacía: ninguna
+  # orden sobre la rama ajena, aunque nombrara la card correcta.
+  hs_ajena() {  # hs_ajena <skill> <estado>
+    check "hook-stop: rama de otra card ($2, $1), no ordena nada" "" \
+      "$(echo '{}' | DEVKIT_CLAVE=DEVKIT-9301 DEVKIT_SKILL="$1" DEVKIT_GH_BIN="$hs_dir/gh" DEVKIT_WS="$hs_dir/ws" \
+         DEVKIT_RUN_DIR="$(mktemp -d -p "$hs_dir")" DEVKIT_NOTION_BIN="$hs_dir/notion-en-progreso" bash "$HERE/hook-stop.sh")"
+  }
+  hs_ajena task-start "rama sin subir"
+  hs_ajena task-fix "rama sin subir"
+  check "hook-stop: Clave del lanzamiento igual a la de la rama, bloquea" 'block' \
+    "$(echo '{}' | DEVKIT_CLAVE=DEVKIT-9302 DEVKIT_SKILL=task-fix DEVKIT_STOP_ID=644 DEVKIT_GH_BIN="$hs_dir/gh" DEVKIT_WS="$hs_dir/ws" DEVKIT_RUN_DIR="$hs_dir/run" bash "$HERE/hook-stop.sh" | jq -r .decision)"
   # DEVKIT_STOP_ID fija el mismo id de contador en las tres llamadas: cada una
   # corre en su propio subshell de pipeline (un $PPID distinto), y el conteo
   # de "misma sesión" que se prueba aquí depende de compartirlo.
@@ -13255,6 +13293,7 @@ FIN
   check "hook-stop: rama subida pero card En progreso sin PR, bloquea" 'block' \
     "$(echo '{}' | DEVKIT_SKILL=task-fix DEVKIT_WS="$hs_dir/ws" DEVKIT_RUN_DIR="$hs_dir/run2" \
        DEVKIT_NOTION_BIN="$hs_dir/notion-en-progreso" bash "$HERE/hook-stop.sh" | jq -r .decision)"
+  hs_ajena task-fix "card En progreso sin PR"
 
   cat >"$hs_dir/notion-con-pr" <<'FIN'
 #!/usr/bin/env bash
@@ -13271,6 +13310,7 @@ FIN
   check "hook-stop: en task-fix, la instrucción es comitear y pushear (no task-submit.sh)" true \
     "$(echo '{}' | DEVKIT_SKILL=task-fix DEVKIT_WS="$hs_dir/ws" DEVKIT_RUN_DIR="$hs_dir/run4" bash "$HERE/hook-stop.sh" \
        | jq -r '(.reason | contains("git push origin")) and ((.reason | contains("task-submit.sh")) | not)')"
+  hs_ajena task-fix "cambios sin commitear"
   rm -f "$hs_dir/ws/algo.txt"
 
   git -C "$hs_dir/ws" commit -q --allow-empty -m "commit local sin subir" --no-gpg-sign
@@ -13278,6 +13318,7 @@ FIN
   check "hook-stop: commit local sin subir a origin, bloquea nombrando el motivo" true \
     "$(echo '{}' | DEVKIT_SKILL=task-fix DEVKIT_WS="$hs_dir/ws" DEVKIT_RUN_DIR="$hs_dir/run5" bash "$HERE/hook-stop.sh" \
        | jq -r '.decision == "block" and (.reason | contains("commits sin subir"))')"
+  hs_ajena task-fix "commit sin subir"
 
   # H8: session_id del JSON arma la clave del contador en vez de $PPID, que
   # cambia en cada llamada porque cada una corre en su propio subshell de
@@ -13857,6 +13898,9 @@ $card_md"
       exit $?
     fi
     unset DEVKIT_TEST_CENTINELA
+    # La suite que corre una sesión hereda la Clave de su lanzamiento, y las
+    # pruebas de hook-stop.sh la leerían como propia (DEVKIT-644).
+    unset DEVKIT_CLAVE
     run_tests
     exit $?
     ;;

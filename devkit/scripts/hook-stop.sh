@@ -12,6 +12,13 @@
 # task-document, epic-plan) no dejan una card a medio entregar de la misma
 # forma y siguen solo bajo la red de `devkit-run`.
 #
+# La card que juzga es la del lanzamiento: `devkit-run` exporta su Clave en
+# `DEVKIT_CLAVE` (DEVKIT-644). Lo que mira en git sale de la rama del
+# workspace, así que solo juzga si esa rama es de la misma card. Si es de
+# otra, deja terminar sin ordenar nada: comitear, subir o entregar desde ahí
+# actuaría sobre la card ajena. Sin `DEVKIT_CLAVE` (lanzamiento sin Clave, o
+# un `devkit-run` anterior a este cambio) toma la card de la rama.
+#
 # Máximo dos bloqueos por sesión, contados en /run/devkit/stop-<session_id
 # del JSON del hook>: sin este tope, una sesión que no logra resolver el
 # motivo (por ejemplo, sin acceso a git o a Notion) se quedaría reintentando
@@ -58,6 +65,7 @@ fi
 rama=$(git -C "$WS" rev-parse --abbrev-ref HEAD 2>/dev/null) || exit 0
 clave=$(printf '%s' "$rama" | grep -oE '[A-Z][A-Z0-9]+-[0-9]+' | head -1)
 [ -n "$clave" ] || exit 0
+[ -z "${DEVKIT_CLAVE:-}" ] || [ "$clave" = "$DEVKIT_CLAVE" ] || exit 0
 
 motivo=""
 if [ -n "$(git -C "$WS" status --porcelain 2>/dev/null)" ]; then
