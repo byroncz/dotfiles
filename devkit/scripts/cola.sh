@@ -29,7 +29,7 @@
 #                    `sin-criterios<TAB>Clave` por cada una sin ellos. No
 #                    imprime las de `Agente` = `humano` ni las que esperan una
 #                    dependencia. Una Épica editada hace menos de
-#                    `DEVKIT_COLA_GRACIA` segundos (600; 0 no espera) no sale
+#                    `DEVKIT_COLA_GRACIA` segundos (300; 0 no espera) no sale
 #                    como `planificar` (DEVKIT-520). Nada si hay una Tarea en
 #                    curso, un `task-start` vivo o un `epic-plan` vivo. Sale con
 #                    1 si no pudo consultar Notion
@@ -107,8 +107,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS="${DEVKIT_WS:-/workspace}"
 NOTION="${DEVKIT_NOTION_BIN:-$HERE/notion.sh}"
 PS_BIN="${DEVKIT_PS_BIN:-ps}"
-GRACIA="${DEVKIT_COLA_GRACIA:-600}"
-case "$GRACIA" in *[!0-9]*) GRACIA=600 ;; esac
+GRACIA="${DEVKIT_COLA_GRACIA:-300}"
+case "$GRACIA" in *[!0-9]*) GRACIA=300 ;; esac
 
 err() { printf 'cola.sh: %s\n' "$*" >&2; }
 
@@ -1633,20 +1633,25 @@ FIN
     shift
     epica "$@" | jq -c --arg t "2026-01-01T$hora:00.000Z" '. + {editado: $t}'
   }
-  reciente=$(editada 23:55 libre 450)
-  vieja=$(editada 23:45 libre 451)
-  check "gracia: editada hace 5 min, --planificar no la ofrece" "" \
+  reciente=$(editada 23:57 libre 450)
+  vieja=$(editada 23:53 libre 451)
+  check "gracia: editada hace 3 min, --planificar no la ofrece" "" \
     "$(DEVKIT_AHORA=$ahora planificar "$reciente")"
-  check "gracia: editada hace 15 min, --planificar la ofrece" \
+  check "gracia: editada hace 7 min, --planificar la ofrece" \
     "$(printf 'planificar\tDEVKIT-451')" "$(DEVKIT_AHORA=$ahora planificar "$vieja")"
   check "gracia: con DEVKIT_COLA_GRACIA=0 no espera" \
     "$(printf 'planificar\tDEVKIT-450')" \
     "$(DEVKIT_AHORA=$ahora DEVKIT_COLA_GRACIA=0 planificar "$reciente")"
   check "gracia: DEVKIT_COLA_GRACIA cambia el plazo" "" \
     "$(DEVKIT_AHORA=$ahora DEVKIT_COLA_GRACIA=1200 planificar "$vieja")"
+  check "gracia: DEVKIT_COLA_GRACIA no numérico, no ofrece la de hace 3 min" "" \
+    "$(DEVKIT_AHORA=$ahora DEVKIT_COLA_GRACIA=10m planificar "$reciente")"
+  check "gracia: DEVKIT_COLA_GRACIA no numérico, ofrece la de hace 7 min" \
+    "$(printf 'planificar\tDEVKIT-451')" \
+    "$(DEVKIT_AHORA=$ahora DEVKIT_COLA_GRACIA=10m planificar "$vieja")"
   check "gracia: una Épica en gracia no retiene a la que ya la cumplió" \
     "$(printf 'planificar\tDEVKIT-453')" \
-    "$(DEVKIT_AHORA=$ahora planificar "$(editada 23:55 a 452 Lista alta)" "$(editada 23:45 b 453 Lista baja)")"
+    "$(DEVKIT_AHORA=$ahora planificar "$(editada 23:57 a 452 Lista alta)" "$(editada 23:53 b 453 Lista baja)")"
   check "gracia: sin editado no hay espera" \
     "$(printf 'planificar\tDEVKIT-400')" "$(DEVKIT_AHORA=$ahora planificar "$libre")"
 
@@ -1654,7 +1659,7 @@ FIN
     "$(jq -c '. + {numero: 450, titulo: "épica en gracia"}' <<<"$reciente")" \
     "$(jq -c '. + {numero: 451, titulo: "épica cumplida"}' <<<"$vieja")")
   check "gracia: --lista dice cuánto falta" \
-    "Por planificar: DEVKIT-450 épica en gracia (gracia: faltan 5 min)" "$(fila "$got" DEVKIT-450)"
+    "Por planificar: DEVKIT-450 épica en gracia (gracia: faltan 2 min)" "$(fila "$got" DEVKIT-450)"
   check "gracia: --lista no dice nada de la que ya la cumplió" \
     "Por planificar: DEVKIT-451 épica cumplida" "$(fila "$got" DEVKIT-451)"
 

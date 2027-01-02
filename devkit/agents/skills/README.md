@@ -10,7 +10,7 @@ con `claude -p "/nombre argumentos"`.
 | Skill | Transición | Quién la lanza |
 |---|---|---|
 | `project-init` | Alta de proyecto en Notion | Humano, una vez |
-| `epic-plan` | Épica en Lista → hijas en Lista, o la propia Épica convertida en Tarea si es un solo cambio | `watch.sh`, cuando llega a Lista sin hijas y con Criterios de aceptación (`cola.sh --planificar`, DEVKIT-517) y lleva 10 minutos sin ediciones (`DEVKIT_COLA_GRACIA`, DEVKIT-520); si sigue sin hijas, lo repite hasta `DEVKIT_WATCH_PLAN_INTENTOS` veces (2) y bloquea la Épica (DEVKIT-519); o el humano |
+| `epic-plan` | Épica en Lista → hijas en Lista, o la propia Épica convertida en Tarea si es un solo cambio | `watch.sh`, cuando llega a Lista sin hijas y con Criterios de aceptación (`cola.sh --planificar`, DEVKIT-517) y lleva 5 minutos sin ediciones (`DEVKIT_COLA_GRACIA`, DEVKIT-520); si sigue sin hijas, lo repite hasta `DEVKIT_WATCH_PLAN_INTENTOS` veces (2) y bloquea la Épica (DEVKIT-519); o el humano |
 | `task-create` | Nace en Por refinar | Humano o agente |
 | `task-start` | Lista → En progreso. Sin cambio de Estado al retomar una card varada | Agente; también `cola.sh`; `watch.sh` para retomar una card varada: `En progreso` sin PR y sin nadie trabajándola durante `DEVKIT_WATCH_RETOMAR_ESPERA` segundos (600, DEVKIT-551); tras `DEVKIT_WATCH_RETOMAR_INTENTOS` retomas (2) sin entregar, la bloquea con `task-block.sh` (DEVKIT-552) |
 | `task-submit` | En progreso → Revisión automática | Agente |
