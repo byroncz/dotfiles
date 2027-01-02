@@ -47,6 +47,25 @@ Argumento: Clave de la Épica (`CÓDIGO-n`).
        refinar vía `task-create` y ahí espera al humano. Trabajo nuevo nunca
        nace en `Lista` ni entra como criterio de una card de esta Épica.
 
+     Dónde mirar primero en el repo del template (DEVKIT-625):
+     - `devkit/scripts/comandos.txt`
+     - `devkit/agents/skills/README.md`
+     - `infra/gcp/README.md`
+     - el cuerpo de cada `SKILL.md`: `devkit/agents/skills/*/SKILL.md`
+     - las plantillas: `devkit/README.tmpl.md` y
+       `devkit/agents/*.template.*`
+     - `AGENTS.md`
+
+     La lista dice por dónde empezar, no acota la prueba: vale para cualquier
+     texto versionado. Esas rutas son las del repo del template; en otro
+     proyecto la prueba es la misma, con sus propios archivos.
+
+     En el repo del template, `README.md` de la raíz no se edita a mano: se
+     regenera con `devkit/scripts/gen-readme.sh`, y por eso tocar
+     `comandos.txt` o la `description` de una `SKILL.md` obliga a regenerarlo
+     en la misma card, no en una hija aparte. Sus demás fuentes están en
+     `AGENTS.md`.
+
      Dónde entra la corrección de un texto que queda falso:
      - En el mismo archivo o el mismo comando que cambia una hija: criterio
        de aceptación de esa hija.
