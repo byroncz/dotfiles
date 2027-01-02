@@ -965,6 +965,59 @@ check_orphan "rama vieja, sin PR, sin skill viva: huérfana" si 1900 no no
 check_orphan "rama vieja, sin PR, pero con skill viva: no es huérfana" no 1900 no si
 check_orphan "rama vieja, ya con PR: no es huérfana" no 1900 si no
 check_orphan "rama reciente, sin PR, sin skill viva: todavía no" no 1000 no no
+check_orphan "rama vieja, PR en borrador, sin skill viva: huérfana" si 1900 borrador no
+check_orphan "rama vieja, PR en borrador, con skill viva: no es huérfana" no 1900 borrador si
+
+# 4b. La comprobación entera (DEVKIT-510), vía `--rama-huerfana`: rama con un
+# commit viejo, `gh` que aplica el `--jq` real a un PR sintético y `notion.sh`
+# que responde el estado de la card.
+HUE="$TMP/huerfana"
+mkdir -p "$HUE/bin" "$HUE/run"
+(
+  cd "$HUE" && git init -q ws && cd ws && git symbolic-ref HEAD refs/heads/main
+  git config user.email t@t && git config user.name t
+  GIT_COMMITTER_DATE="2020-01-01T00:00:00Z" git commit -q --allow-empty -m base
+  git checkout -q -b fix/DEVKIT-510-alarma
+  GIT_COMMITTER_DATE="2020-01-02T00:00:00Z" git commit -q --allow-empty -m trabajo
+)
+cat >"$HUE/bin/gh" <<'FIN'
+#!/usr/bin/env bash
+while [ $# -gt 0 ]; do [ "$1" != --jq ] || { jq -r "$2" "$HUE_PRS"; exit; }; shift; done
+exit 1
+FIN
+cat >"$HUE/bin/notion" <<'FIN'
+#!/usr/bin/env bash
+[ "$1 $2" = "card DEVKIT-510" ] && printf '{"estado":"%s"}\n' "$HUE_ESTADO"
+FIN
+chmod +x "$HUE/bin/gh" "$HUE/bin/notion"
+
+# huerfana <isDraft: true|false|ninguno> <estado de la card> [viva]
+huerfana() {
+  case "$1" in
+    ninguno) echo '[]' >"$HUE/prs.json" ;;
+    *) printf '[{"state":"OPEN","isDraft":%s}]\n' "$1" >"$HUE/prs.json" ;;
+  esac
+  rm -f "$HUE/run/skill.lock"
+  (
+    # El candado se toma antes de envejecerlo: abrirlo le cambia la fecha.
+    if [ "${3:-}" = viva ]; then
+      exec 7>"$HUE/run/skill.lock"
+      flock 7
+      touch -d 2020-01-02T00:00:00Z "$HUE/run/skill.lock"
+    fi
+    PATH="$HUE/bin:$PATH" DEVKIT_WS="$HUE/ws" DEVKIT_RUN_DIR="$HUE/run" \
+      DEVKIT_NOTION_BIN="$HUE/bin/notion" HUE_PRS="$HUE/prs.json" HUE_ESTADO="$2" \
+      bash "$WATCH" --rama-huerfana
+  )
+}
+huerfana_alarmas() { huerfana "$@" | grep -c ALARMA; }
+
+check_igual "PR en borrador, card En progreso: la ALARMA nombra rama, Clave y borrador" 1 \
+  "$(huerfana true "En progreso" | grep -cE 'ALARMA: rama fix/DEVKIT-510-alarma \(DEVKIT-510\) con el PR en borrador y sin skill viva hace [0-9]+ min')"
+check_igual "PR listo: sin alarma" 0 "$(huerfana_alarmas false "En progreso")"
+check_igual "PR en borrador con una skill viva: sin alarma" 0 "$(huerfana_alarmas true "En progreso" viva)"
+check_igual "PR en borrador, card que no está En progreso: sin alarma" 0 "$(huerfana_alarmas true "Bloqueada")"
+check_igual "sin PR: la alarma sigue igual" 1 "$(huerfana ninguno "En progreso" | grep -c '(DEVKIT-510) sin PR y sin skill viva')"
 
 # 5. Comando que lista los agentes vivos, con PID, Clave y paso (contenido de
 # DEVKIT-19). El doble no es `claude`: es el mismo patrón de línea de proceso

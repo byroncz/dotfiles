@@ -161,11 +161,13 @@
 # con error, skill de más de `DEVKIT_WATCH_SKILL_TIMEOUT` segundos corriendo
 # (1200 por defecto), `result` que termina en pregunta en vez de un estado
 # observable (`devkit-run --pregunta-abierta`, no solo cuando termina en "?"),
-# y rama de una card sin PR y sin `claude -p` vivo hace más de
-# `DEVKIT_WATCH_ORPHAN_AGE` segundos (1800 por defecto). `bash watch.sh
-# --agentes-vivos` lista PID, Clave y paso de cada skill en curso. El hook
-# `--orphan-branch <edad> <tiene PR: si|no> <skill viva: si|no>` prueba la
-# cuarta alarma sin git ni gh; ver watch-test.sh.
+# y rama de una card sin entregar y sin `claude -p` vivo hace más de
+# `DEVKIT_WATCH_ORPHAN_AGE` segundos (1800 por defecto): sin PR, o con el PR
+# en borrador y la card En progreso (DEVKIT-510). `bash watch.sh
+# --agentes-vivos` lista PID, Clave y paso de cada skill en curso. Los hooks
+# `--orphan-branch <edad> <PR: si|no|borrador> <skill viva: si|no>` (la
+# decisión, sin git ni gh) y `--rama-huerfana` (la comprobación entera, una
+# vez) prueban la cuarta alarma; ver watch-test.sh.
 #
 # Quinta alarma (DEVKIT-57): task-fix que responde "nada que corregir" o
 # "informe desactualizado" con el último informe CAMBIOS sobre el mismo head.
@@ -1206,12 +1208,13 @@ limpiar_sin_clave() {  # limpiar_sin_clave <números de PR abiertos, uno por lí
 
 # Alarma 4 de 4 (DEVKIT-46): decisión pura, sin git ni gh, para que
 # watch-test.sh la pruebe con datos sintéticos. `check_orphan_branch` reúne
-# los tres datos (edad del último commit, si ya tiene PR, si una skill sigue
-# viva) y llama a esta función.
-orphan_branch_alarm() {  # orphan_branch_alarm <edad en segundos> <tiene PR: si|no> <skill viva: si|no>
+# los tres datos (edad de la última actividad, en qué quedó el PR, si una skill
+# sigue viva) y llama a esta función. `borrador` es un PR abierto en draft: la
+# entrega no terminó (task-submit.sh lo marca listo al final, DEVKIT-506).
+orphan_branch_alarm() {  # orphan_branch_alarm <edad en segundos> <PR: si|no|borrador> <skill viva: si|no>
   local age=$1 has_pr=$2 skill_alive=$3
   [ "$age" -ge "$ORPHAN_MAX_AGE" ] || return 1
-  [ "$has_pr" = "no" ] || return 1
+  [ "$has_pr" != "si" ] || return 1
   [ "$skill_alive" = "no" ] || return 1
   return 0
 }
@@ -1238,9 +1241,11 @@ interactive_session_alive() {
   return 1
 }
 
-# Rama en la que quedó el workspace, sin PR y sin ningún `claude -p` vivo hace
-# más de ORPHAN_MAX_AGE segundos: la señal de que una ejecución se cortó a
-# medias y nadie la está retomando. "Skill viva" se lee del candado de
+# Rama en la que quedó el workspace, sin PR -o con el PR en borrador y su card
+# En progreso (DEVKIT-510)- y sin ningún `claude -p` vivo hace más de
+# ORPHAN_MAX_AGE segundos: la señal de que una ejecución se cortó a medias y
+# nadie la está retomando. Un borrador sobre una card en otro estado no avisa;
+# a Notion solo se le pregunta cuando lo demás ya se cumple. "Skill viva" se lee del candado de
 # run_skill, no de la lista de procesos: si nadie tiene `skill.lock`, no hay
 # un `claude -p` en curso sobre este workspace. Una sesión interactiva viva
 # (ver interactive_session_alive) cuenta igual, aunque no toque el candado.
@@ -1253,7 +1258,7 @@ interactive_session_alive() {
 # rama todavía no tiene commits propios sobre main, es demasiado pronto para
 # medir: se sale sin evaluar la alarma (DEVKIT-46, H3 de la revisión).
 check_orphan_branch() {
-  local branch key committed lock_mtime last_activity now age has_pr skill_alive prs head_commit merge_base
+  local branch key committed lock_mtime last_activity now age has_pr skill_alive head_commit merge_base detalle estado
   branch=$(git -C "$WS" rev-parse --abbrev-ref HEAD 2>/dev/null) || return
   case "$branch" in HEAD|main|"") return ;; esac
   head_commit=$(git -C "$WS" rev-parse HEAD 2>/dev/null) || return
@@ -1271,15 +1276,20 @@ check_orphan_branch() {
   if flock -n 8; then skill_alive=no; flock -u 8; else skill_alive=si; fi
   exec 8>&-
   if [ "$skill_alive" = no ] && interactive_session_alive; then skill_alive=si; fi
-  if prs=$(gh pr list --head "$branch" --state all --limit 1 --json number --jq 'length' 2>/dev/null); then
-    { [ "${prs:-0}" -gt 0 ] 2>/dev/null && has_pr=si; } || has_pr=no
-  else
-    return  # gh no respondió: se reintenta en la vuelta siguiente
-  fi
+  # gh no respondió: se reintenta en la vuelta siguiente.
+  has_pr=$(gh pr list --head "$branch" --state all --limit 1 --json state,isDraft \
+    --jq 'if length == 0 then "no" elif .[0].state == "OPEN" and .[0].isDraft then "borrador" else "si" end' \
+    2>/dev/null) || return
   key=$(printf '%s' "$branch" | grep -oE '[A-Z][A-Z0-9]+-[0-9]+' | head -1)
-  if orphan_branch_alarm "$age" "$has_pr" "$skill_alive"; then
-    log "ALARMA: rama $branch (${key:-sin Clave}) sin PR y sin skill viva hace $((age / 60)) min"
+  orphan_branch_alarm "$age" "$has_pr" "$skill_alive" || return 0
+  detalle="sin PR y sin skill viva"
+  if [ "$has_pr" = borrador ]; then
+    [ -n "$key" ] || return 0
+    estado=$("$NOTION_BIN" card "$key" 2>/dev/null | jq -r '.estado // ""' 2>/dev/null)
+    [ "$estado" = "En progreso" ] || return 0
+    detalle="con el PR en borrador y sin skill viva"
   fi
+  log "ALARMA: rama $branch (${key:-sin Clave}) $detalle hace $((age / 60)) min"
 }
 
 # --- Aviso de card esperando aprobación (DEVKIT-470) -------------------------
@@ -2741,6 +2751,10 @@ case "${1:-}" in
     ;;
   --orphan-branch)
     if orphan_branch_alarm "${2:-0}" "${3:-no}" "${4:-si}"; then echo si; else echo no; fi
+    exit 0
+    ;;
+  --rama-huerfana)
+    check_orphan_branch
     exit 0
     ;;
   --agentes-vivos)
