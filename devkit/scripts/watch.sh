@@ -1871,6 +1871,8 @@ arrastrar_hijas() {  # arrastrar_hijas <n>
 # Tras `CONSOLIDAR_INTENTOS` relanzamientos sin entrada deja de intentarlo. La
 # cuenta está en `$CONSOLIDAR_FILE`, que sobrevive a un reinicio, y se olvida
 # cuando la Épica ya tiene su entrada.
+# Un relanzamiento que muere con la sesión de Claude caducada no cuenta
+# (DEVKIT-491): ver `descontar_corte`.
 # `DOC_EPICA_GRACIA` cubre los segundos entre que task-close.sh pasa la Épica a
 # `Hecha` y el agente aparece en `--agentes-vivos`; `editado` tiene resolución
 # de un minuto.
@@ -1879,13 +1881,19 @@ arrastrar_hijas() {  # arrastrar_hijas <n>
 # poder anotarla no se lanza, o el tope no regiría. No cuenta lo que
 # `devkit-run` cortó antes de correr (65, 69 y 71).
 relanzar_documentacion() {  # relanzar_documentacion <Clave> <relanzamientos previos>
-  local clave=$1 previos=$2 n=$(($2 + 1)) logf="$RUN_DIR/consolidar-$1.log" rc
+  local clave=$1 previos=$2 n=$(($2 + 1)) logf="$RUN_DIR/consolidar-$1.log" rc antes
+  local marca="$RUN_DIR/consolidar-$1.marca"
   if ! guardar_cuenta "$CONSOLIDAR_FILE" "$clave" "$n"; then
     log "ALARMA: no se pudo anotar el relanzamiento de $clave en $CONSOLIDAR_FILE; no se relanza"
     return
   fi
+  rm -f "$marca"
+  antes=$(wc -l 2>/dev/null <"$WATCH_LOG_FILE") || antes=0
   DEVKIT_ORIGEN=bucle "$DEVKIT_RUN" task-document "$clave" >"$logf" 2>&1 </dev/null 3<&-
   rc=$?
+  # Solo lo que gasta intento deja marca, para que `descontar_corte` no lo
+  # devuelva dos veces.
+  case "$rc" in 65|69|71) ;; *) printf '%s\n' "$((antes))" >"$marca" ;; esac
   case "$rc" in
     0) log "doc-epica $clave: relanzado task-document (intento $n de $CONSOLIDAR_INTENTOS)" ;;
     65|69|71)
@@ -1895,6 +1903,22 @@ relanzar_documentacion() {  # relanzar_documentacion <Clave> <relanzamientos pre
       log "ALARMA: no pude relanzar task-document de $clave (rc=$rc), no cuenta como intento; ver $logf" ;;
     *) log "ALARMA: el relanzamiento $n de $CONSOLIDAR_INTENTOS de task-document de $clave falló (rc=$rc); ver $logf" ;;
   esac
+}
+
+# Un relanzamiento que muere con la sesión de Claude caducada no gasta intento
+# (DEVKIT-491). Sin devolverlo, dos reinicios sin sesión -la marca de sesión
+# vive en tmpfs, así que cada uno vuelve a lanzar- agotarían el tope y la
+# entrada no se escribiría al volver la sesión. Se llama sin agente vivo para
+# <Clave>: su log ya está completo.
+descontar_corte() {  # descontar_corte <Clave>
+  local clave=$1 marca="$RUN_DIR/consolidar-$1.marca" antes logf n
+  read -r antes 2>/dev/null <"$marca" || return 0
+  logf=$(log_de_lanzamiento task-document "$clave" "$antes")
+  [ -n "$logf" ] && corte_de_sesion "$logf" || return 0
+  n=$(cuenta_de "$CONSOLIDAR_FILE" "$clave")
+  [ "$n" -gt 0 ] && guardar_cuenta "$CONSOLIDAR_FILE" "$clave" "$((n - 1))" || return 0
+  rm -f "$marca"
+  log "doc-epica $clave: el task-document se cortó con la sesión de Claude caducada; no cuenta como intento"
 }
 
 avisar_epicas_sin_documentar() {
@@ -1930,6 +1954,7 @@ avisar_epicas_sin_documentar() {
   while IFS=$'\t' read -r -u 3 vencida clave; do
     [ "$vencida" = si ] || continue
     awk -F'\t' -v c="$clave" '$2 == c && $3 == "task-document" { f = 1 } END { exit !f }' <<<"$vivos" && continue
+    descontar_corte "$clave"
     intentos=$(cuenta_de "$CONSOLIDAR_FILE" "$clave")
     if [ "$intentos" -ge "$CONSOLIDAR_INTENTOS" ]; then
       launched "doc-epica-tope:$clave" && continue
@@ -2026,12 +2051,13 @@ lanzar_de_cola() {  # lanzar_de_cola <n> <skill> <Clave> <qué se lanzó>
 # hubo gasto. Que la cola vuelva a ofrecer la Épica ya implica que el intento
 # anterior terminó.
 
-# El log del último `epic-plan` de <Clave> lanzado después de la línea <marca>
-# de watch.log; incluye el reintento del worker tras el tope de tiempo.
-log_de_plan() {  # log_de_plan <Clave> <marca>
-  [ "$2" != - ] || return 0
-  tail -n +"$(($2 + 1))" "$WATCH_LOG_FILE" 2>/dev/null \
-    | sed -n "s|.* lanzando (origen=.*: \"/epic-plan $1\" log=\([^ ]*\)\$|\1|p" | tail -1
+# El log del último `/<skill> <Clave>` lanzado después de la línea <marca> de
+# watch.log; incluye el reintento del worker tras el tope de tiempo. Lo usan
+# `epic-plan` y el relanzamiento de `task-document`.
+log_de_lanzamiento() {  # log_de_lanzamiento <skill> <Clave> <marca>
+  [ "$3" != - ] || return 0
+  tail -n +"$(($3 + 1))" "$WATCH_LOG_FILE" 2>/dev/null \
+    | sed -n "s|.* lanzando (origen=.*: \"/$1 $2\" log=\([^ ]*\)\$|\1|p" | tail -1
 }
 
 # ¿`task-block.sh` bloqueó <Clave> después de la línea <visto> de watch.log? Lo
@@ -2100,7 +2126,7 @@ planificar_epica() {  # planificar_epica <n>
       log "cola-$n: $epica estuvo bloqueada y volvió a Lista; la cuenta de epic-plan empieza de cero"
     fi
   fi
-  logf=$(log_de_plan "$epica" "$marca")
+  logf=$(log_de_lanzamiento epic-plan "$epica" "$marca")
   if [ -n "$logf" ] && corte_de_sesion "$logf"; then
     intentos=$((intentos - 1))
     marca=-

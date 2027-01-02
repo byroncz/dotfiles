@@ -3548,6 +3548,80 @@ printf '{"is_error":false,"result":"El endpoint respondió 401 por OAuth"}\n' >"
 ses_run --fallo-sesion "/pr-review 9" "$SES/otro.log"
 check_igual "sesión: otro api_error y un resultado que habla de 401 no cuentan" "1 1" "$ses_rc $?"
 
+# La entrada consolidada con la sesión caducada y sin marca (DEVKIT-491). El
+# agente muere después de que el lanzador ya salió con 0, que es cuando el
+# intento queda contado. El `ps` doble deja ver solo los agentes de esta Épica.
+printf '[%s]\n' "$(epi_card DEVKIT-9491 '12 hours ago')" >"$SES/hechas.json"
+cat >"$SES/notion-epica" <<FIN
+#!/usr/bin/env bash
+case "\$1" in
+  epicas-hechas) cat "$SES/hechas.json" ;;
+  epicas-abiertas) echo '[]' ;;
+  *) exit 1 ;;
+esac
+FIN
+cat >"$SES/claude-lenta" <<FIN
+#!/usr/bin/env bash
+case "\$*" in "-p ok "*) ;; *) sleep 3 ;; esac
+exec "$SES/claude" "\$@"
+FIN
+printf '#!/usr/bin/env bash\nps "$@" | grep DEVKIT-9491\nexit 0\n' >"$SES/ps-epica"
+chmod +x "$SES/notion-epica" "$SES/claude-lenta" "$SES/ps-epica"
+mkdir -p "$SES/ws/.devkit"
+printf 'project = "DEVKIT"\n' >"$SES/ws/.devkit/devkit.toml"
+
+doc_pasada() {
+  env -u GH_TOKEN "${ses_env[@]}" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" DEVKIT_NOTION_BIN="$SES/notion-epica" \
+    DEVKIT_COLA_BIN=true DEVKIT_CLAUDE_BIN="$SES/claude-lenta" DEVKIT_PS_BIN="$SES/ps-epica" \
+    DEVKIT_ARRANQUE_ESPERA=1 bash "$WATCH" --pasada >>"$SES/doc.out" 2>&1
+}
+doc_esperar() {  # hasta que el agente lanzado deje su cierre en watch.log
+  local i=0
+  while [ "$i" -lt 150 ] \
+    && ! grep -qE '"/task-document DEVKIT-9491" (terminado|falló)' "$SES/run/watch.log" 2>/dev/null; do
+    sleep 0.2
+    i=$((i + 1))
+  done
+}
+# Lo que borra un reinicio: RUN_DIR es tmpfs, salvo lo que deja el arranque.
+doc_reiniciar() {
+  rm -f "$SES/run/watch.log" "$SES/run/sesion-caducada" "$SES/run/launched" \
+    "$SES"/run/consolidar-* "$SES"/run/task-document-*
+}
+doc_cuenta() { tr '\t\n' '  ' <"$SES/ws/.devkit/consolidar.local" 2>/dev/null | sed 's/ $//'; }
+
+doc_reiniciar
+rm -f "$SES/ws/.devkit/consolidar.local" "$SES/llamadas"
+: >"$SES/caducada"
+for doc_vuelta in 1 2; do
+  doc_pasada
+  doc_esperar
+  check_igual "sesión y épica, vuelta $doc_vuelta: sin marca lanza, y el agente muere y la deja" \
+    "DEVKIT-9491 1 si" "$(doc_cuenta) $(marca_ses)"
+  doc_pasada
+  check_igual "sesión y épica, vuelta $doc_vuelta: ese intento no cuenta y lo dice" "|1" \
+    "$(doc_cuenta)|$(grep -c 'doc-epica DEVKIT-9491: el task-document se cortó con la sesión' "$SES/doc.out")"
+  doc_reiniciar
+  : >"$SES/doc.out"
+done
+rm "$SES/caducada"
+doc_pasada
+doc_esperar
+check_igual "sesión y épica: al volver la sesión, tras dos reinicios, el agente corre y termina bien" \
+  "1 no DEVKIT-9491 1" \
+  "$(grep -c '"/task-document DEVKIT-9491" terminado' "$SES/run/watch.log") $(marca_ses) $(doc_cuenta)"
+
+# Otro fallo sí gasta el intento, aunque el log se revise igual.
+doc_reiniciar
+rm -f "$SES/ws/.devkit/consolidar.local"
+: >"$SES/sobrecarga"
+doc_pasada
+doc_esperar
+doc_pasada
+check_igual "sesión y épica: un corte por otra causa sí cuenta" "DEVKIT-9491 2" "$(doc_cuenta)"
+doc_esperar
+rm "$SES/sobrecarga"
+
 # --- Trabajo pendiente sin ejecutar nada: --pendiente (DEVKIT-532) ----------
 # `cola.sh` real con un doble de Notion, y un `gh` de mentira que aplica el
 # `--jq` de watch.sh sobre JSON, así los filtros que se prueban son los reales.
