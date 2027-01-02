@@ -19,8 +19,8 @@
 # head actual, o la card no está en `Lista para merge`. No mira si ya hay un
 # veredicto para el head: así el humano puede relanzar a mano.
 #
-# Sale con 1 si GitHub, Notion o git no responden, y con 64 si el uso es
-# incorrecto.
+# Sale con 1 si GitHub, Notion o git no responden o si no puede leer `project`
+# de `.devkit/devkit.toml`, y con 64 si el uso es incorrecto.
 #
 # El diff del material llega hasta DEVKIT_VERIFY_DIFF_LINEAS líneas (2000).
 set -u
@@ -54,6 +54,8 @@ head=$(jq -r '.headRefOid // ""' <<<"$pr_json")
 [ -n "$head" ] || fallo "gh no dio el head del PR $numero"
 
 codigo_proyecto=$(sed -n 's/^project[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$WS/.devkit/devkit.toml" 2>/dev/null | head -1)
+# Vacío, ninguna Clave coincide: sin esto todo PR saldría por `nada`.
+[ -n "$codigo_proyecto" ] || fallo "no pude leer project de $WS/.devkit/devkit.toml"
 clave=$(printf '%s\n' "$titulo" | sed -nE 's/^((feat|fix|chore)\(([A-Z][A-Z0-9]+-[0-9]+)\):|([A-Z][A-Z0-9]+-[0-9]+)).*/\3\4/p')
 if [ -z "$clave" ] || [ "${clave%-*}" != "$codigo_proyecto" ] || [ "${clave##*-}" = 0 ]; then
   nada "el título del PR $numero no trae una Clave del proyecto"

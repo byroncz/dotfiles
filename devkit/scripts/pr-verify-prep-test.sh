@@ -167,6 +167,14 @@ falla "gh pr checks no responde" GH_SIN_CHECKS 1
 falla "notion card no responde" NOTION_SIN card
 falla "notion contenido no responde" NOTION_SIN contenido
 falla "notion criterios no responde" NOTION_SIN criterios
+# Sin `project` no se puede decidir si la Clave es del proyecto: es un fallo y
+# no un «no hay qué verificar», aunque el título esté bien.
+mv "$ws/.devkit/devkit.toml" "$tmp/devkit.toml"
+check "sin devkit.toml: sale con 1" 1 "$(correr)"
+sin_rastro "sin devkit.toml"
+check "sin devkit.toml: el motivo" si \
+  "$(grep -qF "no pude leer project de $ws/.devkit/devkit.toml" "$tmp/error" && echo si || echo no)"
+mv "$tmp/devkit.toml" "$ws/.devkit/devkit.toml"
 check "sin número: sale con 64" 64 "$(bash "$aqui/pr-verify-prep.sh" 2>/dev/null; echo $?)"
 check "número que no es número: sale con 64" 64 "$(correr "../7")"
 
