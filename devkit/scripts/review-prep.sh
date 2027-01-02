@@ -18,8 +18,9 @@
 # hay nada que revisar -PR no abierto, sin card, o ya revisado en ese head
 # sin respuesta del corrector, los mismos tres criterios del paso 1 a 3 de la
 # skill- con el motivo en stdout, una sola línea. Cualquier otra salida
-# distinta de cero es un fallo real (gh o Notion no respondieron): el motivo
-# va en stderr, y quien llama no debe tratarlo como "nada que revisar".
+# distinta de cero es un fallo real (gh o Notion no respondieron, o no pude
+# leer `project` de `.devkit/devkit.toml`): el motivo va en stderr, y quien
+# llama no debe tratarlo como "nada que revisar".
 #
 # Tope por comprobación (DEVKIT-380): este script corre antes del agente, así
 # que un `pytest` colgado no gasta turnos ni deja rastro, solo consume el tope
@@ -79,10 +80,12 @@ head=$(jq -r '.headRefOid // ""' <<<"$pr_json")
 
 # --- Paso 2: la card ---------------------------------------------------------
 codigo_proyecto=$(sed -n 's/^project[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$WS/.devkit/devkit.toml" 2>/dev/null | head -1)
+# Vacío, ninguna Clave coincide: sin esto todo PR saldría como «sin card».
+[ -n "$codigo_proyecto" ] || { err "no pude leer project de $WS/.devkit/devkit.toml"; exit 1; }
 clave=$(printf '%s\n' "$titulo" | sed -nE 's/^((feat|fix|chore)\(([A-Z][A-Z0-9]+-[0-9]+)\):|([A-Z][A-Z0-9]+-[0-9]+)).*/\3\4/p')
 codigo=${clave%-*}
 numero_card=${clave##*-}
-if [ -z "$clave" ] || [ -z "$codigo_proyecto" ] || [ "$codigo" != "$codigo_proyecto" ] || [ "$numero_card" = 0 ]; then
+if [ -z "$clave" ] || [ "$codigo" != "$codigo_proyecto" ] || [ "$numero_card" = 0 ]; then
   echo "sin card que revisar"
   exit 3
 fi
