@@ -22,7 +22,21 @@ Argumento: Clave de la Épica (`CÓDIGO-n`).
    evita duplicar las hijas que ya existen. Con cualquier otro `Estado`,
    detente y explica por qué en una línea.
 2. Lee su Objetivo, Criterios de aceptación y Notas. Lee también el estado del
-   repo: `git log --oneline -20`, estructura de directorios, `AGENTS.md`.
+   repo: `git log --oneline -20`, estructura de directorios, `AGENTS.md`. Y lee
+   el estado de la cola, lo que todavía no aterrizó en el repo (DEVKIT-626):
+   - Las cards del proyecto en `Lista` y `En progreso`, con Clave y título: los
+     títulos dicen qué mecanismo se va a cambiar. Es una sola consulta a
+     Tareas, que trae todas las cards; la Clave se arma como dice el
+     `README.md` de skills.
+   - Los archivos que toca cada PR abierto: son la fuente autoritativa de qué
+     se está cambiando en este momento. Es una sola consulta a GitHub, que trae
+     todos los PR con sus archivos; por ejemplo, `gh pr list --state open
+     --limit 100 --json number,headRefName,files`.
+
+   No abras el cuerpo de cada card: solo el de la que, por su título o por los
+   archivos de su PR, apunta al mismo archivo o al mismo mecanismo que la
+   Épica. Si una de las dos consultas falla, sigue con la otra y dilo en el
+   comentario de desglose (o en el de conversión); no bloquees la Épica por eso.
 3. Diseña las hijas. Reglas de corte:
    - Cada hija cabe en una rama de menos de un día y produce un PR revisable
      en menos de quince minutos.
