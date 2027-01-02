@@ -1026,6 +1026,7 @@ mkdir -p "$HUE/bin" "$HUE/run"
 )
 cat >"$HUE/bin/gh" <<'FIN'
 #!/usr/bin/env bash
+[ "${3:-}" != --head ] || sleep "${HUE_PAUSA:-0}"
 while [ $# -gt 0 ]; do [ "$1" != --jq ] || { jq -r "$2" "$HUE_PRS"; exit; }; shift; done
 exit 1
 FIN
@@ -1041,7 +1042,7 @@ huerfana() {
     ninguno) echo '[]' >"$HUE/prs.json" ;;
     *) printf '[{"state":"OPEN","isDraft":%s}]\n' "$1" >"$HUE/prs.json" ;;
   esac
-  rm -f "$HUE/run/skill.lock"
+  rm -f "$HUE/run/skill.lock" "$HUE/run/launched"
   (
     # El candado se toma antes de envejecerlo: abrirlo le cambia la fecha.
     if [ "${3:-}" = viva ]; then
@@ -1062,6 +1063,48 @@ check_igual "PR listo: sin alarma" 0 "$(huerfana_alarmas false "En progreso")"
 check_igual "PR en borrador con una skill viva: sin alarma" 0 "$(huerfana_alarmas true "En progreso" viva)"
 check_igual "PR en borrador, card que no está En progreso: sin alarma" 0 "$(huerfana_alarmas true "Bloqueada")"
 check_igual "sin PR: la alarma sigue igual" 1 "$(huerfana ninguno "En progreso" | grep -c '(DEVKIT-510) sin PR y sin skill viva')"
+
+# 4c. El reloj de la alarma (DEVKIT-555): sondear `skill.lock` no lo toca, así
+# que la edad sigue creciendo entre pasadas, y cada episodio avisa una vez.
+# `hue_pasadas <n>` corre <n> pasadas en un proceso, como el bucle, sin PR y sin
+# borrar ni el candado ni `launched`; imprime cuántas veces sonó.
+hue_pasadas() {
+  echo '[]' >"$HUE/prs.json"
+  PATH="$HUE/bin:$PATH" GH_TOKEN=x DEVKIT_WS="$HUE/ws" DEVKIT_RUN_DIR="$HUE/run" \
+    HUE_PRS="$HUE/prs.json" bash "$WATCH" --pasada-n "$1" 2>&1 | grep -c 'ALARMA: rama'
+}
+hue_fecha() { stat -c %Y "$HUE/run/skill.lock"; }
+
+rm -f "$HUE/run/skill.lock" "$HUE/run/launched"
+hue_pasadas 1 >/dev/null
+check_igual "huérfana: sin candado, la comprobación no lo crea" no \
+  "$([ -e "$HUE/run/skill.lock" ] && echo si || echo no)"
+
+rm -f "$HUE/run/launched"; touch -d "2 hours ago" "$HUE/run/skill.lock"
+hue_antes=$(hue_fecha)
+check_igual "huérfana: candado viejo, tres pasadas, una sola alarma" 1 "$(hue_pasadas 3)"
+check_igual "huérfana: la comprobación no cambia la fecha del candado" "$hue_antes" "$(hue_fecha)"
+check_igual "huérfana: otro proceso no repite el mismo episodio" 0 "$(hue_pasadas 2)"
+touch -d "1 hour ago" "$HUE/run/skill.lock"
+check_igual "huérfana: una skill que tomó el candado abre otro episodio" 1 "$(hue_pasadas 2)"
+git -C "$HUE/ws" commit -q --allow-empty -m "más trabajo"
+touch -d "1 hour ago" "$HUE/run/skill.lock"
+check_igual "huérfana: commit reciente, todavía no suena" 0 "$(hue_pasadas 2)"
+git -C "$HUE/ws" reset -q --hard HEAD~1
+
+# Bucle ya corriendo: la actividad es de ahora y el umbral se cumple varias
+# pasadas después. Cada pasada tarda al menos 1 s por la pausa del doble de
+# `gh`, así que en la cuarta la edad ya es de 3 s; la carga solo la alarga.
+rm -f "$HUE/run/launched"; touch "$HUE/run/skill.lock"
+check_igual "huérfana: suena tras varias pasadas del mismo proceso" 1 \
+  "$(HUE_PAUSA=1 DEVKIT_WATCH_ORPHAN_AGE=3 hue_pasadas 5)"
+
+# Un borrador sobre una card que no está En progreso no gasta el episodio.
+huerfana true "Bloqueada" >/dev/null
+check_igual "huérfana: el borrador suena cuando la card vuelve a En progreso" 1 \
+  "$(PATH="$HUE/bin:$PATH" DEVKIT_WS="$HUE/ws" DEVKIT_RUN_DIR="$HUE/run" \
+    DEVKIT_NOTION_BIN="$HUE/bin/notion" HUE_PRS="$HUE/prs.json" HUE_ESTADO="En progreso" \
+    bash "$WATCH" --rama-huerfana | grep -c ALARMA)"
 
 # 5. Comando que lista los agentes vivos, con PID, Clave y paso (contenido de
 # DEVKIT-19). El doble no es `claude`: es el mismo patrón de línea de proceso
