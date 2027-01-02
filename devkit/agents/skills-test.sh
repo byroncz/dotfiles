@@ -81,6 +81,83 @@ regla_trabajo_nuevo() {
     'Trabajo nuevo nunca nace en `Lista`'
 }
 
+# epic-plan, paso 3: el README de la raíz se genera (DEVKIT-625).
+regla_readme_generado() {
+  comprobar "$epic_plan" 'README generado' \
+    '`README.md` de la raíz no se edita a mano' \
+    'se regenera con `devkit/scripts/gen-readme.sh`' \
+    'obliga a regenerarlo en la misma card'
+}
+
+# epic-plan, paso 3: los archivos del repo del template donde mirar primero.
+archivos=(
+  'devkit/scripts/comandos.txt'
+  'devkit/agents/skills/README.md'
+  'infra/gcp/README.md'
+  'devkit/agents/skills/*/SKILL.md'
+  'devkit/README.tmpl.md'
+  'devkit/agents/*.template.*'
+  'AGENTS.md'
+)
+
+# lista <skill>: solo la lista. Fuera de ella, la skill ya nombra `AGENTS.md`.
+lista() {
+  awk '/Dónde mirar primero/ { dentro = 1 }
+    dentro && /^[[:space:]]*$/ { exit }
+    dentro' "$1"
+}
+
+# nombra_archivos <skill>: la lista trae cada archivo, entre comillas invertidas.
+nombra_archivos() {
+  local texto ruta
+  texto="$(lista "$1")"
+  for ruta in "${archivos[@]}"; do
+    [[ $texto == *"\`$ruta\`"* ]] || return 1
+  done
+}
+
+# rutas_existen <skill>: cada ruta entre comillas invertidas de la lista, salvo
+# el nombre genérico `SKILL.md`, existe en el repo (los comodines, con al menos
+# un archivo).
+rutas_existen() {
+  local ruta
+  while IFS= read -r ruta; do
+    [[ $ruta == SKILL.md ]] && continue
+    compgen -G "$aqui/../../$ruta" >/dev/null || return 1
+  done < <(lista "$1" | grep -o '`[^`]*`' | tr -d '`')
+}
+
+lista_archivos() {
+  local ruta texto
+  texto="$(<"$epic_plan")"
+  if nombra_archivos "$epic_plan"; then
+    ok 'lista de archivos: la skill nombra todos'
+  else
+    falla 'lista de archivos: falta alguno'
+  fi
+  for ruta in "${archivos[@]}"; do
+    printf '%s\n' "${texto//"\`$ruta\`"/}" >"$tmp/copia.md"
+    if nombra_archivos "$tmp/copia.md"; then
+      falla "lista de archivos: sin «$ruta» la comprobación sigue pasando"
+    else
+      ok "lista de archivos: «$ruta»"
+    fi
+  done
+  if rutas_existen "$epic_plan"; then
+    ok 'lista de archivos: cada ruta existe'
+  else
+    falla 'lista de archivos: nombra una ruta que no existe'
+  fi
+  printf '%s\n' "${texto//infra\/gcp\/README.md/infra/gcp/NO-EXISTE.md}" >"$tmp/copia.md"
+  if rutas_existen "$tmp/copia.md"; then
+    falla 'lista de archivos: una ruta inexistente pasa'
+  else
+    ok 'lista de archivos: una ruta inexistente falla'
+  fi
+}
+
 regla_texto_falso
 regla_trabajo_nuevo
+regla_readme_generado
+lista_archivos
 exit "$fallos"

@@ -1451,7 +1451,12 @@ mostrar_consumo() {  # mostrar_consumo [permitir_refresco=1]
       printf '\nConsumo (estimado desde los lanzamientos, no la cuota del plan)\n'
       if [ -z "${DEVKIT_CONSUMO_AVISO:-}" ] || [ ! -e "$DEVKIT_CONSUMO_AVISO" ]; then
         printf '  sin cuota oficial en headless (`claude -p "/usage"` no la trae)\n'
-        [ -z "${DEVKIT_CONSUMO_AVISO:-}" ] || : > "$DEVKIT_CONSUMO_AVISO" 2>/dev/null
+        # El directorio de la marca puede desaparecer a mitad de la sesión
+        # (DEVKIT-302): se recrea, o el aviso volvería en cada refresco. El
+        # `2>/dev/null` va en el grupo: junto a `>`, bash abre primero el
+        # archivo y el error sale antes de que el silencio exista.
+        [ -z "${DEVKIT_CONSUMO_AVISO:-}" ] ||
+          { mkdir -p "$(dirname "$DEVKIT_CONSUMO_AVISO")" && : >"$DEVKIT_CONSUMO_AVISO"; } 2>/dev/null
       fi
       mostrar_consumo_local
     elif [ -n "$ts_ok" ]; then
@@ -3418,6 +3423,7 @@ ESTADOS_CON_GLIFO=(
   "sin registro"
   cambios
   borrador
+  "sin Clave"
 )
 
 # Glifo de ESTADO (DEVKIT-153): primera columna de la tabla, sin título, un
@@ -3916,6 +3922,8 @@ formatear_fila() {  # formatear_fila <skill> <clave> <pr> <origen> <edad> <durac
   # token interno que matchean `glifo_estado_fila`/`color_de_estado_fila`
   # arriba; acá es donde se convierten al texto que de verdad ve la tabla.
   estado_texto=${estado,,}
+  # "Clave" es el nombre propio del identificador de una card (DEVKIT-273).
+  [ "$estado" != "sin Clave" ] || estado_texto=$estado
   off_skill=$ANCHO_ICONO
   off_pr=$((ANCHO_ICONO + ANCHO_SKILL + ANCHO_CARD))
   off_estado=$((off_pr + ANCHO_PR + ANCHO_LANZO + ANCHO_HACE + ANCHO_DURO))
@@ -3943,10 +3951,13 @@ formatear_fila() {  # formatear_fila <skill> <clave> <pr> <origen> <edad> <durac
     # envoltorio se aplica de <inicio> mayor a menor, y `off_estado` >
     # `off_pr`.
     case "$color" in *-negrita) fila=$(pintar_rango "$fila" "$off_estado" "$ANCHO_ESTADO" "$color") ;; esac
+    # "sin Clave" (DEVKIT-273) pide que alguien renombre el PR: el texto va en
+    # ámbar, no solo el glifo.
+    [ "$estado" != "sin Clave" ] || fila=$(pintar_rango "$fila" "$off_estado" "$ANCHO_ESTADO" "$color")
     # PR (DEVKIT-156): el hipervínculo OSC 8 con la URL completa. Va antes de
     # SKILL y del icono, cuyos `off_*` son menores (ver el comentario de
-    # `enlazar_rango`).
-    [ "$pr_texto" = - ] || fila=$(enlazar_rango "$fila" "$off_pr" "${#pr_texto}" "$pr")
+    # `enlazar_rango`). Sin URL (solo el número, DEVKIT-273) no hay enlace.
+    case "$pr" in http*) fila=$(enlazar_rango "$fila" "$off_pr" "${#pr_texto}" "$pr") ;; esac
     # SKILL en negrita para task-start (DEVKIT-134): distingue de un vistazo
     # la fila que abre una card de la que la continúa.
     [ "$skill" != task-start ] || fila=$(pintar_rango "$fila" "$off_skill" "$ANCHO_SKILL" negrita)
@@ -4109,6 +4120,38 @@ fila_en_espera() {  # fila_en_espera <watch.log> <ahora epoch> [bucle_texto]
     "(en espera)" - bucle "$(hace "$edad")" "en espera" "$detalle" - "$(hace "$edad")" - -
 }
 
+# Filas `sin Clave` (DEVKIT-273): un PR abierto cuyo título no da Clave queda
+# fuera del ciclo. Salen de las líneas que deja `atender_sin_clave` en watch.sh,
+# sin consultar sus datos a GitHub; la última línea de cada PR manda. Mismo
+# formato que `estado_filas`, con el título en DETALLE.
+filas_sin_clave() {  # filas_sin_clave <watch.log> <ahora epoch>
+  local wlog=$1 ahora=$2 ts num titulo pr t0
+  [ -f "$wlog" ] || return 0
+  while IFS=$'\t' read -r -u 3 ts num titulo; do
+    t0=$(date -d "$ts" +%s 2>/dev/null || echo "$ahora")
+    # Sin owner/repo queda el número solo: la fila no puede perderlo.
+    pr=$(url_de_pr "$num")
+    [ "$pr" != - ] || pr=$num
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      - - bucle "$(hace $((ahora - t0)))" "sin Clave" "${titulo:--}" - - - "$pr"
+  done 3< <(awk '
+    $2 != "PR" || $3 !~ /^#[0-9]+$/ { next }
+    { n = substr($3, 2) }
+    $4 == "sin" && $5 == "Clave" && $6 == "reconocible" {
+      marca = "el bucle no lo toca: "
+      if (!(n in visto)) { visto[n] = 1; orden[++total] = n }
+      ts[n] = $1; titulo[n] = substr($0, index($0, marca) + length(marca))
+    }
+    $4 == "deja" && $5 == "de" && $6 == "estar" { delete ts[n] }
+    END {
+      for (i = 1; i <= total; i++) {
+        n = orden[i]
+        if (n in ts) printf "%s\t%s\t%s\n", ts[n], n, titulo[n]
+      }
+    }
+  ' "$wlog")
+}
+
 # Imprime filas ya formateadas, recortadas al alto de la terminal (DEVKIT-97)
 # con las más recientes al final del arreglo, y un resumen de cuántas
 # quedaron afuera. Desde DEVKIT-135, el orden ya no es el cronológico puro de
@@ -4236,6 +4279,10 @@ mostrar_estado() {  # mostrar_estado [permitir_refresco_cuota=1] [idx=0] [fijo=1
   # `fila_en_espera` para que DETALLE no diga "cola vacía" con el bucle
   # parado.
   local bucle_texto=${6:-}
+  # Los PRs que el bucle no toca por su título (DEVKIT-273).
+  local sin_clave
+  sin_clave=$(filas_sin_clave "$WATCH_LOG" "$ahora_estado")
+  [ -z "$sin_clave" ] || filas="${filas:+$filas$'\n'}$sin_clave"
   # Fila "(en espera)" (DEVKIT-133): sin ninguna en curso, se agrega al final
   # para medir el tiempo ocioso, con lo que el sistema espera en DETALLE.
   # `fila_en_espera` sale vacía (rc=1) sin ningún cierre ni arranque de bucle
@@ -4767,7 +4814,7 @@ seguir_tablero() {
 poblar_cache_pr() {  # poblar_cache_pr <archivo de caché>
   local cache=$1
   "$GH_BIN" pr list --state all --limit 500 --json number,title 2>/dev/null \
-    | jq -r '.[] | .title as $t | (if ($t | test("^[A-Z][A-Z0-9]+-[0-9]+")) then ($t | capture("(?<c>^[A-Z][A-Z0-9]+-[0-9]+)").c) else "-" end) as $c | [(.number|tostring), $c] | @tsv' \
+    | jq -r '.[] | ((.title | capture("^((feat|fix|chore)\\((?<a>[A-Z][A-Z0-9]+-[0-9]+)\\):|(?<b>[A-Z][A-Z0-9]+-[0-9]+))") | .a // .b) // "-") as $c | [(.number|tostring), $c] | @tsv' \
     2>/dev/null >>"$cache"
 }
 
@@ -4792,7 +4839,7 @@ clave_de_pr() {  # clave_de_pr <número de PR>
     fi
   fi
   titulo=$("$GH_BIN" pr view "$num" --json title --jq .title 2>/dev/null)
-  clave=$(printf '%s' "$titulo" | grep -oE '^[A-Z][A-Z0-9]+-[0-9]+' | head -1)
+  clave=$(printf '%s\n' "$titulo" | sed -nE 's/^((feat|fix|chore)\(([A-Z][A-Z0-9]+-[0-9]+)\):|([A-Z][A-Z0-9]+-[0-9]+)).*/\3\4/p')
   if [ -n "${CLAVE_DE_PR_CACHE:-}" ]; then
     printf '%s\t%s\n' "$num" "${clave:--}" >> "$CLAVE_DE_PR_CACHE" 2>/dev/null
   fi
@@ -6066,6 +6113,13 @@ FIN
   env "${rp_env[@]}" bash "$HERE/review-prep.sh" 9302 >"$rp_dir/salida-2.out" 2>"$rp_dir/salida-2.err"
   check "review-prep.sh de verdad: un worktree atascado no bloquea el ciclo siguiente (H1)" 0 "$?"
 
+  # DEVKIT-273: el mismo PR titulado `tipo(CLAVE): ...` tiene la misma card;
+  # sin esto el bucle lanzaría pr-review y respondería "sin card que revisar".
+  sed 's/"title":"DEVKIT-9302: /"title":"chore(DEVKIT-9302): /' "$rp_dir/gh-doble" >"$rp_dir/gh-tipo"
+  chmod +x "$rp_dir/gh-tipo"
+  env "${rp_env[@]}" DEVKIT_GH_BIN="$rp_dir/gh-tipo" bash "$HERE/review-prep.sh" 9302 >/dev/null 2>"$rp_dir/salida-tipo.err"
+  check "review-prep.sh de verdad: título tipo(CLAVE) revisa la card (DEVKIT-273)" 0 "$?"
+
   # H2 (DEVKIT-447): con pyproject.toml y sin ruff ni uv, la fila no se omite
   # en silencio: dice "No verificado" y no cuenta como Falla.
   env "${rp_env[@]}" DEVKIT_RUFF_BIN="$rp_dir/no-existe-ruff" DEVKIT_UV_BIN="$rp_dir/no-existe-uv" \
@@ -6546,10 +6600,10 @@ case "$1" in
 esac
 FIN
   chmod +x "$perm_dir/gh-doble" "$perm_dir/notion-doble"
-  publicar_471() {  # publicar_471 <veredicto> <estado de la fila> [hallazgo] [comprobación] [sha]
+  publicar_471() {  # publicar_471 <veredicto> <estado de la fila> [hallazgo] [comprobación] [sha] [estado de la fila Uno]
     rm -f "$perm_dir/llamadas" "$perm_dir/cuerpo-publicado" "$perm_dir/comentarios" "$perm_dir/notion-llamadas"
-    printf '<!-- devkit-review sha=%s verdict=%s -->\n### Criterios de aceptación\n| Criterio | Estado | Cómo se comprobó |\n|---|---|---|\n| Uno | Verificado | leí el diff |\n| Dos, con a\\|b | %s | %s |\n\n### Veredicto\n**%s** porque sí.\n%s' \
-      "${5:-abc471}" "$1" "$2" "${4:-\`bash x.sh --test\` pide aprobación}" "$1" "${3:+
+    printf '<!-- devkit-review sha=%s verdict=%s -->\n### Criterios de aceptación\n| Criterio | Estado | Cómo se comprobó |\n|---|---|---|\n| Uno | %s | leí el diff |\n| Dos, con a\\|b | %s | %s |\n\n### Veredicto\n**%s** porque sí.\n%s' \
+      "${5:-abc471}" "$1" "${6:-Verificado}" "$2" "${4:-\`bash x.sh --test\` pide aprobación}" "$1" "${3:+
 <!-- devkit-findings -->
 $3
 <!-- /devkit-findings -->
@@ -6677,9 +6731,33 @@ $3
   publicar_471 OK 'No verificado (humano)'
   check "OK solo con Verificado y No verificado (humano): sigue OK" "0 1 0 0 1 0" \
     "$? $(reglas_499)"
-  publicar_471 CAMBIOS 'Falla'
-  check "CAMBIOS con Falla: se publica igual, sin nota ni mover la card" "0 1 0 0" \
-    "$? $(grep -c 'verdict=CAMBIOS -->' "$perm_dir/cuerpo-publicado") $(grep -c 'puesto por review-publish' "$perm_dir/cuerpo-publicado") $([ -e "$perm_dir/notion-llamadas" ] && echo 1 || echo 0)"
+
+  # --- review-publish.sh de verdad: tampoco un CAMBIOS se publica con un Falla
+  # sin hallazgo, porque task-fix no tendría qué atender (DEVKIT-604) ----------
+  # rechazo_604: código de salida, si publicó y si tocó la card.
+  rechazo_604() {
+    echo "$1 $([ -e "$perm_dir/cuerpo-publicado" ] && echo si || echo no) $([ -e "$perm_dir/notion-llamadas" ] && echo si || echo no)"
+  }
+  for hallazgo_575 in '' "$baja_575"; do
+    publicar_471 CAMBIOS 'Falla' "$hallazgo_575"
+    check "CAMBIOS con Falla (hallazgos: ${hallazgo_575:-ninguno}): sale con 1, sin publicar ni mover la card" "1 no no" \
+      "$(rechazo_604 $?)"
+  done
+  check "CAMBIOS con Falla sin hallazgos: el error cita la fila" 1 \
+    "$(grep -cF '| Dos, con a|b | Falla |' "$perm_dir/salida")"
+  local veredicto_604
+  for veredicto_604 in OK CAMBIOS; do
+    publicar_471 "$veredicto_604" 'No verificado (permisos)' '' '' '' 'Falla'
+    check "$veredicto_604 con permisos y otra fila en Falla, sin hallazgos: sale con 1, sin publicar ni bloquear" "1 no no" \
+      "$(rechazo_604 $?)"
+    check "$veredicto_604 con permisos y otra fila en Falla: el error cita solo la fila en Falla" "1 0" \
+      "$(grep -cF '| Uno | Falla |' "$perm_dir/salida") $(grep -cF '| Dos,' "$perm_dir/salida")"
+  done
+  for hallazgo_575 in "$media_499" 'H1 | alta | a.sh:1 | falla | arreglar'; do
+    publicar_471 CAMBIOS 'Falla' "$hallazgo_575"
+    check "CAMBIOS con Falla y hallazgo ($hallazgo_575): se publica igual, sin nota ni mover la card" "0 1 0 0" \
+      "$? $(grep -c 'verdict=CAMBIOS -->' "$perm_dir/cuerpo-publicado") $(grep -c 'puesto por review-publish' "$perm_dir/cuerpo-publicado") $([ -e "$perm_dir/notion-llamadas" ] && echo 1 || echo 0)"
+  done
 
   # --- Ciclo limpio: review-publish.sh + task-submit.sh no dejan residuos
   # (DEVKIT-99, H3) -----------------------------------------------------------
@@ -6759,10 +6837,10 @@ FIN
     "$(git -C "$ciclo_dir/ws" status --porcelain)"
 
   # --- fix-publish.sh: guarda mecánica del paso 8 de task-fix (DEVKIT-102) ---
-  # Compara cada id de la respuesta contra los `H<n>` del informe CAMBIOS que
-  # declara atender (`review=` del propio marcador). El caso real del PR 68
-  # (DEVKIT-94): la respuesta solo traía "C1", que no está entre los
-  # hallazgos del informe -debía abortar en vez de publicarse.
+  # Exige una fila por cada `H<n>` del informe CAMBIOS que declara atender
+  # (`review=` del propio marcador). El caso real del PR 68 (DEVKIT-94): la
+  # respuesta solo traía "C1" y ningún hallazgo del informe -debía abortar en
+  # vez de publicarse.
   local fp_dir
   fp_dir=$(mktemp -d "$tmp/fp.XXXXXX")
   cat >"$fp_dir/gh-doble" <<'FIN'
@@ -6810,15 +6888,15 @@ C1 | descartado | hace referencia al PR #67, no a este PR
 FIN
   : >"$fp_dir/llamadas"
   env "${fp_env[@]}" bash "$HERE/fix-publish.sh" 9305 "$fp_dir/respuesta-c1.md" >"$fp_dir/salida-c1.out" 2>"$fp_dir/salida-c1.err"
-  check "fix-publish.sh: un id ausente del informe aborta (rc)" 1 "$?"
-  check "fix-publish.sh: un id ausente no llega a comentar en el PR" 0 \
+  check "fix-publish.sh: sin filas para los hallazgos aborta (rc)" 1 "$?"
+  check "fix-publish.sh: sin filas para los hallazgos no llega a comentar en el PR" 0 \
     "$(grep -c '^pr comment' "$fp_dir/llamadas")"
-  check "fix-publish.sh: el motivo nombra el id y el sha del informe" 1 \
-    "$(cat "$fp_dir/salida-c1.out" "$fp_dir/salida-c1.err" | grep -c 'C1.*no está entre los hallazgos.*abc123')"
+  check "fix-publish.sh: el motivo nombra los hallazgos sin fila y el sha del informe" 1 \
+    "$(cat "$fp_dir/salida-c1.out" "$fp_dir/salida-c1.err" | grep -c 'faltan filas para H1 H2, .*abc123')"
   check "fix-publish.sh: el motivo queda en watch.log como ALARMA" 1 \
     "$(grep -c 'ALARMA: fix-publish PR #9305 aborta' "$fp_dir/run/watch.log")"
   check "fix-publish.sh: el motivo queda comentado en la card" 1 \
-    "$(grep -c 'fix-publish: la respuesta trae' "$fp_dir/comentario" 2>/dev/null)"
+    "$(grep -c 'fix-publish: a la respuesta le faltan filas' "$fp_dir/comentario" 2>/dev/null)"
   check "fix-publish.sh: borra el archivo de respuesta aunque aborte (mismo criterio que DEVKIT-99)" 1 \
     "$([ -e "$fp_dir/respuesta-c1.md" ] && echo 0 || echo 1)"
 
@@ -6834,6 +6912,42 @@ FIN
   check "fix-publish.sh: todos los ids en el informe, publica (rc)" 0 "$?"
   check "fix-publish.sh: todos los ids en el informe, llama a pr comment" 1 \
     "$(grep -c '^pr comment' "$fp_dir/llamadas")"
+  check "fix-publish.sh: todos los ids en el informe, sin aviso" 0 \
+    "$(grep -c 'AVISO: fix-publish' "$fp_dir/run/watch.log")"
+
+  # DEVKIT-389: la fila de un hallazgo cita la decisión del humano y además
+  # llega una fila propia para ella. Se publica y queda solo un aviso.
+  cat >"$fp_dir/respuesta-decision.md" <<'FIN'
+<!-- devkit-fix sha=def321 review=abc123 -->
+<!-- devkit-fixes -->
+H1 | atendido | def321
+H2 | atendido | def321 (decisión C3)
+C3 | atendido | def321
+<!-- /devkit-fixes -->
+FIN
+  : >"$fp_dir/llamadas"
+  env "${fp_env[@]}" bash "$HERE/fix-publish.sh" 9305 "$fp_dir/respuesta-decision.md" >"$fp_dir/salida-decision.out" 2>"$fp_dir/salida-decision.err"
+  check "fix-publish.sh: fila C3 además de los hallazgos, publica (rc)" 0 "$?"
+  check "fix-publish.sh: fila C3 además de los hallazgos, llama a pr comment" 1 \
+    "$(grep -c '^pr comment' "$fp_dir/llamadas")"
+  check "fix-publish.sh: la fila C3 queda como aviso en watch.log" 1 \
+    "$(grep -c 'AVISO: fix-publish PR #9305 .*abc123: C3$' "$fp_dir/run/watch.log")"
+
+  # Falta la fila de un solo hallazgo: la fila ajena no la suple.
+  cat >"$fp_dir/respuesta-incompleta.md" <<'FIN'
+<!-- devkit-fix sha=def654 review=abc123 -->
+<!-- devkit-fixes -->
+H1 | atendido | def654
+C3 | atendido | def654
+<!-- /devkit-fixes -->
+FIN
+  : >"$fp_dir/llamadas"
+  env "${fp_env[@]}" bash "$HERE/fix-publish.sh" 9305 "$fp_dir/respuesta-incompleta.md" >"$fp_dir/salida-incompleta.out" 2>"$fp_dir/salida-incompleta.err"
+  check "fix-publish.sh: falta la fila de un hallazgo, aborta (rc)" 1 "$?"
+  check "fix-publish.sh: falta la fila de un hallazgo, no llega a comentar en el PR" 0 \
+    "$(grep -c '^pr comment' "$fp_dir/llamadas")"
+  check "fix-publish.sh: el motivo nombra solo el hallazgo sin fila" 1 \
+    "$(grep -c 'faltan filas para H2, ' "$fp_dir/salida-incompleta.err")"
 
   # Respuesta a un comentario humano: `review=` es el headRefOid leído en el
   # paso 2, no el sha de un informe CAMBIOS. Sin informe que coincida, no hay
@@ -10758,6 +10872,23 @@ FIN
   check "caché 'headless', --estado suelto sin DEVKIT_CONSUMO_AVISO: siempre explica" 1 \
     "$(printf '%s\n' "$salida_headless_sin_seguir" | grep -c 'sin cuota oficial en headless')"
 
+  # DEVKIT-302: el directorio de la marca ya no existe. La primera llamada la
+  # recrea sin escribir en stderr y la segunda ya no repite la explicación.
+  local aviso_sin_dir aviso_salida_1 aviso_salida_2
+  aviso_sin_dir="$tmp/aviso-sin-dir/borrado/aviso"
+  aviso_salida_1=$(CUOTA_CACHE="$cuota_headless/cuota.cache" COSTOS_LOG="$costos_headless/costos.log" \
+    DEVKIT_CONSUMO_AVISO="$aviso_sin_dir" mostrar_consumo 2>"$tmp/aviso-sin-dir.err")
+  check "DEVKIT-302: marca en un directorio inexistente, nada en stderr" '' \
+    "$(cat "$tmp/aviso-sin-dir.err")"
+  check "DEVKIT-302: marca en un directorio inexistente, la crea" si \
+    "$([ -f "$aviso_sin_dir" ] && echo si || echo no)"
+  check "DEVKIT-302: marca en un directorio inexistente, la primera llamada explica" 1 \
+    "$(printf '%s\n' "$aviso_salida_1" | grep -c 'sin cuota oficial en headless')"
+  aviso_salida_2=$(CUOTA_CACHE="$cuota_headless/cuota.cache" COSTOS_LOG="$costos_headless/costos.log" \
+    DEVKIT_CONSUMO_AVISO="$aviso_sin_dir" mostrar_consumo 2>&1)
+  check "DEVKIT-302: marca recreada, la segunda llamada no repite la explicación" 0 \
+    "$(printf '%s\n' "$aviso_salida_2" | grep -c 'sin cuota oficial en headless')"
+
   # H7/H9 de pr-review en el PR#142 (DEVKIT-255): la marca de sesión la arma
   # la función real, no la prueba. `seguir_lanzamiento` con un PID ya muerto y
   # MARGEN_LANZAMIENTO_MUERTO=1 dibuja dos frames (mismo patrón que H3 de
@@ -11255,6 +11386,32 @@ FIN
     "$(printf '%s\n' "$sam_filas" | awk -F'\t' '$2 == "DEVKIT-202" {print $5; exit}')"
   check "color_de_estado_fila: sin auto-merge en ámbar" ambar \
     "$(color_de_estado_fila "sin auto-merge")"
+
+  # PRs sin Clave (DEVKIT-273): salen de las líneas de watch.log, sin gh.
+  local sc_est sc_ahora sc_filas sc_tabla
+  sc_est="$tmp/estado-sin-clave"
+  mkdir -p "$sc_est"
+  sc_ahora=$(date -d '2026-09-16T12:00:00Z' +%s)
+  cat >"$sc_est/watch.log" <<'FIN'
+2026-09-16T11:00:00Z PR #162 sin Clave reconocible en el título; el bucle no lo toca: fijar VERSION 1.2.0
+2026-09-16T11:01:00Z PR #163 sin Clave reconocible en el título; el bucle no lo toca: ya renombrado
+2026-09-16T11:02:00Z PR #163 deja de estar sin Clave: el título ya trae la Clave DEVKIT-5
+FIN
+  printf 'o/r' >"$sc_est/repo.cache"
+  sc_filas=$(REPO_NAME_WITH_OWNER_CACHE="$sc_est/repo.cache" filas_sin_clave "$sc_est/watch.log" "$sc_ahora")
+  check "--estado: una fila por PR que sigue sin Clave" \
+    "sin Clave|fijar VERSION 1.2.0|https://github.com/o/r/pull/162" \
+    "$(printf '%s\n' "$sc_filas" | awk -F'\t' '{print $5 "|" $6 "|" $10}')"
+  sc_tabla=$(REPO_NAME_WITH_OWNER_CACHE="$sc_est/repo.cache" WATCH_LOG="$sc_est/watch.log" \
+    DEVKIT_AHORA="$sc_ahora" ALARMAS_VISTAS="$sc_est/alarmas" ESPERA_CACHE="$espera_vacia" \
+    ESPERA_LOCK="$espera_vacia.lock" mostrar_estado 0 0 1 "" "" 2>/dev/null)
+  check "--estado: la tabla trae la fila sin Clave con el número del PR" si \
+    "$(printf '%s\n' "$sc_tabla" | grep -qE '#162 .*sin Clave .*fijar VERSION' && echo si || echo no)"
+  check "--estado: ESTADO sin Clave va en ámbar" si \
+    "$(formatear_fila - - 162 bucle 1h - "sin Clave" - - titulo 0 1 1 \
+        | grep -qF "$(colorear ambar "$(rellenar "sin Clave" "$ANCHO_ESTADO")" 1)" && echo si || echo no)"
+  check "--estado: sin owner/repo la columna PR conserva el número" si \
+    "$(formatear_fila - - 162 bucle 1h - "sin Clave" - - titulo | grep -qF '#162' && echo si || echo no)"
 
   # --tablero (DEVKIT-82): una sola consulta a notion.sh `activas`, con
   # "bloquea a" (misma caché de DEVKIT-63) y agrupada por Épica de origen

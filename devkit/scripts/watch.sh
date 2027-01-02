@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Bucle del contenedor. Cada 2 min mira los PRs cuyo título empieza por una
-# Clave del proyecto (CODIGO-n) y lanza la skill que toca, en modo headless:
+# Clave del proyecto (CODIGO-n), o es `tipo(CODIGO-n): ...`, y lanza la skill
+# que toca, en modo headless:
 #
 #   PR abierto, head sin marcador devkit-review            -> pr-review
 #   último marcador CAMBIOS para el head, sin respuesta     -> task-fix
@@ -18,6 +19,7 @@
 #   sin PR: Épica Hecha sin entrada de Documentación        -> task-document
 #
 # PR marcado draft en GitHub                                -> nada (DEVKIT-250)
+# título sin Clave reconocible (no draft, no -0)            -> nada, un aviso en watch.log (DEVKIT-273)
 # mergeable=CONFLICTING en GitHub (con main)                -> task-fix "mezcla origin/main..."
 #                                                                (DEVKIT-262, antes que cualquier otra
 #                                                                salvo bloqueado)
@@ -1160,14 +1162,46 @@ cycle_cost() {  # cycle_cost <num> [archivo de log, para la prueba]
     | awk '{s+=$1} END{printf "%.4f", s+0}'
 }
 
-# Clave del título del PR, solo si es de este proyecto y no es la -0.
+# Clave del título del PR, solo si es de este proyecto y no es la -0. El título
+# empieza por la Clave (task-submit) o es `feat|fix|chore(<Clave>): ...`
+# (DEVKIT-273). review-prep.sh, review-publish.sh, fix-publish.sh y
+# devkit-run.sh reconocen las mismas dos formas.
 key_of() {  # key_of <título> <código>
   local key
-  key=$(printf '%s' "$1" | grep -oE '^[A-Z][A-Z0-9]+-[0-9]+' | head -1)
+  key=$(printf '%s\n' "$1" | sed -nE 's/^((feat|fix|chore)\(([A-Z][A-Z0-9]+-[0-9]+)\):|([A-Z][A-Z0-9]+-[0-9]+)).*/\3\4/p')
   [ -n "$key" ] || return 1
   [ -z "$2" ] || [ "${key%%-*}" = "$2" ] || return 1
   [ "${key##*-}" != "0" ] || return 1
   printf '%s' "$key"
+}
+
+# Un PR abierto cuyo título no da Clave queda fuera del ciclo: se avisa una vez
+# (DEVKIT-273). `dk --estado` arma sus filas `sin Clave` con estas dos líneas,
+# así que quien cambie el texto cambia también `filas_sin_clave`. Un draft o
+# una Clave -0 (declarar.sh, template-propagate) quedan fuera a propósito.
+atender_sin_clave() {  # atender_sin_clave <num> <título> <draft: true|false>
+  local num=$1 title=$2 draft=$3 lkey="sinclave:$1"
+  if [ "$draft" = true ] || [[ $title =~ ^((feat|fix|chore)\()?[A-Z][A-Z0-9]+-0([^0-9]|$) ]]; then
+    olvidar_sin_clave "$num" "borrador o Clave -0"
+    return 0
+  fi
+  launched "$lkey" && return 0
+  mark "$lkey"
+  log "PR #$num sin Clave reconocible en el título; el bucle no lo toca: $(printf '%s' "$title" | tr -d '[:cntrl:]')"
+}
+
+olvidar_sin_clave() {  # olvidar_sin_clave <num> <motivo>
+  launched "sinclave:$1" || return 0
+  unmark "sinclave:$1"
+  log "PR #$1 deja de estar sin Clave: $2"
+}
+
+# Los PRs avisados que ya no están abiertos (cerrados o mergeados).
+limpiar_sin_clave() {  # limpiar_sin_clave <números de PR abiertos, uno por línea>
+  local num
+  while read -r -u 4 num; do
+    grep -qxF "$num" <<<"$1" || olvidar_sin_clave "$num" "ya no está abierto"
+  done 4< <(sed -n 's/^sinclave://p' "$LAUNCHED" 2>/dev/null)
 }
 
 # Alarma 4 de 4 (DEVKIT-46): decisión pura, sin git ni gh, para que
@@ -2286,7 +2320,11 @@ MAX_CHAIN_ITER=10
 
 procesar_pr() {  # procesar_pr <num> <url> <title> [draft de gh pr list: true|false]
   local num=$1 url=$2 title=$3 draft_lista=${4:-false} key pr_full action head ref extra informe short cur prev="" intentos=0
-  key=$(key_of "$title" "$CODE") || return 0
+  if ! key=$(key_of "$title" "$CODE"); then
+    atender_sin_clave "$num" "$title" "$draft_lista"
+    return 0
+  fi
+  olvidar_sin_clave "$num" "el título ya trae la Clave $key"
   if [ -z "$BOT" ]; then
     log "PR #$num: sin login de la cuenta máquina; se omite"
     return 0
@@ -2513,8 +2551,10 @@ pasada() {
     # fila de otro PR de esta misma tubería- y también cola.sh,
     # task-document.sh y task-block.sh: con `cmd | while ...`, todos heredan
     # la tubería como entrada estándar.
-    local abiertos=""
+    local abiertos="" lista lista_rc
+    lista=$(listar_prs_abiertos 2>/dev/null); lista_rc=$?
     while IFS=$'\t' read -r -u 3 num url title draft; do
+        [ -n "$num" ] || continue
         abiertos="$abiertos $num"
         # Guarda de modo (DEVKIT-137, H3): un alto llegado a mitad de esta
         # tubería (cada `procesar_pr` puede tardar minutos) corta antes del
@@ -2523,11 +2563,14 @@ pasada() {
         [ "$(modo_actual)" != alto ] || break
         [ ! -f "$SESION_FILE" ] || break
         procesar_pr "$num" "$url" "$title" "$draft"
-    done 3< <(listar_prs_abiertos 2>/dev/null)
+    done 3<<<"$lista"
     if [ "$(modo_actual)" != alto ]; then
       limpiar_espera_comentario "$abiertos"
       limpiar_sin_automerge "$abiertos"
     fi
+    # Con la lista completa y solo si gh respondió: una respuesta vacía por
+    # fallo borraría las marcas y repetiría cada aviso (DEVKIT-273).
+    [ "$lista_rc" -ne 0 ] || limpiar_sin_clave "$(cut -f1 <<<"$lista")"
 
     # Al final (DEVKIT-470): una card que quedó en Lista para merge en esta
     # misma pasada se avisa sin esperar el intervalo siguiente.
@@ -2589,6 +2632,8 @@ modo_pendiente() {
 }
 
 # Hooks de prueba, sin GitHub y sin gastar cuota:
+#   --key-of <título> <código>
+#                           la Clave que `key_of` saca del título, o rc 1
 #   --quota-hit             rc 0 si el texto por stdin es un aviso de límite
 #   --quota-reset           imprime el epoch de reinicio que lee de ese texto
 #   --sleep-or-poke <s>     milisegundos que duró sleep_or_poke <s>; prueba
@@ -2658,6 +2703,10 @@ modo_pendiente() {
 case "${1:-}" in
   --pendiente)
     modo_pendiente
+    exit $?
+    ;;
+  --key-of)
+    key_of "${2:-}" "${3:-}"
     exit $?
     ;;
   --quota-hit)

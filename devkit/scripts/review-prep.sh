@@ -79,7 +79,7 @@ head=$(jq -r '.headRefOid // ""' <<<"$pr_json")
 
 # --- Paso 2: la card ---------------------------------------------------------
 codigo_proyecto=$(sed -n 's/^project[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$WS/.devkit/devkit.toml" 2>/dev/null | head -1)
-clave=$(printf '%s' "$titulo" | grep -oE '^[A-Z][A-Z0-9]+-[0-9]+' | head -1)
+clave=$(printf '%s\n' "$titulo" | sed -nE 's/^((feat|fix|chore)\(([A-Z][A-Z0-9]+-[0-9]+)\):|([A-Z][A-Z0-9]+-[0-9]+)).*/\3\4/p')
 codigo=${clave%-*}
 numero_card=${clave##*-}
 if [ -z "$clave" ] || [ -z "$codigo_proyecto" ] || [ "$codigo" != "$codigo_proyecto" ] || [ "$numero_card" = 0 ]; then

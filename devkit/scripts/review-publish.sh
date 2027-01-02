@@ -44,9 +44,9 @@
 # en devkit-findings tampoco sale OK, haya o no criterios sin verificar; con
 # hallazgos solo `baja`, sí. El Veredicto dice cuál de las dos reglas lo forzó.
 #
-# Criterio en `Falla` (DEVKIT-575): un informe OK con alguna fila en `Falla` y
-# sin hallazgo `alta` o `media` no se publica; el script sale con 1 y cita las
-# filas.
+# Criterio en `Falla` (DEVKIT-575, DEVKIT-604): un informe con alguna fila en
+# `Falla` y sin hallazgo `alta` o `media` no se publica, sea OK o CAMBIOS; el
+# script sale con 1 y cita las filas.
 #
 # Último paso, siempre: `touch /run/devkit/poke` (DEVKIT-108), para que
 # watch.sh no espere el resto del intervalo antes de decidir sobre este PR
@@ -158,20 +158,22 @@ filas_permisos=$(filas_con 'No verificado (permisos)')
 hay_hallazgo=$(sed -n '/<!-- devkit-findings -->/,/<!-- \/devkit-findings -->/p' "$archivo" \
   | grep -E '^H[0-9]+[[:space:]]*\|[[:space:]]*(alta|media)[[:space:]]*\|')
 
-# Criterio en `Falla` (DEVKIT-575): un OK que lo declara y no trae ningún
-# hallazgo `alta` o `media` no se publica. No se reescribe a CAMBIOS: sin
-# hallazgos `task-fix` no tiene qué atender y fix-publish.sh aborta su
-# respuesta. Lo corrige el revisor, que sigue vivo.
+# Criterio en `Falla` (DEVKIT-575): sin ningún hallazgo `alta` o `media`, el
+# informe no se publica, sea cual sea su veredicto (DEVKIT-604). Como CAMBIOS
+# dejaría la card varada: `task-fix` solo lee devkit-findings y fix-publish.sh
+# aborta una respuesta sin ids. Tampoco se arma el hallazgo aquí, porque no
+# tendría `archivo:línea` ni «qué hacer». Lo corrige el revisor, que sigue vivo.
 hay_falla=$(filas_con Falla)
-if [ "$verdict" = OK ] && [ -n "$hay_falla" ] && [ -z "$hay_hallazgo" ]; then
-  err "el veredicto es OK pero hay criterios en \"Falla\"; no publico. Si el criterio falla, usa verdict=CAMBIOS y añade su hallazgo alta o media en devkit-findings; si no, corrige la columna Estado. Filas:"
+if [ -n "$hay_falla" ] && [ -z "$hay_hallazgo" ]; then
+  err "hay criterios en \"Falla\" sin ningún hallazgo alta o media en devkit-findings; no publico. Si el criterio falla, usa verdict=CAMBIOS y añade su hallazgo alta o media en devkit-findings; si no, corrige la columna Estado. Filas:"
   printf '%s\n' "$hay_falla" | tr '\001' '|' >&2
   exit 1
 fi
 
 bloquear_por_permisos=0
+# Una fila `Falla` llega hasta aquí solo con su hallazgo: basta mirar este.
 if [ -n "$filas_permisos" ]; then
-  [ -n "$hay_falla$hay_hallazgo" ] || bloquear_por_permisos=1
+  [ -n "$hay_hallazgo" ] || bloquear_por_permisos=1
 fi
 
 # Dos reglas independientes impiden el OK; el informe dice cuál se cumplió, o
@@ -238,9 +240,10 @@ pedir_review() {
     || err "no pude pedir review a $reviewer en el PR $numero"
 }
 
-# clave_de_titulo <título del PR>: la Clave con la que empieza.
+# clave_de_titulo <título del PR>: la Clave del título, en las dos formas que
+# reconoce `key_of` (watch.sh).
 clave_de_titulo() {
-  printf '%s' "$1" | grep -oE '^[A-Z][A-Z0-9]+-[0-9]+' | head -1
+  printf '%s\n' "$1" | sed -nE 's/^((feat|fix|chore)\(([A-Z][A-Z0-9]+-[0-9]+)\):|([A-Z][A-Z0-9]+-[0-9]+)).*/\3\4/p'
 }
 
 # --- Bloqueo por permisos (DEVKIT-471): la review ya salió como CAMBIOS; la

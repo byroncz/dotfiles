@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # Guarda mecánica del paso 8 de `task-fix` (DEVKIT-102), mismo patrón que
-# `review-publish.sh`: antes de comentar en el PR, compara cada id de la
+# `review-publish.sh`: antes de comentar en el PR, compara los ids de la
 # respuesta contra los ids `H<n>` del bloque `devkit-findings` del último
 # informe del PR (mismo criterio que review-prep.sh/pr-review: el último
 # marcador `devkit-review` manda, no el que la propia respuesta declara en su
 # `review=`). Si ese último informe es de verdad CAMBIOS, exige además que
 # `review=` sea igual, carácter a carácter, al sha de ese informe -un sha
-# corto o el sha del head nuevo no cuelan- y que la respuesta traiga al menos
-# un id: un `C<n>` inventado, por ejemplo, colado porque `claude -p` se comió
-# una fila ajena de una tubería (DEVKIT-102), aborta antes de publicar así
-# una lectura equivocada del modelo no puede cerrar un informe con hallazgos
-# reales sin atender. Si el último informe es OK, o si la respuesta solo trae
+# corto o el sha del head nuevo no cuelan- y que cada `H<n>` del informe tenga
+# su fila: una respuesta que solo trae un `C<n>` inventado, colado porque
+# `claude -p` se comió una fila ajena de una tubería (DEVKIT-102), aborta
+# antes de publicar, así una lectura equivocada del modelo no puede cerrar un
+# informe con hallazgos reales sin atender. Una fila con un id ajeno al
+# informe (la decisión `C3` del humano, texto) no es error: la respuesta se
+# publica y watch.log la anota como aviso (DEVKIT-389).
+# Si el último informe es OK, o si la respuesta solo trae
 # ids `C<n>` -un comentario humano, que no tiene `devkit-findings` que cumplir
 # (paso 3, primera viñeta de task-fix/SKILL.md)- y además lleva `manual=1` o
 # responde a un comentario humano genuino posterior al corte (mismo criterio
@@ -81,7 +84,7 @@ alarma() {  # alarma <motivo>
 comentar_card() {  # comentar_card <texto>
   local titulo clave card card_id
   titulo=$("$GH" pr view "$numero" --json title --jq '.title // ""' 2>/dev/null)
-  clave=$(printf '%s' "$titulo" | grep -oE '^[A-Z][A-Z0-9]+-[0-9]+' | head -1)
+  clave=$(printf '%s\n' "$titulo" | sed -nE 's/^((feat|fix|chore)\(([A-Z][A-Z0-9]+-[0-9]+)\):|([A-Z][A-Z0-9]+-[0-9]+)).*/\3\4/p')
   [ -n "$clave" ] || return 0
   card=$("$NOTION" card "$clave" 2>/dev/null) || return 0
   card_id=$(jq -r '.id // ""' <<<"$card")
@@ -176,11 +179,15 @@ if [ "$marcador_verdict" = "CAMBIOS" ] && [ "$saltar_validacion" != 1 ]; then
   if [ -z "$ids_validos" ]; then
     abortar "el informe sobre $marcador_sha no trae ids H<n> en su bloque devkit-findings"
   fi
-  while IFS= read -r id; do
-    [ -n "$id" ] || continue
-    grep -qxF "$id" <<<"$ids_validos" && continue
-    abortar "la respuesta trae \"$id\", que no está entre los hallazgos ($(tr '\n' ' ' <<<"$ids_validos" | sed -E 's/ +$//')) del informe sobre $marcador_sha"
-  done <<<"$ids_respuesta"
+  faltan=$(grep -vxF "$ids_respuesta" <<<"$ids_validos" | paste -sd' ' -)
+  if [ -n "$faltan" ]; then
+    abortar "a la respuesta le faltan filas para $faltan, hallazgos del informe sobre $marcador_sha"
+  fi
+  ajenos=$(grep -vxF "$ids_validos" <<<"$ids_respuesta" | paste -sd' ' -)
+  if [ -n "$ajenos" ]; then
+    printf '%s AVISO: fix-publish PR #%s publica filas que no son hallazgos del informe sobre %s: %s\n' \
+      "$(date +%FT%T%:z)" "$numero" "$marcador_sha" "$ajenos" >> "$WATCH_LOG" 2>/dev/null
+  fi
 fi
 
 # --- Publica, idempotente por cuerpo completo (mismo criterio que

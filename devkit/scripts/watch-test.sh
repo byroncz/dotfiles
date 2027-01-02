@@ -4266,4 +4266,83 @@ sam_pasada
 check_igual "sin auto-merge: sin revisión obligatoria, cuenta el approve humano" "1 si" \
   "$(sam_avisos) $(sam_marca)"
 
+# --- La Clave en el título y los PRs sin Clave (DEVKIT-273) ------------------
+clave_titulo() { bash "$WATCH" --key-of "$1" DEVKIT || echo "nada"; }
+check_igual "clave: título de task-submit" DEVKIT-257 "$(clave_titulo "DEVKIT-257 fijar VERSION")"
+for tipo in feat fix chore; do
+  check_igual "clave: $tipo(CLAVE):" DEVKIT-257 "$(clave_titulo "$tipo(DEVKIT-257): fijar VERSION")"
+done
+check_igual "clave: chore(DEVKIT-0) no da nada" nada "$(clave_titulo "chore(DEVKIT-0): algo")"
+check_igual "clave: DEVKIT-0 no da nada" nada "$(clave_titulo "DEVKIT-0 declarar apt: jq")"
+check_igual "clave: otro proyecto no cuenta" nada "$(clave_titulo "chore(OTRO-3): algo")"
+check_igual "clave: otro tipo no cuenta" nada "$(clave_titulo "docs(DEVKIT-3): algo")"
+check_igual "clave: sin los dos puntos no cuenta" nada "$(clave_titulo "chore(DEVKIT-3) algo")"
+check_igual "clave: citada a mitad del título no cuenta" nada "$(clave_titulo "arreglo de DEVKIT-3")"
+
+SC=$(mktemp -d -p "$TMP")
+mkdir -p "$SC/run" "$SC/bin" "$SC/ws/.git" "$SC/ws/.devkit"
+printf 'project = "DEVKIT"\n' >"$SC/ws/.devkit/devkit.toml"
+cat >"$SC/bin/gh" <<'FIN'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "pr list")
+    [ ! -f "$SC_DIR/falla" ] || exit 1
+    case "$*" in *"--state open"*) cat "$SC_DIR/abiertos" ;; esac ;;
+  "api user") echo bot ;;
+  *) exit 1 ;;
+esac
+FIN
+cat >"$SC/doble" <<'FIN'
+#!/usr/bin/env bash
+case "$1" in epicas-abiertas) echo '[]' ;; esac
+exit 0
+FIN
+chmod +x "$SC/bin/gh" "$SC/doble"
+sc_pr() {  # sc_pr <num> <título> [draft]
+  printf '%s\thttps://github.com/o/r/pull/%s\t%s\t%s\n' "$1" "$1" "$2" "${3:-false}"
+}
+sc_pasada() {  # sc_pasada <veces>; acumula en $SC/watch.log
+  SC_DIR="$SC" GH_TOKEN=x PATH="$SC/bin:$PATH" DEVKIT_WATCH_BOT=bot \
+    DEVKIT_NOTION_BIN="$SC/doble" DEVKIT_RUN_BIN="$SC/doble" DEVKIT_COLA_BIN="$SC/doble" \
+    DEVKIT_RUN_DIR="$SC/run" DEVKIT_WS="$SC/ws" \
+    bash "$WATCH" --pasada-n "$1" >>"$SC/watch.log" 2>&1
+}
+sc_avisos() { grep -c "PR #$1 sin Clave reconocible en el título; el bucle no lo toca: " "$SC/watch.log"; }
+sc_salidas() { grep -c "PR #$1 deja de estar sin Clave: " "$SC/watch.log"; }
+OUT="$SC/watch.log"
+
+{ sc_pr 162 "fijar VERSION 1.2.0"; sc_pr 163 "borrador sin clave" true; sc_pr 164 "chore(DEVKIT-0): algo"; } >"$SC/abiertos"
+sc_pasada 3
+check_log "sin Clave: avisa con el número y el título" \
+  'PR #162 sin Clave reconocible en el título; el bucle no lo toca: fijar VERSION 1\.2\.0'
+check_igual "sin Clave: una sola línea en tres pasadas" 1 "$(sc_avisos 162)"
+check_igual "sin Clave: el draft y la -0 no avisan" "0 0" "$(sc_avisos 163) $(sc_avisos 164)"
+
+: >"$SC/falla"
+sc_pasada 1
+rm "$SC/falla"
+sc_pasada 1
+check_igual "sin Clave: si gh falla no repite el aviso" "1 0" "$(sc_avisos 162) $(sc_salidas 162)"
+
+sc_pr 162 "fijar VERSION 1.2.0" true >"$SC/abiertos"
+sc_pasada 2
+check_igual "sin Clave: al pasar a draft lo da por resuelto, una vez" 1 "$(sc_salidas 162)"
+sc_pr 162 "fijar VERSION 1.2.0" >"$SC/abiertos"
+sc_pasada 2
+check_igual "sin Clave: al dejar de ser draft avisa de nuevo" 2 "$(sc_avisos 162)"
+
+sc_pr 162 "chore(DEVKIT-257): fijar VERSION 1.2.0" >"$SC/abiertos"
+sc_pasada 2
+check_log "sin Clave: renombrado, lo da por resuelto" \
+  'PR #162 deja de estar sin Clave: el título ya trae la Clave DEVKIT-257'
+check_igual "sin Clave: la salida se escribe una vez" 2 "$(sc_salidas 162)"
+
+sc_pr 165 "otro sin clave" >"$SC/abiertos"
+sc_pasada 1
+: >"$SC/abiertos"
+sc_pasada 2
+check_log "sin Clave: cerrado o mergeado, lo da por resuelto" \
+  'PR #165 deja de estar sin Clave: ya no está abierto'
+check_igual "sin Clave: cerrado, una sola salida" 1 "$(sc_salidas 165)"
+
 exit $fail
