@@ -5072,30 +5072,29 @@ run_tests() {
   # Candado de las pruebas (DEVKIT-388, H4): se toma en segundo plano y se
   # suelta cuando watch.log anota que alguien lo espera, no tras un tiempo
   # fijo: con el contenedor cargado, el worker puede llegar tarde. Vuelve con
-  # el candado ya tomado y deja el pid en `tenedor`. Los argumentos que sobren
-  # son un proceso que vive mientras dura el candado.
+  # el candado ya tomado y deja el pid en `tenedor`. Con un segundo argumento,
+  # el `ps` de la prueba (más abajo) agrega esa línea, un `claude -p` ajeno,
+  # mientras dura el candado (DEVKIT-639).
   avisos_candado() {  # avisos_candado <watch.log>
     local n
     n=$(grep -c 'espera: otra skill ocupa el workspace' "$1" 2>/dev/null)
     echo "${n:-0}"
   }
-  retener_candado() {  # retener_candado <run_dir> [proceso ajeno...]
-    local dir=$1 previos t=0
-    shift
+  retener_candado() {  # retener_candado <run_dir> [línea de ps del ajeno]
+    local dir=$1 ajeno=${2:-} previos t=0
     previos=$(avisos_candado "$dir/watch.log")
     rm -f "$dir/candado-tomado"
     (
       exec 9>"$dir/skill.lock"
       flock 9
-      otro_pid=
-      if [ $# -gt 0 ]; then "$@" & otro_pid=$!; fi
+      [ -z "$ajeno" ] || printf '%s\n' "$ajeno" >"$ps_dir/ajeno"
       : >"$dir/candado-tomado"
       n=0
       while [ "$(avisos_candado "$dir/watch.log")" -le "$previos" ] && [ "$n" -lt 600 ]; do
         sleep 0.1
         n=$((n + 1))
       done
-      [ -z "$otro_pid" ] || kill "$otro_pid" 2>/dev/null
+      rm -f "$ps_dir/ajeno"
     ) &
     tenedor=$!
     while [ ! -e "$dir/candado-tomado" ] && [ "$t" -lt 600 ]; do sleep 0.1; t=$((t + 1)); done
@@ -5114,6 +5113,43 @@ run_tests() {
   # `COLUMNS=... LINES=... <comando>`, que pisa esta exportación solo para esa
   # invocación.
   export COLUMNS=200 LINES=1000
+
+  # Ningún caso depende de los `claude -p` que haya en la máquina (DEVKIT-639):
+  # un `ps` propio, primero en el PATH, esconde de los listados (`-e`) los que
+  # no nacieron de esta corrida. Son de la corrida los que llevan su temporal en
+  # la ruta: con TMPDIR ahí, todo `mktemp` de aquí en adelante queda debajo. Si
+  # existe `$ps_dir/ajeno`, agrega su contenido: es el ajeno que monta H1. Para
+  # que CI compruebe el filtro en toda la suite, cada listado trae además un
+  # ajeno fijo (99990) antes de filtrar: el caso que lo vea, falla.
+  local ps_dir ps_real ps_filtrado
+  ps_dir=$(mktemp -d) || return 1
+  ps_real=$(command -v ps)
+  export TMPDIR="$ps_dir"
+  mkdir "$ps_dir/bin"
+  {
+    printf '#!/usr/bin/env bash\nreal=${PS_REAL_PRUEBA:-%q}\nraiz=%q\n' "$ps_real" "$ps_dir"
+    cat <<'FIN'
+case " $* " in *" -e"*) ;; *) exec "$real" "$@" ;; esac
+{ "$real" "$@"; rc=$?; echo '99990 claude -p --model fable'; exit "$rc"; } | awk -v raiz="$raiz/" '
+  index($0, raiz) || /devkit-run\.sh/ || !/claude.* -p( |$)/ { print; next }
+  $1 == 99990 { printf "" > (raiz "fijo-escondido") }'
+rc=${PIPESTATUS[0]}
+[ ! -f "$raiz/ajeno" ] || cat "$raiz/ajeno"
+exit "$rc"
+FIN
+  } >"$ps_dir/bin/ps"
+  printf '#!/usr/bin/env bash\necho "101 claude -p --model fable"\necho "102 bash %s/claude -p --model modelo-x"\n' \
+    "$ps_dir" >"$ps_dir/tabla-fija"
+  chmod +x "$ps_dir/bin/ps" "$ps_dir/tabla-fija"
+  export PATH="$ps_dir/bin:$PATH"
+  ps_filtrado=$(PS_REAL_PRUEBA="$ps_dir/tabla-fija" ps -eo pid=,args= -ww)
+  check "ps de la prueba: de un ajeno y uno de la corrida, queda este" \
+    "102 bash $ps_dir/claude -p --model modelo-x" "$ps_filtrado"
+  printf 'nota ps de la prueba (devkit-run): de un claude -p ajeno y uno de la corrida queda: %s\n' \
+    "${ps_filtrado:-ninguno}"
+  check "ps de la prueba: el ajeno fijo estaba en el listado y quedó escondido" 1 \
+    "$([ -e "$ps_dir/fijo-escondido" ] && echo 1 || echo 0)"
+  printf 'nota ps de la prueba (devkit-run): cada listado -e lleva el ajeno fijo "99990 claude -p --model fable"\n'
 
   check "rol de pr-review" revision "$(role_of '/pr-review 31')"
   check "rol de epic-plan" revision "$(role_of '/epic-plan DEVKIT-1')"
@@ -7890,22 +7926,35 @@ FIN
   # `--otros-agentes`) corría en el lanzador, sin candado: veía ese proceso
   # ajeno antes de que le tocara el turno y lo confundía con un conflicto de
   # verdad, en vez de simplemente esperar. Aquí `--otros-agentes` corre de
-  # verdad (`ps`), no el doble "siempre libre" de los dos casos de arriba.
+  # verdad, no el doble "siempre libre" de los dos casos de arriba, y el ajeno
+  # es una línea del `ps` de la prueba que dura lo que el candado (DEVKIT-639).
   printf '{"id":"pagina-9095","estado":"Lista","tipo":"feature","titulo":"Probar candado real"}' \
     >"$tb_dir/ronda/card-DEVKIT-9095.json"
-  cp "$doble" "$tb_dir/claude-otro"
-  retener_candado "$tb_dir/run" "$tb_dir/claude-otro" -p '/pr-review 99' --model modelo-x
+  local h1_ajeno='99991 claude -p --model modelo-x' h1_visto h1_rc
+  retener_candado "$tb_dir/run" "$h1_ajeno"
+  h1_visto=$(env "${tb_env[@]}" bash "$HERE/devkit-run.sh" --otros-agentes 2>&1)
+  h1_rc=$?
+  check "H1: con el candado tomado, --otros-agentes ve al ajeno" "1 $h1_ajeno" \
+    "$h1_rc $(grep -v '^propio: ' <<<"$h1_visto")"
   rm -f "$tmp/bloqueo.args"
-  # El lanzador se queda hasta que el worker termine (DEVKIT-388, H4): si
-  # vuelve antes, el worker queda huérfano y, cuando la suite corre dentro de
-  # un `claude -p`, task-begin.sh cuenta a ese ancestro como otro agente.
+  # El lanzador se queda hasta que el worker termine (DEVKIT-388, H4): así los
+  # checks de abajo leen su log ya completo y el worker no sobrevive al caso.
   env "${tb_env[@]}" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" DEVKIT_ARRANQUE_ESPERA=20 \
     bash "$HERE/devkit-run.sh" task-start DEVKIT-9095 >/dev/null 2>&1
   wait "$tenedor" 2>/dev/null
+  h1_visto=$(env "${tb_env[@]}" bash "$HERE/devkit-run.sh" --otros-agentes 2>&1)
+  h1_rc=$?
+  check "H1: con el candado suelto, --otros-agentes ya no lo ve" "0 0" \
+    "$h1_rc $(grep -c "^$h1_ajeno" <<<"$h1_visto")"
   espera=0
-  while [ ! -s "$tb_dir/run/task-start-3.log" ] && [ "$espera" -lt 40 ]; do sleep 0.1; espera=$((espera + 1)); done
+  while ! grep -q '"result":"listo"' "$tb_dir/run/task-start-3.log" 2>/dev/null && [ "$espera" -lt 40 ]; do
+    sleep 0.1
+    espera=$((espera + 1))
+  done
+  # El log existe aunque la card termine bloqueada: lo que prueba el arranque es
+  # la respuesta del doble de `claude`.
   check "H1: candado tomado por un claude -p ajeno de verdad: espera en vez de bloquear" 1 \
-    "$([ -s "$tb_dir/run/task-start-3.log" ] && echo 1 || echo 0)"
+    "$(grep -c '"result":"listo"' "$tb_dir/run/task-start-3.log" 2>/dev/null)"
   check "H1: no llama a task-block.sh" 1 \
     "$([ -e "$tmp/bloqueo.args" ] && echo 0 || echo 1)"
 
@@ -13229,6 +13278,7 @@ FIN
   printf 'nota aislamiento: %s\n' "${restos:-el centinela quedó vacío}"
   check_aislamiento "$centinela"
 
+  rm -rf "$ps_dir"
   return $fail
 }
 

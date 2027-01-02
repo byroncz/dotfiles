@@ -20,6 +20,25 @@ fail=0
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 export DEVKIT_RUN_DIR="$TMP/run" DEVKIT_WS="$TMP"
+# Ningún caso depende de los `claude -p` que haya en la máquina (DEVKIT-639): un
+# `ps` propio, primero en el PATH, esconde de los listados (`-e`) los que no
+# nacieron de esta corrida. Son de la corrida los que llevan $TMP en la ruta.
+# Para que CI compruebe el filtro en toda la suite, cada listado trae además un
+# ajeno fijo (99990) antes de filtrar: el caso que lo vea, falla.
+PS_DIR="$TMP/ps-prueba"
+mkdir -p "$PS_DIR"
+{
+  printf '#!/usr/bin/env bash\nreal=${PS_REAL_PRUEBA:-%q}\nraiz=%q\n' "$(command -v ps)" "$TMP"
+  cat <<'FIN'
+case " $* " in *" -e"*) ;; *) exec "$real" "$@" ;; esac
+{ "$real" "$@"; rc=$?; echo '99990 claude -p --model fable'; exit "$rc"; } | awk -v raiz="$raiz/" '
+  index($0, raiz) || /devkit-run\.sh/ || !/claude.* -p( |$)/ { print; next }
+  $1 == 99990 { printf "" > (raiz "fijo-escondido") }'
+exit "${PIPESTATUS[0]}"
+FIN
+} >"$PS_DIR/ps"
+chmod +x "$PS_DIR/ps"
+export PATH="$PS_DIR:$PATH"
 # devkit-run.sh lee la ronda de task-fix y task-document desde la card en
 # Notion (DEVKIT-61). Por defecto, un notion.sh que falla: ninguna prueba toca
 # la card real, y la ronda cae a 1. Los bloques que necesitan otra cosa lo
@@ -580,6 +599,19 @@ check_igual() {
     fail=1
   fi
 }
+
+# El filtro del `ps` de la prueba (arriba), con una tabla fija.
+printf '#!/usr/bin/env bash\necho "101 claude -p --model fable"\necho "102 bash %s/claude -p --model modelo-x"\n' \
+  "$TMP" >"$PS_DIR/tabla-fija"
+chmod +x "$PS_DIR/tabla-fija"
+PS_FILTRADO=$(PS_REAL_PRUEBA="$PS_DIR/tabla-fija" ps -eo pid=,args= -ww)
+check_igual "ps de la prueba: de un ajeno y uno de la corrida, queda este" \
+  "102 bash $TMP/claude -p --model modelo-x" "$PS_FILTRADO"
+printf 'nota ps de la prueba (watch-test): de un claude -p ajeno y uno de la corrida queda: %s\n' \
+  "${PS_FILTRADO:-ninguno}"
+check_igual "ps de la prueba: el ajeno fijo estaba en el listado y quedó escondido" 1 \
+  "$([ -e "$TMP/fijo-escondido" ] && echo 1 || echo 0)"
+printf 'nota ps de la prueba (watch-test): cada listado -e lleva el ajeno fijo "99990 claude -p --model fable"\n'
 
 # Caso normal: muere por cuota, espera a la hora del aviso y vuelve a correr.
 corre_doble 1
@@ -3842,8 +3874,9 @@ check_igual "pendiente: sin .git, rc 1 sin salida" "1::" \
   "$PEND_RC:$PEND_OUT:$(cat "$PEND/gh-llamadas")"
 
 # --- Un solo epic-plan por Épica, con procesos reales (DEVKIT-521) -----------
-# watch.sh, cola.sh y devkit-run.sh reales, con el `ps` del contenedor; dobles
-# solo de `claude` y de notion.sh. El de `claude` queda vivo hasta que la prueba
+# watch.sh, cola.sh y devkit-run.sh reales, con el `ps` del contenedor, que solo
+# muestra los `claude -p` de la corrida (DEVKIT-639); dobles solo de `claude` y
+# de notion.sh. El de `claude` queda vivo hasta que la prueba
 # escribe en su FIFO (300 s de tope por si la prueba muere antes). La Clave no
 # existe: con una real, chocaría con un epic-plan vivo de la máquina.
 REAL="$TMP/real"
@@ -3919,8 +3952,8 @@ real_terminado() {
   grep -qF 'terminado [epic-plan-1]:' "$REAL/run/watch.log" && ! kill -0 -- "-$real_grupo" 2>/dev/null
 }
 
-# Con otro `claude -p` en la máquina, el bucle espera y no lanza: se dice aquí
-# en vez de dejar fallos sin causa a la vista.
+# Con otro `claude -p` a la vista, el bucle espera y no lanza: si quedó vivo
+# alguno de la corrida, se dice aquí en vez de dejar fallos sin causa.
 real_esperar real_libre
 check_igual "real: precondición, ningún otro claude -p vivo" 0 \
   "$(real_libre; printf '%s' "$?")"
