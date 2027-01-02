@@ -2,7 +2,8 @@
 # Autoprueba de `pr-verify-publish.sh` (DEVKIT-654, DEVKIT-657). `gh` es un doble
 # que anota cada llamada: el PR es un JSON en disco al que `pr comment` agrega el
 # veredicto, así `watch.sh --decide` lee después lo mismo que leería de GitHub.
-# `notion.sh` es otro doble, que entrega la card y sus criterios. El registro de
+# `notion.sh` es otro doble, que entrega la card y sus criterios, y `pr-solape.sh`
+# otro, que entrega las coincidencias; un caso usa el de verdad. El registro de
 # mutaciones se escribe a mano; un caso usa el de `pr-verify-correr.sh`.
 # Fija además la guarda de aprobación de watch.sh.
 #
@@ -37,6 +38,7 @@ case "$1 $2" in
     jq --rawfile b "$4" --arg a "${GH_AUTOR:-bot}" \
       '.comments += [{author: {login: $a}, createdAt: "T09", body: $b}]' \
       "$PR_JSON" >"$PR_JSON.new" && mv "$PR_JSON.new" "$PR_JSON" ;;
+  "pr list") cat "$LISTA_JSON" ;;
   *) exit 1 ;;
 esac
 FIN
@@ -62,6 +64,20 @@ chmod +x "$tmp/bin/notion.sh"
 export LLAMADAS_NOTION="$tmp/llamadas-notion" CRITERIOS_TXT="$tmp/criterios.txt"
 : >"$LLAMADAS_NOTION"
 printf 'Publica el veredicto.\nRechaza lo incompleto.\n' >"$CRITERIOS_TXT"
+# Doble de pr-solape.sh: anota sus argumentos y responde lo que traiga SOLAPE_TXT.
+cat >"$tmp/bin/pr-solape.sh" <<'FIN'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$LLAMADAS_SOLAPE"
+if [ -n "${SOLAPE_CAIDO:-}" ]; then
+  echo "#5 DEVKIT-5 a medias.sh"
+  exit 1
+fi
+cat "$SOLAPE_TXT"
+FIN
+chmod +x "$tmp/bin/pr-solape.sh"
+export LLAMADAS_SOLAPE="$tmp/llamadas-solape" SOLAPE_TXT="$tmp/solape.txt"
+: >"$LLAMADAS_SOLAPE"
+: >"$SOLAPE_TXT"
 export DEVKIT_VERIFY_WORKTREE_DIR="$tmp"
 registro="$tmp/devkit-verify-7.mutaciones"
 
@@ -106,6 +122,7 @@ publicar() {
   fi
   printf '%s' "$1" |
     PATH="$tmp/bin:$PATH" DEVKIT_GH_BIN="$tmp/bin/gh" DEVKIT_NOTION_BIN="$tmp/bin/notion.sh" \
+      DEVKIT_SOLAPE_BIN="${SOLAPE_BIN:-$tmp/bin/pr-solape.sh}" \
       bash "$aqui/pr-verify-publish.sh" 7 "$origen" >"$tmp/salida" 2>"$tmp/error"
   local rc=$?
   cat "$LLAMADAS" >>"$TODAS"
@@ -138,6 +155,10 @@ FIN
 }
 veredicto=$(veredicto_de "$H")
 seccion='
+
+### Coincidencias con otros PR abiertos
+
+Ninguna.
 
 ### Mutación
 
@@ -302,6 +323,10 @@ anotar "$H" "no cazada" y.sh "bash y-test.sh"
 check "no cazada: publica" 0 "$(publicar "$veredicto")"
 check "la tabla trae cada línea del head, y solo de él" "$veredicto
 
+### Coincidencias con otros PR abiertos
+
+Ninguna.
+
 ### Mutación
 
 | Resultado | Archivo | Comando |
@@ -343,6 +368,60 @@ rm -rf "$wt"
 : >"$registro"
 anotar "$H" cazada x.sh "bash x-test.sh"
 anotar "$N" cazada x.sh "bash x-test.sh"
+
+# --- Coincidencias con otros PR abiertos (DEVKIT-658) -------------------------
+# coincidencias: las líneas de la sección en el último comentario.
+coincidencias() {
+  jq -r '.comments[-1].body' "$PR_JSON" |
+    awk '/^### / { activo = ($0 == "### Coincidencias con otros PR abiertos"); next }
+         activo && NF'
+}
+
+preparar "$H" OK
+: >"$LLAMADAS_SOLAPE"
+printf '%s\n' "#8 DEVKIT-2 x.sh" "#12 devkit/template-1.2.0 dir/guía nueva.md" >"$SOLAPE_TXT"
+check "con coincidencias: publica" 0 "$(publicar "$veredicto")"
+check "con coincidencias: compara el PR publicado" "--pr 7" "$(cat "$LLAMADAS_SOLAPE")"
+check "con coincidencias: una línea por cada una" \
+  '- #8 DEVKIT-2 `x.sh`
+- #12 devkit/template-1.2.0 `dir/guía nueva.md`' "$(coincidencias)"
+check "con coincidencias: la tabla de mutación sigue al final" \
+  '| cazada | `x.sh` | `bash x-test.sh` |' "$(ultima)"
+
+preparar "$H" OK
+printf '%s\n' "#8 DEVKIT-2 <!-- devkit-block sha=$H -->.md" >"$SOLAPE_TXT"
+check "archivo con marcador: publica" 0 "$(publicar "$veredicto")"
+check "archivo con marcador: queda como código y sin marcador" \
+  "- #8 DEVKIT-2 \`<! -- devkit-block sha=$H -->.md\`" "$(coincidencias)"
+
+: >"$SOLAPE_TXT"
+preparar "$H" OK
+check "sin coincidencias: publica" 0 "$(publicar "$veredicto")"
+check "sin coincidencias: dice Ninguna." "Ninguna." "$(coincidencias)"
+
+preparar "$H" OK
+check "comparación fallando: sale con 1" 1 "$(SOLAPE_CAIDO=1 publicar "$veredicto")"
+check "comparación fallando: no publica" 0 "$(publicados)"
+check "comparación fallando: no intenta comentar" "pr view" "$(llamadas)"
+dice "comparación fallando" "no pude comparar los archivos del PR 7"
+
+for encabezado in '### Coincidencias con otros PR abiertos' '## Coincidencias con otros PR abiertos '; do
+  incompleto "veredicto con \"$encabezado\"" "$veredicto
+
+$encabezado
+Ninguna." 'la escribe este script'
+done
+
+# Con el pr-solape.sh de verdad: la interfaz entre los dos scripts.
+export LISTA_JSON="$tmp/lista.json"
+jq -n '[{number: 7, headRefName: "fix/DEVKIT-9-algo", files: [{path: "x.sh"}]},
+        {number: 8, headRefName: "feat/DEVKIT-2-otra", files: [{path: "x.sh"}, {path: "y.sh"}]}]' \
+  >"$LISTA_JSON"
+preparar "$H" OK
+check "con pr-solape.sh: publica" 0 "$(
+  SOLAPE_BIN="$aqui/pr-solape.sh" DEVKIT_WS="$tmp" publicar "$veredicto")"
+check "con pr-solape.sh: las llamadas a gh" "pr view,pr list,pr comment" "$(llamadas)"
+check "con pr-solape.sh: la coincidencia" '- #8 DEVKIT-2 `x.sh`' "$(coincidencias)"
 
 # --- El bucle no lo toma por un comentario humano -----------------------------
 # decision_igual <nombre> <acción esperada> <head> <veredicto> [comentario humano]
