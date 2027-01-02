@@ -25,6 +25,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS="${DEVKIT_WS:-/workspace}"
 RUN_DIR="${DEVKIT_RUN_DIR:-/run/devkit}"
 NOTION="${DEVKIT_NOTION_BIN:-$HERE/notion.sh}"
+GH="${DEVKIT_GH_BIN:-gh}"
 SCRIPTS_DIR="${DEVKIT_SCRIPTS_DIR:-/opt/devkit/scripts}"
 
 entrada=$(cat)  # JSON del hook Stop
@@ -64,6 +65,13 @@ if [ -n "$(git -C "$WS" status --porcelain 2>/dev/null)" ]; then
 else
   remoto_sha=$(git -C "$WS" ls-remote origin "refs/heads/$rama" 2>/dev/null | cut -f1)
   if [ -z "$remoto_sha" ]; then
+    # Tras el merge, GitHub borra la rama: ausente en origin no siempre es sin
+    # subir (DEVKIT-483). Solo cuenta como entregada si un PR mergeado tiene
+    # como head el HEAD local; con commits posteriores, o si gh no responde,
+    # sigue bloqueando.
+    head=$(git -C "$WS" rev-parse HEAD 2>/dev/null)
+    mergeados=$(cd "$WS" && "$GH" pr list --head "$rama" --state merged --json headRefOid 2>/dev/null)
+    jq -e --arg h "$head" 'any(.[]; .headRefOid == $h)' <<<"$mergeados" >/dev/null 2>&1 && exit 0
     motivo="la rama $rama no está subida a origin"
   elif [ "$remoto_sha" != "$(git -C "$WS" rev-parse HEAD 2>/dev/null)" ]; then
     motivo="hay commits sin subir a origin"

@@ -12945,6 +12945,15 @@ FIN
   git -C "$hs_dir/ws" push -q -u origin main
   git -C "$hs_dir/ws" switch -q -c feat/DEVKIT-9302-probar-hook-stop
   mkdir -p "$hs_dir/run"
+  # Doble de gh: los PR mergeados de la rama salen de mergeados.json. Lo usa
+  # todo caso con la rama ausente en origin, para no llegar al gh real.
+  printf '[]' >"$hs_dir/mergeados.json"
+  cat >"$hs_dir/gh" <<FIN
+#!/usr/bin/env bash
+[ "\$*" = "pr list --head feat/DEVKIT-9302-probar-hook-stop --state merged --json headRefOid" ] || exit 1
+cat "$hs_dir/mergeados.json"
+FIN
+  chmod +x "$hs_dir/gh"
 
   check "hook-stop: fuera de task-start/task-fix, no hace nada" "" \
     "$(echo '{}' | DEVKIT_SKILL=pr-review DEVKIT_WS="$hs_dir/ws" DEVKIT_RUN_DIR="$hs_dir/run" bash "$HERE/hook-stop.sh")"
@@ -12952,12 +12961,28 @@ FIN
   # corre en su propio subshell de pipeline (un $PPID distinto), y el conteo
   # de "misma sesión" que se prueba aquí depende de compartirlo.
   check "hook-stop: rama sin push, bloquea con la instrucción concreta" true \
-    "$(echo '{}' | DEVKIT_SKILL=task-start DEVKIT_STOP_ID=9302 DEVKIT_WS="$hs_dir/ws" DEVKIT_RUN_DIR="$hs_dir/run" bash "$HERE/hook-stop.sh" \
+    "$(echo '{}' | DEVKIT_SKILL=task-start DEVKIT_STOP_ID=9302 DEVKIT_GH_BIN="$hs_dir/gh" DEVKIT_WS="$hs_dir/ws" DEVKIT_RUN_DIR="$hs_dir/run" bash "$HERE/hook-stop.sh" \
        | jq -r '.decision == "block" and (.reason | contains("task-submit.sh")) and (.reason | contains("timeout: 2100000"))')"
   check "hook-stop: segundo bloqueo seguido, todavía bloquea" 'block' \
-    "$(echo '{}' | DEVKIT_SKILL=task-start DEVKIT_STOP_ID=9302 DEVKIT_WS="$hs_dir/ws" DEVKIT_RUN_DIR="$hs_dir/run" bash "$HERE/hook-stop.sh" | jq -r .decision)"
+    "$(echo '{}' | DEVKIT_SKILL=task-start DEVKIT_STOP_ID=9302 DEVKIT_GH_BIN="$hs_dir/gh" DEVKIT_WS="$hs_dir/ws" DEVKIT_RUN_DIR="$hs_dir/run" bash "$HERE/hook-stop.sh" | jq -r .decision)"
   check "hook-stop: tercer intento, ya no bloquea (tope de dos por sesión)" "" \
-    "$(echo '{}' | DEVKIT_SKILL=task-start DEVKIT_STOP_ID=9302 DEVKIT_WS="$hs_dir/ws" DEVKIT_RUN_DIR="$hs_dir/run" bash "$HERE/hook-stop.sh")"
+    "$(echo '{}' | DEVKIT_SKILL=task-start DEVKIT_STOP_ID=9302 DEVKIT_GH_BIN="$hs_dir/gh" DEVKIT_WS="$hs_dir/ws" DEVKIT_RUN_DIR="$hs_dir/run" bash "$HERE/hook-stop.sh")"
+
+  # DEVKIT-483: rama ausente en origin porque ya se mergeó y GitHub la borró.
+  local hs_merged
+  git -C "$hs_dir/ws" commit -q --allow-empty -m "trabajo de la card" --no-gpg-sign
+  hs_merged=$(git -C "$hs_dir/ws" rev-parse HEAD)
+  printf '[{"headRefOid":"%s"}]' "$hs_merged" >"$hs_dir/mergeados.json"
+  check "hook-stop: rama ausente en origin y PR mergeado con head igual al HEAD, no bloquea" "" \
+    "$(echo '{}' | DEVKIT_SKILL=task-fix DEVKIT_STOP_ID=483a DEVKIT_GH_BIN="$hs_dir/gh" DEVKIT_WS="$hs_dir/ws" DEVKIT_RUN_DIR="$hs_dir/run" bash "$HERE/hook-stop.sh")"
+  printf '[]' >"$hs_dir/mergeados.json"
+  check "hook-stop: rama ausente en origin y sin PR mergeado, bloquea" 'block' \
+    "$(echo '{}' | DEVKIT_SKILL=task-fix DEVKIT_STOP_ID=483b DEVKIT_GH_BIN="$hs_dir/gh" DEVKIT_WS="$hs_dir/ws" DEVKIT_RUN_DIR="$hs_dir/run" bash "$HERE/hook-stop.sh" | jq -r .decision)"
+  printf '[{"headRefOid":"%s"}]' "$hs_merged" >"$hs_dir/mergeados.json"
+  git -C "$hs_dir/ws" commit -q --allow-empty -m "commit posterior al merge" --no-gpg-sign
+  check "hook-stop: commits locales posteriores al head mergeado, bloquea" 'block' \
+    "$(echo '{}' | DEVKIT_SKILL=task-fix DEVKIT_STOP_ID=483c DEVKIT_GH_BIN="$hs_dir/gh" DEVKIT_WS="$hs_dir/ws" DEVKIT_RUN_DIR="$hs_dir/run" bash "$HERE/hook-stop.sh" | jq -r .decision)"
+  printf '[]' >"$hs_dir/mergeados.json"
 
   git -C "$hs_dir/ws" push -q -u origin feat/DEVKIT-9302-probar-hook-stop
   cat >"$hs_dir/notion-en-progreso" <<'FIN'
