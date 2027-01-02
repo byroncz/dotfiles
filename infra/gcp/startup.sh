@@ -243,7 +243,7 @@ devkit="$home/.devkit/bin/devkit"
 # arranca en «modo sin secretos»: se avisa y se sigue. No se lee el archivo.
 token="$home/.devkit/bws-token"
 [ -s "$token" ] ||
-  echo "devkit-startup: $token falta o está vacío y devkit arranca sin secretos; escribe el token ahí y corre: $devkit recreate $DEVKIT_PROJECT" >&2
+  echo "devkit-startup: $token falta o está vacío y devkit arranca sin secretos; escribe el token ahí y corre: $devkit stop $DEVKIT_PROJECT && $devkit up $DEVKIT_PROJECT" >&2
 
 # `devkit` en el PATH de las sesiones interactivas (DEVKIT-616): si el
 # `.bashrc` no nombra `.devkit/bin`, se le agrega la línea al final, en un
