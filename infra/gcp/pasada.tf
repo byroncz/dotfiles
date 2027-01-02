@@ -275,15 +275,22 @@ resource "google_cloud_run_v2_job_iam_member" "sondeo_lanzar" {
 }
 
 # OJO: este job puede estar pausado fuera de Terraform (en devkit-dcz lo está a
-# propósito, DEVKIT-548), así que leer este archivo no dice si corre. Y como no
-# declara `paused`, un `apply` lo reanuda (proveedor 8.12.0: el `plan` muestra
-# `paused = true -> false`). Cómo comprobarlo, pausarlo y reanudarlo:
-# README.md, «Pausar y reanudar el sondeo».
+# propósito, DEVKIT-548), así que leer este archivo no dice si corre. Terraform
+# solo decide cómo nace (`sondeo_pausado`, en variables.tf); después la pausa se
+# cambia con `gcloud` y un `apply` la deja como esté. Cómo comprobarlo, pausarlo
+# y reanudarlo: README.md, «Pausar y reanudar el sondeo».
 resource "google_cloud_scheduler_job" "sondeo" {
   name        = "devkit-sondeo"
   description = "devkit: lanza la pasada del vigilante"
   region      = local.region_sondeo
   schedule    = var.cron_sondeo
+  paused      = var.sondeo_pausado
+
+  # Las dos líneas van juntas: sin `paused`, el proveedor reanuda un sondeo
+  # pausado; sin `ignore_changes`, un `apply` deshace lo hecho con `gcloud`.
+  lifecycle {
+    ignore_changes = [paused]
+  }
 
   # Sin reintentos, por lo mismo que el job: la siguiente llega sola.
   retry_config {
