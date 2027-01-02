@@ -36,6 +36,17 @@ jobs:
           sudo apt-get install -y --no-install-recommends zsh ripgrep mawk
       - name: Autopruebas
         run: bash .devkit/autopruebas.sh
+      # La pasada con carga tarda cerca del doble que la normal: corre solo si
+      # el PR cambia el banco (DEVKIT-641). `HEAD` es el merge del PR y `HEAD^1`
+      # la punta de la rama base, así que el diff es lo que cambia el PR.
+      - name: Ver si el PR cambia el banco
+        id: banco
+        run: |
+          cambiados=$(git diff --name-only HEAD^1 HEAD -- .devkit/autopruebas.sh .github/workflows/autopruebas.yml)
+          if [ -n "$cambiados" ]; then echo "cambia=si" >>"$GITHUB_OUTPUT"; fi
+      - name: Autopruebas con carga
+        if: steps.banco.outputs.cambia == 'si'
+        run: bash .devkit/autopruebas.sh --carga
 
   # El README se arma desde fuentes del repo (AGENTS.md). El nombre del job
   # dice qué falló sin abrir el log; solo pide `sh` y utilidades del runner.

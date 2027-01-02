@@ -6,6 +6,7 @@
 #
 # Uso: autopruebas.sh            corre todas
 #      autopruebas.sh --lista    solo dice cuáles correría
+#      autopruebas.sh --carga    corre todas con un proceso de CPU por núcleo
 #
 # Se encuentran por convención, nunca por una lista de nombres:
 #   - todo archivo `*-test.sh` es la prueba entera y corre sin argumentos;
@@ -14,6 +15,10 @@
 # Una prueba nueva que siga una de las dos formas entra sola. Un `.sh` que
 # documenta `<nombre> --test` en su cabecera y usa otra forma hace fallar la
 # corrida, para que no se omita en silencio.
+#
+# Con `--carga` giran `nproc` procesos de CPU mientras dura cada prueba, para
+# ver que el resultado no cambia con la máquina ocupada (DEVKIT-641). CI hace
+# esa pasada cuando el PR cambia este script o su workflow.
 #
 # De una prueba que pasa solo se muestran las líneas que empiezan con `nota `:
 # lo que deba quedar en el log de CI (DEVKIT-610).
@@ -71,8 +76,32 @@ if [ "${1:-}" = "--lista" ]; then
   exit 0
 fi
 
+# `devkit-carga <pid>` identifica en `ps` los procesos de carga de esta
+# corrida. Cada uno se apaga solo si este script muere sin poder matarlos
+# (SIGKILL).
+nucleos=0
+aviso=""
+if [ "${1:-}" = "--carga" ]; then
+  nucleos=$(nproc) || exit 1
+  aviso=" (con carga: $nucleos procesos de CPU)"
+  echo "autopruebas: pasada con carga, $nucleos procesos de CPU (uno por núcleo)"
+fi
+cargas=()
+cargar() {
+  local i
+  for ((i = 0; i < nucleos; i++)); do
+    bash -c 'while kill -0 "$1"; do :; done' devkit-carga "$$" </dev/null >/dev/null 2>&1 &
+    cargas+=("$!")
+  done
+}
+descargar() {
+  [ "${#cargas[@]}" -gt 0 ] || return 0
+  { kill -KILL "${cargas[@]}"; wait "${cargas[@]}"; } 2>/dev/null
+  cargas=()
+}
+
 salida=$(mktemp) || exit 1
-trap 'rm -f "$salida"' EXIT
+trap 'descargar; rm -f "$salida"' EXIT
 # `timeout` abre su propio grupo de procesos: si cortan este script (el límite
 # de verify-run.sh, Ctrl-C), hay que pasarle la señal o la prueba en curso
 # queda huérfana. Por eso corre en segundo plano y se espera con `wait`.
@@ -81,6 +110,7 @@ trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null; exit 143' INT TERM
 fallidas=()
 for prueba in "${pruebas[@]}"; do
   read -r archivo opcion <<<"$prueba"
+  cargar
   inicio=$SECONDS
   # Lanzado en segundo plano por un shell no interactivo, SIGINT llega
   # ignorado y las pruebas de Ctrl-C fallan sin que haya defecto: perl le
@@ -92,6 +122,7 @@ for prueba in "${pruebas[@]}"; do
   rc=$?
   pid=""
   dur=$((SECONDS - inicio))
+  descargar
   if [ "$rc" -eq 0 ]; then
     printf 'ok    %s (%s s)\n' "$prueba" "$dur"
     sed -n 's/^nota /      /p' "$salida"
@@ -103,5 +134,5 @@ for prueba in "${pruebas[@]}"; do
   { grep -E '^FAIL ' "$salida"; tail -n 30 "$salida"; } | sed 's/^/      /'
 done
 
-printf 'autopruebas: %s corridas, %s con falla\n' "${#pruebas[@]}" "${#fallidas[@]}"
+printf 'autopruebas: %s corridas, %s con falla%s\n' "${#pruebas[@]}" "${#fallidas[@]}" "$aviso"
 [ "${#fallidas[@]}" -eq 0 ] || { printf '  %s\n' "${fallidas[@]}"; exit 1; }
