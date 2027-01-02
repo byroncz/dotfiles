@@ -6780,10 +6780,10 @@ FIN
     "$(git -C "$ciclo_dir/ws" status --porcelain)"
 
   # --- fix-publish.sh: guarda mecánica del paso 8 de task-fix (DEVKIT-102) ---
-  # Compara cada id de la respuesta contra los `H<n>` del informe CAMBIOS que
-  # declara atender (`review=` del propio marcador). El caso real del PR 68
-  # (DEVKIT-94): la respuesta solo traía "C1", que no está entre los
-  # hallazgos del informe -debía abortar en vez de publicarse.
+  # Exige una fila por cada `H<n>` del informe CAMBIOS que declara atender
+  # (`review=` del propio marcador). El caso real del PR 68 (DEVKIT-94): la
+  # respuesta solo traía "C1" y ningún hallazgo del informe -debía abortar en
+  # vez de publicarse.
   local fp_dir
   fp_dir=$(mktemp -d "$tmp/fp.XXXXXX")
   cat >"$fp_dir/gh-doble" <<'FIN'
@@ -6831,15 +6831,15 @@ C1 | descartado | hace referencia al PR #67, no a este PR
 FIN
   : >"$fp_dir/llamadas"
   env "${fp_env[@]}" bash "$HERE/fix-publish.sh" 9305 "$fp_dir/respuesta-c1.md" >"$fp_dir/salida-c1.out" 2>"$fp_dir/salida-c1.err"
-  check "fix-publish.sh: un id ausente del informe aborta (rc)" 1 "$?"
-  check "fix-publish.sh: un id ausente no llega a comentar en el PR" 0 \
+  check "fix-publish.sh: sin filas para los hallazgos aborta (rc)" 1 "$?"
+  check "fix-publish.sh: sin filas para los hallazgos no llega a comentar en el PR" 0 \
     "$(grep -c '^pr comment' "$fp_dir/llamadas")"
-  check "fix-publish.sh: el motivo nombra el id y el sha del informe" 1 \
-    "$(cat "$fp_dir/salida-c1.out" "$fp_dir/salida-c1.err" | grep -c 'C1.*no está entre los hallazgos.*abc123')"
+  check "fix-publish.sh: el motivo nombra los hallazgos sin fila y el sha del informe" 1 \
+    "$(cat "$fp_dir/salida-c1.out" "$fp_dir/salida-c1.err" | grep -c 'faltan filas para H1 H2, .*abc123')"
   check "fix-publish.sh: el motivo queda en watch.log como ALARMA" 1 \
     "$(grep -c 'ALARMA: fix-publish PR #9305 aborta' "$fp_dir/run/watch.log")"
   check "fix-publish.sh: el motivo queda comentado en la card" 1 \
-    "$(grep -c 'fix-publish: la respuesta trae' "$fp_dir/comentario" 2>/dev/null)"
+    "$(grep -c 'fix-publish: a la respuesta le faltan filas' "$fp_dir/comentario" 2>/dev/null)"
   check "fix-publish.sh: borra el archivo de respuesta aunque aborte (mismo criterio que DEVKIT-99)" 1 \
     "$([ -e "$fp_dir/respuesta-c1.md" ] && echo 0 || echo 1)"
 
@@ -6855,6 +6855,42 @@ FIN
   check "fix-publish.sh: todos los ids en el informe, publica (rc)" 0 "$?"
   check "fix-publish.sh: todos los ids en el informe, llama a pr comment" 1 \
     "$(grep -c '^pr comment' "$fp_dir/llamadas")"
+  check "fix-publish.sh: todos los ids en el informe, sin aviso" 0 \
+    "$(grep -c 'AVISO: fix-publish' "$fp_dir/run/watch.log")"
+
+  # DEVKIT-389: la fila de un hallazgo cita la decisión del humano y además
+  # llega una fila propia para ella. Se publica y queda solo un aviso.
+  cat >"$fp_dir/respuesta-decision.md" <<'FIN'
+<!-- devkit-fix sha=def321 review=abc123 -->
+<!-- devkit-fixes -->
+H1 | atendido | def321
+H2 | atendido | def321 (decisión C3)
+C3 | atendido | def321
+<!-- /devkit-fixes -->
+FIN
+  : >"$fp_dir/llamadas"
+  env "${fp_env[@]}" bash "$HERE/fix-publish.sh" 9305 "$fp_dir/respuesta-decision.md" >"$fp_dir/salida-decision.out" 2>"$fp_dir/salida-decision.err"
+  check "fix-publish.sh: fila C3 además de los hallazgos, publica (rc)" 0 "$?"
+  check "fix-publish.sh: fila C3 además de los hallazgos, llama a pr comment" 1 \
+    "$(grep -c '^pr comment' "$fp_dir/llamadas")"
+  check "fix-publish.sh: la fila C3 queda como aviso en watch.log" 1 \
+    "$(grep -c 'AVISO: fix-publish PR #9305 .*abc123: C3$' "$fp_dir/run/watch.log")"
+
+  # Falta la fila de un solo hallazgo: la fila ajena no la suple.
+  cat >"$fp_dir/respuesta-incompleta.md" <<'FIN'
+<!-- devkit-fix sha=def654 review=abc123 -->
+<!-- devkit-fixes -->
+H1 | atendido | def654
+C3 | atendido | def654
+<!-- /devkit-fixes -->
+FIN
+  : >"$fp_dir/llamadas"
+  env "${fp_env[@]}" bash "$HERE/fix-publish.sh" 9305 "$fp_dir/respuesta-incompleta.md" >"$fp_dir/salida-incompleta.out" 2>"$fp_dir/salida-incompleta.err"
+  check "fix-publish.sh: falta la fila de un hallazgo, aborta (rc)" 1 "$?"
+  check "fix-publish.sh: falta la fila de un hallazgo, no llega a comentar en el PR" 0 \
+    "$(grep -c '^pr comment' "$fp_dir/llamadas")"
+  check "fix-publish.sh: el motivo nombra solo el hallazgo sin fila" 1 \
+    "$(grep -c 'faltan filas para H2, ' "$fp_dir/salida-incompleta.err")"
 
   # Respuesta a un comentario humano: `review=` es el headRefOid leído en el
   # paso 2, no el sha de un informe CAMBIOS. Sin informe que coincida, no hay

@@ -172,6 +172,11 @@ trabajo de `pr-review`.
    Una línea por hallazgo, tres campos separados por ` | `: id, `atendido`
    o `descartado`, y el commit o el motivo. Sin saltos de línea dentro de
    una línea. Es lo único que `pr-review` lee de ti en el siguiente ciclo.
+   Si al atender un `H<n>` aplicas una decisión del humano (el humano las
+   numera `C1`, `C2`... en el PR), cítala en el texto de la fila de ese
+   hallazgo, no como fila propia: `H5 | atendido | <sha corto> (decisión
+   C3)`. Las filas `C<n>` son solo para un comentario que atiendes como
+   hallazgo (paso 3).
    Cuando atiendes un comentario humano sin marcador previo, `review=` lleva
    el `headRefOid` que leíste en el paso 2.
    `<marca manual>` es ` manual=1` (con el espacio delante) si no te lanzó el
@@ -188,10 +193,12 @@ trabajo de `pr-review`.
    declara en `review=`: si ese último informe es CAMBIOS y tu respuesta trae
    algún id `H<n>`, o no trae ni `manual=1` ni responde a un comentario
    humano posterior al último `devkit-fix`/`devkit-block`/`devkit-resume` (o,
-   sin ellos, al primer `devkit-review`), compara cada id contra los `H<n>` de ese informe
-   y aborta antes de comentar en el PR si alguno no está -la guarda mecánica
-   de DEVKIT-102, para que una lectura equivocada de un paso anterior no
-   cierre un informe con hallazgos reales sin atender-. Si el último informe
+   sin ellos, al primer `devkit-review`), exige una fila por cada `H<n>` de ese
+   informe y aborta antes de comentar en el PR si falta alguna -la guarda
+   mecánica de DEVKIT-102, para que una lectura equivocada de un paso anterior
+   no cierre un informe con hallazgos reales sin atender-. Una fila con un id
+   que no es hallazgo no lo frena: publica y deja un aviso en watch.log
+   (DEVKIT-389). Si el último informe
    es OK, o tu respuesta solo trae `C<n>` y lleva `manual=1` o responde a ese
    comentario humano, publica sin comparar (DEVKIT-102, H5: cubre el
    `fix-humano` que lanza el bucle sobre un informe CAMBIOS vigente, sin
