@@ -185,10 +185,73 @@ lista_archivos() {
   fi
 }
 
+# seccion <título> <skill>: solo esa sección de segundo nivel.
+seccion() {
+  awk -v titulo="## $1" '$0 == titulo { dentro = 1; print; next }
+    /^## / { dentro = 0 }
+    dentro' "$2"
+}
+
+# epic-plan, paso 3: las hijas se comparan también con la cola (DEVKIT-628).
+regla_cola_alcance() {
+  comprobar "$epic_plan" 'comparar con la cola' \
+    'Compara cada hija con las demás hijas y también con las cards en cola' \
+    'También depende la hija que necesita código que otra hija o una card en cola crea'
+}
+
+# epic-plan, pasos 3 y 6: mismo archivo, la hija nace esperando (DEVKIT-628).
+regla_cola_archivo() {
+  comprobar "$epic_plan" 'mismo archivo' \
+    'nace con esa card en `Depende de` y con el motivo en sus Notas' \
+    'no declares la dependencia inversa: sería un ciclo' \
+    'una hija sin hermanas anteriores puede nacer con `Depende de`'
+}
+
+# epic-plan, paso 3: mismo mecanismo en archivos distintos (DEVKIT-628).
+regla_cola_mecanismo() {
+  comprobar "$epic_plan" 'mismo mecanismo' \
+    'no hay dependencia; las Notas de la hija nombran la otra card y la convención' \
+    'la convención es la que esa card establece' \
+    'la convención la decide este plan y va en las Notas de las dos'
+}
+
+# conserva_depende <skill>: «Conversión en Tarea» manda dejar `Depende de` como
+# estaba.
+conserva_depende() {
+  seccion 'Conversión en Tarea' "$1" | tr -s '[:space:]' ' ' |
+    grep -q '`Depende de`[^.]*quedan\? como estaba'
+}
+
+# epic-plan, «Conversión en Tarea»: la card convertida recibe el mismo trato
+# (DEVKIT-628).
+regla_cola_conversion() {
+  seccion 'Conversión en Tarea' "$epic_plan" >"$tmp/conversion.md"
+  comprobar "$tmp/conversion.md" 'conversión en Tarea' \
+    'suma a `Depende de` la card en cola, sin quitar lo que ya tenía' \
+    'añade "Depende de <Clave>: <motivo>."' \
+    '"Convención: <la convención>, la de <Clave>."'
+  if conserva_depende "$epic_plan"; then
+    falla 'conversión en Tarea: deja `Depende de` como estaba'
+  else
+    ok 'conversión en Tarea: ya no deja `Depende de` como estaba'
+  fi
+  sed 's/`Tipo` y el resto del cuerpo/`Tipo`, `Depende de` y el resto del cuerpo/' \
+    "$epic_plan" >"$tmp/copia.md"
+  if conserva_depende "$tmp/copia.md"; then
+    ok 'conversión en Tarea: una copia que lo deja como estaba falla'
+  else
+    falla 'conversión en Tarea: una copia que lo deja como estaba pasa'
+  fi
+}
+
 regla_cola_fuentes
 regla_cola_costo
 regla_texto_falso
 regla_trabajo_nuevo
 regla_readme_generado
+regla_cola_alcance
+regla_cola_archivo
+regla_cola_mecanismo
+regla_cola_conversion
 lista_archivos
 exit "$fallos"
