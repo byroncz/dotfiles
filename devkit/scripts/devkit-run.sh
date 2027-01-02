@@ -6704,10 +6704,10 @@ case "$1" in
 esac
 FIN
   chmod +x "$perm_dir/gh-doble" "$perm_dir/notion-doble"
-  publicar_471() {  # publicar_471 <veredicto> <estado de la fila> [hallazgo] [comprobación] [sha] [estado de la fila Uno]
+  publicar_471() {  # publicar_471 <veredicto> <estado de la fila> [hallazgo] [comprobación] [sha] [estado de la fila Uno] [comprobación de la fila Uno]
     rm -f "$perm_dir/llamadas" "$perm_dir/cuerpo-publicado" "$perm_dir/comentarios" "$perm_dir/notion-llamadas"
-    printf '<!-- devkit-review sha=%s verdict=%s -->\n### Criterios de aceptación\n| Criterio | Estado | Cómo se comprobó |\n|---|---|---|\n| Uno | %s | leí el diff |\n| Dos, con a\\|b | %s | %s |\n\n### Veredicto\n**%s** porque sí.\n%s' \
-      "${5:-abc471}" "$1" "${6:-Verificado}" "$2" "${4:-\`bash x.sh --test\` pide aprobación}" "$1" "${3:+
+    printf '<!-- devkit-review sha=%s verdict=%s -->\n### Criterios de aceptación\n| Criterio | Estado | Cómo se comprobó |\n|---|---|---|\n| Uno | %s | %s |\n| Dos, con a\\|b | %s | %s |\n\n### Veredicto\n**%s** porque sí.\n%s' \
+      "${5:-abc471}" "$1" "${6:-Verificado}" "${7:-leí el diff}" "$2" "${4:-\`bash x.sh --test\` pide aprobación}" "$1" "${3:+
 <!-- devkit-findings -->
 $3
 <!-- /devkit-findings -->
@@ -6813,6 +6813,27 @@ $3
   check "solo hallazgos baja: sigue OK" "1 0 0 1 0" "$(reglas_499)"
   publicar_471 OK 'Verificado' ' '
   check "bloque devkit-findings vacío: sigue OK" "1 0 0 1 0" "$(reglas_499)"
+
+  # --- review-publish.sh de verdad: citar el marcador de devkit-findings no
+  # abre ni cierra el bloque (DEVKIT-578) --------------------------------------
+  # La fila Uno cita el marcador; la fila Dos, que va después, no debe perder
+  # su barra inicial ni, con ella, salir de la tabla de Criterios.
+  local cita_578='cita <!-- devkit-findings --> en el texto'
+  publicar_471 OK 'No verificado (permisos)' '' '' '' '' "$cita_578"
+  check "marcador citado y una fila posterior sin verificar: CAMBIOS, Bloqueada" "0 0 1 0 1" \
+    "$(reglas_499)"
+  publicar_471 OK 'No verificado' '' '' '' '' "$cita_578"
+  check "marcador citado y un estado fuera de la lista después: se rechaza y no se publica" "1 no" \
+    "$? $([ -e "$perm_dir/cuerpo-publicado" ] && echo si || echo no)"
+  publicar_471 OK 'Verificado' 'H1 | baja | a.sh:1 | cita <!-- /devkit-findings --> | mejorar
+H2 | alta | b.sh:2 | falla | arreglar'
+  check "cierre citado en un hallazgo: el alta que le sigue todavía impide el OK" "0 1 0 0 0" \
+    "$(reglas_499)"
+  # Espacios y \r alrededor del marcador siguen abriendo y cerrando: el primer
+  # bloque queda vacío y el segundo lleva la sangría y el fin de línea CRLF.
+  publicar_471 OK 'Verificado' $'\n<!-- /devkit-findings -->\n  <!-- devkit-findings -->  \r\n| H1 | media | a.sh:1 | falla | arreglar |\r\n  <!-- /devkit-findings -->\r'
+  check "marcador con sangría y CRLF: el bloque se lee y el hallazgo media impide el OK" "0 1 0 0 0" \
+    "$(reglas_499)"
 
   # --- review-publish.sh de verdad: un OK no convive con un criterio en Falla
   # (DEVKIT-575) --------------------------------------------------------------

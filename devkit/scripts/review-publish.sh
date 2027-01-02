@@ -104,6 +104,17 @@ if [ -z "$marcador" ]; then
 fi
 verdict=$(printf '%s' "$marcador" | sed -nE 's/.*verdict=([A-Z]+).*/\1/p')
 
+# --- Marcadores de devkit-findings (DEVKIT-578) -----------------------------
+# Solo abren o cierran el bloque cuando ocupan la línea entera: una celda o un
+# hallazgo que los cite es texto. Admiten espacios alrededor, incluido el `\r`.
+abre_hallazgos='^[[:space:]]*<!-- devkit-findings -->[[:space:]]*$'
+cierra_hallazgos='^[[:space:]]*<!-- /devkit-findings -->[[:space:]]*$'
+# bloque_hallazgos: el bloque del informe, con sus dos marcadores. `\#` deja
+# usar `#` como delimitador, porque el cierre trae una `/`.
+bloque_hallazgos() {
+  sed -n "\\#$abre_hallazgos#,\\#$cierra_hallazgos#p" "$archivo"
+}
+
 # --- Normaliza filas de tabla en devkit-findings (DEVKIT-261) ---------------
 # La rúbrica pide una fila por hallazgo sin barra inicial (`H8 | media | ...`),
 # pero a veces el agente la escribe como fila de tabla completa
@@ -115,22 +126,22 @@ verdict=$(printf '%s' "$marcador" | sed -nE 's/.*verdict=([A-Z]+).*/\1/p')
 # -de donde leen fix-publish.sh, task-document.sh y cualquier otro
 # consumidor- tenga siempre el mismo formato, sin importar cuál usó el
 # agente.
-awk '
-  /<!-- devkit-findings -->/ { activo = 1 }
+awk -v abre="$abre_hallazgos" -v cierra="$cierra_hallazgos" '
+  $0 ~ abre { activo = 1 }
   activo && /^[[:space:]]*\|/ {
     sub(/^[[:space:]]*\|[[:space:]]*/, "")
     sub(/[[:space:]]*\|[[:space:]]*$/, "")
   }
-  /<!-- \/devkit-findings -->/ { activo = 0 }
+  $0 ~ cierra { activo = 0 }
   { print }
 ' "$archivo" > "$archivo.norm" && mv "$archivo.norm" "$archivo"
 
 # --- Criterios sin verificar (DEVKIT-471) -----------------------------------
 # Las filas de la tabla de Criterios, con la `\|` de una celda escondida para
 # que no cuente como separador de columna.
-filas_criterios=$(awk '
+filas_criterios=$(awk -v abre="$abre_hallazgos" '
   /^### Criterios de aceptaci/ { activo = 1; next }
-  /^##/ || /^<!-- devkit-findings -->/ { activo = 0 }
+  /^##/ || $0 ~ abre { activo = 0 }
   activo && /^[[:space:]]*\|/ { gsub(/\\\|/, "\001"); print }
 ' "$archivo")
 # La columna Estado se valida contra una lista cerrada, sin negritas ni
@@ -155,7 +166,7 @@ filas_permisos=$(filas_con 'No verificado (permisos)')
 # Umbral de severidad (DEVKIT-499), decidido a propósito: con un hallazgo
 # `alta` o `media` en devkit-findings el informe no puede salir OK; con
 # hallazgos solo `baja`, sí. Las filas ya llegan normalizadas (DEVKIT-261).
-hay_hallazgo=$(sed -n '/<!-- devkit-findings -->/,/<!-- \/devkit-findings -->/p' "$archivo" \
+hay_hallazgo=$(bloque_hallazgos \
   | grep -E '^H[0-9]+[[:space:]]*\|[[:space:]]*(alta|media)[[:space:]]*\|')
 
 # Criterio en `Falla` (DEVKIT-575): sin ningún hallazgo `alta` o `media`, el
@@ -349,7 +360,7 @@ fi
 no_verificado=$(filas_con 'No verificado (humano)' \
   | sed -E 's/^[[:space:]]*\|[[:space:]]*//; s/[[:space:]]*\|.*$//' | tr '\001' '|' | paste -sd', ' -)
 
-hallazgos_baja=$(sed -n '/<!-- devkit-findings -->/,/<!-- \/devkit-findings -->/p' "$archivo" \
+hallazgos_baja=$(bloque_hallazgos \
   | grep -E '^[A-Za-z0-9]+ \| baja \|' | head -1)
 
 {
