@@ -10767,7 +10767,8 @@ DEVKIT-901
   check "sin color: una sola línea de guiones, justo en el cambio de card" 1 \
     "$(printf '%s\n' "$salida_grupo_sin" | grep -cE '^-{20,}$')"
   # Sin intervalos `{n,}`: un awk que no los entiende no ve la línea de guiones
-  # (DEVKIT-640). Con mawk instalado, se comprueba además en modo tradicional.
+  # (DEVKIT-640). Con mawk instalado, se comprueba además en modo tradicional; la
+  # línea `nota ` deja en el log de CI si ese caso corrió.
   local awk_separa='
         /DEVKIT-900/ { a = NR }
         /^-+$/ && length($0) >= 20 { g = NR }
@@ -10776,8 +10777,12 @@ DEVKIT-901
   check "sin color: la línea de guiones separa la última fila de A de la primera de B" \
     "0 0" "$(printf '%s\n' "$salida_grupo_sin" | awk "$awk_separa")"
   if command -v mawk >/dev/null 2>&1; then
-    check "sin color: la misma separación con mawk -W traditional" \
-      "0 0" "$(printf '%s\n' "$salida_grupo_sin" | mawk -W traditional "$awk_separa")"
+    local separa_mawk
+    separa_mawk=$(printf '%s\n' "$salida_grupo_sin" | mawk -W traditional "$awk_separa")
+    check "sin color: la misma separación con mawk -W traditional" "0 0" "$separa_mawk"
+    echo "nota sin color con mawk -W traditional: $separa_mawk"
+  else
+    echo "nota sin color con mawk -W traditional: sin probar, no hay mawk"
   fi
 
   # DEVKIT-135 H1: con dos Épicas `En progreso`, el bloque de cada Épica
