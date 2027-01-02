@@ -228,6 +228,11 @@ check "guion inválido: sale con 2, sin correr" "2 no" \
   "$(mutar 's/(' 7 --mutar lib/suma.sh -- touch "$marca") $([ -e "$marca" ] && echo si || echo no)"
 check "guion que escribe otro archivo: sale con 2" "2 no" \
   "$(mutar "w $tmp/escrito" 7 --mutar lib/suma.sh -- touch "$marca") $([ -e "$tmp/escrito" ] && echo si || echo no)"
+for caso in "sin fin::a;ba" "que sale con error:q5"; do
+  rm -f "$marca"
+  check "guion ${caso%%:*}: sale con 2, sin correr ni registrar" "2 no $antes" \
+    "$(mutar "${caso#*:}" 7 --mutar lib/suma.sh -- touch "$marca") $([ -e "$marca" ] && echo si || echo no) $(lineas)"
+done
 echo x >>"$wt/suite.sh"
 niega "worktree con cambios" 7 --mutar lib/suma.sh -- touch "$marca"
 check "worktree con cambios: no los borra" x "$(tail -n 1 "$wt/suite.sh")"

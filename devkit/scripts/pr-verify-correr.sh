@@ -245,9 +245,12 @@ if [ "$modo" = correr ]; then
   exit "$rc"
 fi
 
-# El guion se comprueba antes de gastar la línea base.
+# El archivo mutado se genera antes de la línea base, para que un guion que no
+# sirve se niegue sin haber corrido nada. El tope corta un guion como `:a;ba`.
 cat >"$tmp/guion"
-error=$(sed --sandbox -f "$tmp/guion" </dev/null 2>&1 >/dev/null) || negar "guion de sed inválido: $error"
+timeout --kill-after=1 5 sed --sandbox -f "$tmp/guion" -- "$wt_real/$nombre" \
+  </dev/null >"$tmp/mutado" 2>"$tmp/error" ||
+  negar "el guion de sed no sirve (salida $?; 124 es que no terminó en 5 s): $(cat "$tmp/error")"
 
 correr "$@"
 restaurada=0
@@ -260,8 +263,6 @@ cambio=""
 if [ "$rc" -ne 0 ]; then
   resultado="línea base falla"
 else
-  sed --sandbox -f "$tmp/guion" -- "$wt_real/$nombre" >"$tmp/mutado" ||
-    negar "el guion de sed falló sobre $nombre"
   if cmp -s -- "$tmp/mutado" "$wt_real/$nombre"; then
     resultado="no aplica"
   else
