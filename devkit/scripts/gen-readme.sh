@@ -23,7 +23,7 @@ GEN_STACK="${DEVKIT_GEN_README_GEN_STACK:-$HERE/scripts/gen-stack.sh}"
 README="${DEVKIT_GEN_README_README:-$(pwd)/README.md}"
 
 # Orden del flujo, no alfabético: así se lee de alta de proyecto a cierre.
-SKILLS_ORDEN="project-init epic-plan task-create task-start task-submit pr-review task-fix task-document project-status template-update template-propagate"
+SKILLS_ORDEN="project-init epic-plan task-create task-start task-submit pr-review pr-verify task-fix task-document project-status template-update template-propagate"
 
 stack() {
   sh "$GEN_STACK" --tabla || exit 2
