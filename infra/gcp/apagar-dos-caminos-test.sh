@@ -155,11 +155,10 @@ else
   falla "el plan no dice $total to add y $total to destroy"
 fi
 
-# La intro trae un marcador `<usuario>` que no es shell.
 malos=""
 for bloque in "$tmp/bloques"/*.sh; do
-  grep -q '=<usuario>' "$bloque" && continue
-  salida="$(bash -n "$bloque" 2>&1)" || malos+="$salida"$'\n'
+  salida="$(bash -n <"$bloque" 2>&1)" ||
+    malos+="bloque de la línea $(basename "$bloque" .sh) del README:"$'\n'"$salida"$'\n'
 done
 if [ -z "$malos" ]; then ok "bash -n de los bloques sh"; else falla "bash -n" "$malos"; fi
 
