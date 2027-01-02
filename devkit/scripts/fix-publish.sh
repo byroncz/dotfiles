@@ -84,7 +84,7 @@ alarma() {  # alarma <motivo>
 comentar_card() {  # comentar_card <texto>
   local titulo clave card card_id
   titulo=$("$GH" pr view "$numero" --json title --jq '.title // ""' 2>/dev/null)
-  clave=$(printf '%s' "$titulo" | grep -oE '^[A-Z][A-Z0-9]+-[0-9]+' | head -1)
+  clave=$(printf '%s\n' "$titulo" | sed -nE 's/^((feat|fix|chore)\(([A-Z][A-Z0-9]+-[0-9]+)\):|([A-Z][A-Z0-9]+-[0-9]+)).*/\3\4/p')
   [ -n "$clave" ] || return 0
   card=$("$NOTION" card "$clave" 2>/dev/null) || return 0
   card_id=$(jq -r '.id // ""' <<<"$card")

@@ -240,9 +240,10 @@ pedir_review() {
     || err "no pude pedir review a $reviewer en el PR $numero"
 }
 
-# clave_de_titulo <título del PR>: la Clave con la que empieza.
+# clave_de_titulo <título del PR>: la Clave del título, en las dos formas que
+# reconoce `key_of` (watch.sh).
 clave_de_titulo() {
-  printf '%s' "$1" | grep -oE '^[A-Z][A-Z0-9]+-[0-9]+' | head -1
+  printf '%s\n' "$1" | sed -nE 's/^((feat|fix|chore)\(([A-Z][A-Z0-9]+-[0-9]+)\):|([A-Z][A-Z0-9]+-[0-9]+)).*/\3\4/p'
 }
 
 # --- Bloqueo por permisos (DEVKIT-471): la review ya salió como CAMBIOS; la
