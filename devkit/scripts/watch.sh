@@ -23,6 +23,8 @@
 # mergeable=CONFLICTING en GitHub (con main)                -> task-fix "mezcla origin/main..."
 #                                                                (DEVKIT-262, antes que cualquier otra
 #                                                                salvo bloqueado)
+# aprobado y mergeable sin auto-merge (DEVKIT-274)          -> no lanza nada:
+#                                                                avisa una vez por head
 #
 # Un PR en conflicto con main (DEVKIT-262) es un caso del ciclo automático, no
 # un silencio: aprobado y "Lista para merge" en la card, pero GitHub lo
@@ -2267,10 +2269,51 @@ atender_draft() {  # atender_draft <num> <Clave>
   local num=$1 key=$2 lkey="draft:$num"
   # Mientras sea draft el bucle no atiende comentarios: el monitor no debe
   # pedir uno (DEVKIT-288).
-  rm -f "$ESPERA_COMENTARIO_DIR/$key"
+  rm -f "$ESPERA_COMENTARIO_DIR/$key" "$SIN_AUTOMERGE_DIR/$num"
   launched "$lkey" && return 0
   mark "$lkey"
   log "PR #$num ($key) en draft; el bucle no lo toca"
+}
+
+# Un PR aprobado y mergeable sin auto-merge no lo cierra nadie (DEVKIT-274):
+# el humano lee "aprobado" como "listo". La marca en SIN_AUTOMERGE_DIR es lo
+# que lee `devkit-run --estado`, sin consultar GitHub. Con `mergeStateStatus`
+# en UNKNOWN (GitHub calculando) o sin respuesta de gh no se sabe nada: la
+# marca queda como estaba.
+SIN_AUTOMERGE_DIR="$RUN_DIR/sin-automerge"
+SIN_AUTOMERGE='
+(.reviewDecision // "") as $decision
+| if .mergeStateStatus == "UNKNOWN" then empty else
+  [ (($decision == "APPROVED"
+      or ($decision == "" and any(.reviews[]?; .state == "APPROVED" and .author.login != $bot)))
+     and .autoMergeRequest == null
+     and (.mergeStateStatus | IN("CLEAN", "HAS_HOOKS", "UNSTABLE"))),
+    .headRefOid ] | @tsv end
+'
+
+atender_sin_automerge() {  # atender_sin_automerge <num> <Clave> <JSON de gh pr view>
+  local num=$1 key=$2 sin head lkey
+  IFS=$'\t' read -r sin head < <(jq -r --arg bot "$BOT" "$SIN_AUTOMERGE" <<<"$3" 2>/dev/null)
+  case "${sin:-}" in
+    true) ;;
+    false) rm -f "$SIN_AUTOMERGE_DIR/$num"; return 0 ;;
+    *) return 0 ;;
+  esac
+  mkdir -p "$SIN_AUTOMERGE_DIR"
+  : >"$SIN_AUTOMERGE_DIR/$num"
+  lkey="sin-automerge:$num:$head"
+  launched "$lkey" && return 0
+  mark "$lkey"
+  log "PR #$num ($key) aprobado y mergeable sin auto-merge: corre \`gh pr merge $num --auto --squash\` o usa el botón del PR"
+}
+
+# Borra las marcas de los PR que ya no están abiertos.
+limpiar_sin_automerge() {  # limpiar_sin_automerge <números de PR abiertos>
+  local abiertos=" $1 " f
+  for f in "$SIN_AUTOMERGE_DIR"/*; do
+    [ -f "$f" ] || continue
+    case "$abiertos" in *" ${f##*/} "*) ;; *) rm -f "$f" ;; esac
+  done
 }
 
 MAX_CHAIN_ITER=10
@@ -2311,11 +2354,12 @@ procesar_pr() {  # procesar_pr <num> <url> <title> [draft de gh pr list: true|fa
     # mitad de una cadena ya en curso (`run_skill` tarda minutos): el chequeo
     # de `draft_lista`, arriba, solo vio el estado al empezar esta llamada.
     # `mergeable` (DEVKIT-262) es lo que decide() usa para la acción `mezclar`.
-    pr_full=$(gh pr view "$num" --json headRefOid,reviews,comments,body,isDraft,mergeable 2>/dev/null)
+    pr_full=$(gh pr view "$num" --json headRefOid,reviews,comments,body,isDraft,mergeable,autoMergeRequest,reviewDecision,mergeStateStatus 2>/dev/null)
     if [ "$(jq -r '.isDraft // false' <<<"$pr_full" 2>/dev/null)" = true ]; then
       atender_draft "$num" "$key"
       return 0
     fi
+    atender_sin_automerge "$num" "$key" "$pr_full"
     IFS=$'\t' read -r action head ref extra informe < <(printf '%s' "$pr_full" | decide "$BOT")
     [ -n "${action:-}" ] || return 0
     short=${head:0:7}
@@ -2520,7 +2564,10 @@ pasada() {
         [ ! -f "$SESION_FILE" ] || break
         procesar_pr "$num" "$url" "$title" "$draft"
     done 3<<<"$lista"
-    [ "$(modo_actual)" = alto ] || limpiar_espera_comentario "$abiertos"
+    if [ "$(modo_actual)" != alto ]; then
+      limpiar_espera_comentario "$abiertos"
+      limpiar_sin_automerge "$abiertos"
+    fi
     # Con la lista completa y solo si gh respondió: una respuesta vacía por
     # fallo borraría las marcas y repetiría cada aviso (DEVKIT-273).
     [ "$lista_rc" -ne 0 ] || limpiar_sin_clave "$(cut -f1 <<<"$lista")"

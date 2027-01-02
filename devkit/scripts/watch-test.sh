@@ -4199,6 +4199,73 @@ tope_pasada 1 DEVKIT_WATCH_RETOMAS_FILE="$RET/notion.sh/retomas.local"
 check_igual "tope: si no puede anotar la retoma, no lanza" "" "$RET_OUT"
 check_log "tope: y lo dice" 'no se pudo anotar la retoma de DEVKIT-61'
 
+# --- Aprobado sin auto-merge (DEVKIT-274) -----------------------------------
+# El PR ya está revisado y documentado en su head, así que no lanza nada: lo
+# único que puede decir el bucle es que nadie lo va a mergear. `gh` es un
+# doble que responde `$SAM/pr.json` al `pr view` de `procesar_pr`.
+SAM=$(mktemp -d -p "$TMP")
+mkdir -p "$SAM/bin"
+cat >"$SAM/bin/gh" <<'FIN'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "pr view") printf '%s\n' "$*" >>"$SAM/gh-calls"; cat "$SAM/pr.json" ;;
+  *) exit 1 ;;
+esac
+FIN
+chmod +x "$SAM/bin/gh"
+: >"$SAM/watch.log"
+: >"$SAM/gh-calls"
+
+sam_pr() {  # sam_pr <head> [filtro jq sobre el PR aprobado sin auto-merge]
+  printf '{"headRefOid":"%s","isDraft":false,"mergeable":"MERGEABLE","reviewDecision":"APPROVED","autoMergeRequest":null,"mergeStateStatus":"CLEAN","body":"","reviews":[%s],"comments":[%s]}' \
+    "$1" "$(rev T01 "$1" OK)" "$(comment "$BOT" T02 "<!-- devkit-doc sha=$1 -->")" \
+    | jq -c "${2:-.}" >"$SAM/pr.json"
+}
+sam_pasada() {
+  SAM="$SAM" PATH="$SAM/bin:$PATH" DEVKIT_RUN_DIR="$SAM/run" DEVKIT_WS="$SAM" \
+  DEVKIT_COLA_BIN=true \
+    bash "$WATCH" --procesar-pr 55 https://github.com/o/r/pull/55 "DEVKIT-9 algo" "" \
+    >>"$SAM/watch.log" 2>&1
+}
+sam_avisos() { grep -c 'aprobado y mergeable sin auto-merge' "$SAM/watch.log"; }
+sam_marca() { [ -e "$SAM/run/sin-automerge/55" ] && echo si || echo no; }
+
+sam_pr a1b2c3d; sam_pasada; sam_pasada
+OUT="$SAM/watch.log"
+check_log "sin auto-merge: avisa con el comando para el humano" \
+  'PR #55 \(DEVKIT-9\) aprobado y mergeable sin auto-merge: corre `gh pr merge 55 --auto --squash` o usa el botón del PR'
+check_igual "sin auto-merge: una sola vez por head, y marca para --estado" "1 si" \
+  "$(sam_avisos) $(sam_marca)"
+check_igual "sin auto-merge: sin consultas nuevas a GitHub (una por pasada)" 2 \
+  "$(wc -l <"$SAM/gh-calls" | tr -d ' ')"
+check_igual "sin auto-merge: los campos salen del mismo gh pr view" 2 \
+  "$(grep -c 'autoMergeRequest,reviewDecision,mergeStateStatus' "$SAM/gh-calls")"
+
+sam_pr a1b2c3d '.mergeStateStatus = "UNKNOWN"'; sam_pasada
+check_igual "sin auto-merge: con UNKNOWN la marca queda como estaba" "1 si" \
+  "$(sam_avisos) $(sam_marca)"
+sam_pr a1b2c3d '.autoMergeRequest = {enabledAt: "T03"}'; sam_pasada
+check_igual "sin auto-merge: activado a mano, se borra la marca" "1 no" \
+  "$(sam_avisos) $(sam_marca)"
+sam_pr e4f5a6b; sam_pasada
+check_igual "sin auto-merge: un head nuevo vuelve a avisar una vez" "2 si" \
+  "$(sam_avisos) $(sam_marca)"
+
+for sam_caso in '.reviewDecision = "REVIEW_REQUIRED"' '.mergeStateStatus = "BLOCKED"' \
+  '.mergeStateStatus = "DIRTY"' '.isDraft = true'; do
+  sam_pr e4f5a6b; sam_pasada
+  sam_pr e4f5a6b "$sam_caso"; sam_pasada
+  check_igual "sin auto-merge: no aplica con $sam_caso" no "$(sam_marca)"
+done
+check_igual "sin auto-merge: ninguno de esos casos repite el aviso" 2 "$(sam_avisos)"
+
+# Sin revisión obligatoria, GitHub deja reviewDecision vacío: cuenta el approve.
+rm -rf "$SAM/run"; : >"$SAM/watch.log"
+sam_pr a1b2c3d '.reviewDecision = "" | .reviews += [{author: {login: "humano"}, state: "APPROVED", body: "", submittedAt: "T00"}]'
+sam_pasada
+check_igual "sin auto-merge: sin revisión obligatoria, cuenta el approve humano" "1 si" \
+  "$(sam_avisos) $(sam_marca)"
+
 # --- La Clave en el título y los PRs sin Clave (DEVKIT-273) ------------------
 clave_titulo() { bash "$WATCH" --key-of "$1" DEVKIT || echo "nada"; }
 check_igual "clave: título de task-submit" DEVKIT-257 "$(clave_titulo "DEVKIT-257 fijar VERSION")"
