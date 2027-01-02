@@ -175,6 +175,17 @@ for origen in - archivo; do
     "$veredicto$seccion" "$(jq -r '.comments[-1].body' "$PR_JSON")"
 done
 
+# La plantilla que enseña la skill pasa este script (DEVKIT-659): si uno cambia
+# de formato y el otro no, el revisor no podría publicar. La plantilla trae una
+# fila por tabla, así que aquí hay un criterio y un hallazgo (H1).
+plantilla=$(awk "/<<'VEREDICTO'\$/ { f = 1; next } /^ *VEREDICTO\$/ { f = 0 } f" \
+  "$aqui/../agents/skills/pr-verify/SKILL.md" | sed 's/^   //')
+preparar "$H" OK
+jq '.reviews |= map(select(.submittedAt == "T01"))' "$PR_JSON" >"$PR_JSON.new" && mv "$PR_JSON.new" "$PR_JSON"
+head -n 1 "$CRITERIOS_TXT" >"$tmp/criterios-uno.txt"
+check "plantilla de la skill: publica" 0 \
+  "$(CRITERIOS_TXT="$tmp/criterios-uno.txt" publicar "${plantilla/<head>/$H}")"
+
 dice() {  # dice <nombre> <texto que debe estar en stderr>
   check "$1: stderr nombra \"$2\"" si "$(grep -qF -- "$2" "$tmp/error" && echo si || echo no)"
 }

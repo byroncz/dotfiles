@@ -10,6 +10,7 @@ set -u
 export LC_ALL=C.UTF-8
 aqui="$(cd "$(dirname "$0")" && pwd)"
 epic_plan="$aqui/skills/epic-plan/SKILL.md"
+pr_verify="$aqui/skills/pr-verify/SKILL.md"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -244,6 +245,36 @@ regla_cola_conversion() {
   fi
 }
 
+# pr-verify: qué cuenta como evidencia y cómo se juzga (DEVKIT-659).
+regla_verificar() {
+  comprobar "$pr_verify" 'verificación' \
+    'son afirmaciones por comprobar, no evidencia' \
+    'termina **sin publicar nada**' \
+    '`Confirmado`: el problema ocurre en el head' \
+    '`No reproducido`: no ocurre en el head'
+}
+
+# pr-verify: la suite afectada y la mutación (DEVKIT-659).
+regla_verificar_mutacion() {
+  comprobar "$pr_verify" 'suite y mutación' \
+    'aplica al menos una mutación' \
+    'se ejecuta solo con `pr-verify-correr.sh`' \
+    'No uses el corredor de todo el banco' \
+    'Los casos nuevos del PR deben aparecer' \
+    'regístralo con el motivo'
+}
+
+# pr-verify: informa y no toca nada (DEVKIT-659).
+regla_verificar_limites() {
+  comprobar "$pr_verify" 'límites' \
+    'No apruebas, no mezclas y no activas el auto-merge' \
+    'No editas el PR ni la rama' \
+    'No mueves la card' \
+    'No corriges lo que encuentras' \
+    'Publicas solo con `pr-verify-publish.sh`' \
+    'No preguntas al humano'
+}
+
 regla_cola_fuentes
 regla_cola_costo
 regla_texto_falso
@@ -254,4 +285,7 @@ regla_cola_archivo
 regla_cola_mecanismo
 regla_cola_conversion
 lista_archivos
+regla_verificar
+regla_verificar_mutacion
+regla_verificar_limites
 exit "$fallos"
