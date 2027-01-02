@@ -164,7 +164,9 @@
 # observable (`devkit-run --pregunta-abierta`, no solo cuando termina en "?"),
 # y rama de una card sin entregar y sin `claude -p` vivo hace más de
 # `DEVKIT_WATCH_ORPHAN_AGE` segundos (1800 por defecto): sin PR, o con el PR
-# en borrador y la card En progreso (DEVKIT-510). `bash watch.sh
+# en borrador y la card En progreso (DEVKIT-510). La actividad es el último
+# commit o la última vez que una skill tomó `skill.lock`, y avisa una vez por
+# episodio (DEVKIT-555). `bash watch.sh
 # --agentes-vivos` lista PID, Clave y paso de cada skill en curso. Los hooks
 # `--orphan-branch <edad> <PR: si|no|borrador> <skill viva: si|no>` (la
 # decisión, sin git ni gh) y `--rama-huerfana` (la comprobación entera, una
@@ -1278,12 +1280,17 @@ interactive_session_alive() {
 # La edad se mide desde la última señal de actividad, no solo desde el
 # último commit: una rama recién creada por task-start hereda el timestamp
 # del último commit de main (que puede ser viejo) y `exec >"$LOCK"` en
-# run_skill actualiza el mtime del candado cada vez que una skill lo toma o
-# lo suelta, así que sirve de proxy de "hace cuánto corrió algo aquí". Si la
-# rama todavía no tiene commits propios sobre main, es demasiado pronto para
-# medir: se sale sin evaluar la alarma (DEVKIT-46, H3 de la revisión).
+# run_skill actualiza el mtime del candado cada vez que una skill lo toma,
+# así que sirve de proxy de "hace cuánto corrió algo aquí". Por eso esta
+# función solo lo abre para lectura y no lo crea: con `>` reiniciaría su propio
+# reloj en cada pasada (DEVKIT-555). Si la rama todavía no tiene commits
+# propios sobre main, es demasiado pronto para medir: se sale sin evaluar la
+# alarma (DEVKIT-46, H3 de la revisión).
+#
+# Un episodio es la rama más su última actividad: avisa una vez y la marca en
+# `launched`; un commit o una skill que toma el candado abren otro.
 check_orphan_branch() {
-  local branch key committed lock_mtime last_activity now age has_pr skill_alive head_commit merge_base detalle estado
+  local branch key committed lock_mtime last_activity now age has_pr skill_alive head_commit merge_base detalle estado lkey
   branch=$(git -C "$WS" rev-parse --abbrev-ref HEAD 2>/dev/null) || return
   case "$branch" in HEAD|main|"") return ;; esac
   head_commit=$(git -C "$WS" rev-parse HEAD 2>/dev/null) || return
@@ -1297,9 +1304,11 @@ check_orphan_branch() {
   fi
   now=$(date +%s)
   age=$((now - last_activity))
-  exec 8>"$LOCK"
-  if flock -n 8; then skill_alive=no; flock -u 8; else skill_alive=si; fi
-  exec 8>&-
+  skill_alive=no
+  if [ -e "$LOCK" ] && exec 8<"$LOCK"; then
+    flock -n 8 || skill_alive=si
+    exec 8<&-
+  fi
   if [ "$skill_alive" = no ] && interactive_session_alive; then skill_alive=si; fi
   # gh no respondió: se reintenta en la vuelta siguiente.
   has_pr=$(gh pr list --head "$branch" --state all --limit 1 --json state,isDraft \
@@ -1307,6 +1316,8 @@ check_orphan_branch() {
     2>/dev/null) || return
   key=$(printf '%s' "$branch" | grep -oE '[A-Z][A-Z0-9]+-[0-9]+' | head -1)
   orphan_branch_alarm "$age" "$has_pr" "$skill_alive" || return 0
+  lkey="huerfana:$branch:$last_activity"
+  launched "$lkey" && return 0
   detalle="sin PR y sin skill viva"
   if [ "$has_pr" = borrador ]; then
     [ -n "$key" ] || return 0
@@ -1314,6 +1325,7 @@ check_orphan_branch() {
     [ "$estado" = "En progreso" ] || return 0
     detalle="con el PR en borrador y sin skill viva"
   fi
+  mark "$lkey"
   log "ALARMA: rama $branch (${key:-sin Clave}) $detalle hace $((age / 60)) min"
 }
 
