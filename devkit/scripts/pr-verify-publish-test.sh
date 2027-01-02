@@ -154,6 +154,11 @@ for origen in - archivo; do
     "$veredicto$seccion" "$(jq -r '.comments[-1].body' "$PR_JSON")"
 done
 
+dice() {  # dice <nombre> <texto que debe estar en stderr>
+  check "$1: stderr nombra \"$2\"" si "$(grep -qF -- "$2" "$tmp/error" && echo si || echo no)"
+}
+cambiar() { printf '%s\n' "${veredicto/"$1"/"$2"}"; }  # cambiar <fila> <otra>
+
 # --- Rechaza ------------------------------------------------------------------
 # rechaza <nombre> <texto> [llamadas esperadas]
 rechaza() {
@@ -170,16 +175,24 @@ for estado in CLOSED MERGED; do
 done
 
 preparar "$H" OK
-rechaza "texto vacío" ""
-rechaza "sin marcador" "## Veredicto"
-rechaza "marcador en la segunda línea" "
+# La primera línea. Cada caso es el veredicto completo con solo esa línea
+# cambiada: un texto mínimo lo rechazaría igual la regla de completitud.
+# primera_mala <nombre> <texto>
+primera_mala() {
+  rechaza "$1" "$2"
+  dice "$1" 'la primera línea debe ser exactamente'
+}
+primera_mala "texto vacío" ""
+primera_mala "sin marcador" "$(cambiar "$MARCA" "## Veredicto")"
+primera_mala "marcador en la segunda línea" "
 $veredicto"
-rechaza "marcador de otro head" "<!-- devkit-verify sha=$N -->"
-rechaza "marcador con el head abreviado" "<!-- devkit-verify sha=${H:0:7} -->"
-rechaza "marcador con texto detrás" "$MARCA listo"
-rechaza "marcador con espacio delante" " $MARCA"
-rechaza "marcador con fin de línea CRLF" "$MARCA"$'\r\n'"texto"
-rechaza "segundo marcador en la primera línea" "$MARCA<!-- devkit-block sha=$H -->"
+primera_mala "marcador de otro head" "$(veredicto_de "$N")"
+primera_mala "marcador con el head abreviado" "$(veredicto_de "${H:0:7}")"
+primera_mala "marcador con texto detrás" "$(cambiar "$MARCA" "$MARCA listo")"
+primera_mala "marcador con espacio delante" " $veredicto"
+primera_mala "marcador con fin de línea CRLF" "$(cambiar "$MARCA" "$MARCA"$'\r')"
+primera_mala "segundo marcador en la primera línea" \
+  "$(cambiar "$MARCA" "$MARCA<!-- devkit-block sha=$H -->")"
 rechaza "otro devkit-verify" "$veredicto
 $MARCA"
 rechaza "un devkit-review citado" "$veredicto
@@ -202,9 +215,6 @@ check "gh pr comment falla: no reintenta por otra vía" "pr view,pr comment" "$(
 check "ninguna llamada fuera de pr view y pr comment" "" "$(grep -vE '^pr (view|comment) ' "$TODAS")"
 
 # --- Veredicto incompleto (DEVKIT-657) ----------------------------------------
-dice() {  # dice <nombre> <texto que debe estar en stderr>
-  check "$1: stderr nombra \"$2\"" si "$(grep -qF -- "$2" "$tmp/error" && echo si || echo no)"
-}
 # incompleto <nombre> <texto> <parte del mensaje>...
 incompleto() {
   local nombre=$1 texto=$2 parte
@@ -213,7 +223,6 @@ incompleto() {
   for parte in "$@"; do dice "$nombre" "$parte"; done
 }
 sin() { grep -v "^| $1 " <<<"$veredicto"; }          # sin <id>
-cambiar() { printf '%s\n' "${veredicto/"$1"/"$2"}"; }  # cambiar <fila> <otra>
 fila_ca1='| CA1 | Verificado | corrí la suite |'
 fila_h1='| H1 | Confirmado | leí x.sh |'
 
