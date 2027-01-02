@@ -5048,6 +5048,9 @@ mostrar_costos() {  # mostrar_costos [Clave]
 
 run_tests() {
   local fail=0 tmp
+  # El directorio de ejecución con el que arrancó la suite (DEVKIT-638): vacío,
+  # y así debe terminar. Se anota antes de que algún caso cambie RUN_DIR.
+  local centinela=$RUN_DIR
   check() {
     local name=$1 want=$2 got=$3
     if [ "$want" = "$got" ]; then
@@ -5056,6 +5059,15 @@ run_tests() {
       printf 'FAIL %-58s esperado %s, obtenido %s\n' "$name" "$want" "${got:-<vacío>}"
       fail=1
     fi
+  }
+  # Aislamiento (DEVKIT-638): `--test` llega aquí con DEVKIT_RUN_DIR en un
+  # centinela vacío. Cualquier archivo que aparezca ahí lo escribió un caso que,
+  # sin el centinela, habría tocado el /run/devkit real.
+  restos_de() {  # restos_de <directorio>: sus archivos en una línea
+    find "$1" -mindepth 1 -printf '%P\n' 2>&1 | LC_ALL=C sort | paste -sd' ' -
+  }
+  check_aislamiento() {  # check_aislamiento <directorio>
+    check "aislamiento: el centinela sigue vacío" "" "$(restos_de "$1")"
   }
   # Candado de las pruebas (DEVKIT-388, H4): se toma en segundo plano y se
   # suelta cuando watch.log anota que alguien lo espera, no tras un tiempo
@@ -5207,6 +5219,15 @@ run_tests() {
   ESPERA_COMENTARIO_DIR="$tmp/sin-esperas"
   # Ni las marcas de "sin auto-merge" (DEVKIT-274).
   SIN_AUTOMERGE_DIR="$tmp/sin-marcas"
+  # Las demás cachés del panel (DEVKIT-638): `mostrar_estado` las escribe desde
+  # este mismo proceso, y sus rutas ya se resolvieron al cargar el script, así
+  # que el `export DEVKIT_RUN_DIR` de más abajo no las mueve.
+  mkdir -p "$tmp/panel"
+  ALARMAS_VISTAS="$tmp/panel/alarmas-vistas"
+  BLOQUEOS_CACHE="$tmp/panel/bloqueos.cache" BLOQUEOS_LOCK="$tmp/panel/bloqueos.lock"
+  EPICAS_CACHE="$tmp/panel/epicas.cache" EPICAS_LOCK="$tmp/panel/epicas.lock"
+  DRAFT_CACHE="$tmp/panel/draft.cache" DRAFT_LOCK="$tmp/panel/draft.lock"
+  CONFLICT_CACHE="$tmp/panel/conflict.cache" CONFLICT_LOCK="$tmp/panel/conflict.lock"
 
   # Git propio (DEVKIT-488): las pruebas crean repos, y la identidad y la rama
   # por defecto de quien corre `--test` no pueden decidir el resultado. Un
@@ -13190,6 +13211,24 @@ FIN
   bash "$HERE/devkit-run.sh" --declarar repos foo >/dev/null 2>&1
   check "--declarar despacha a declarar.sh (clave desconocida: 64)" 64 "$?"
 
+  # DEVKIT-638: primero la función que decide, con un directorio sucio y otro
+  # vacío (en subshell: su FAIL es el resultado esperado y no marca la suite).
+  mkdir -p "$tmp/sucio" "$tmp/limpio"
+  echo "una línea" >"$tmp/sucio/watch.log"
+  local sucio
+  sucio=$(fail=0; check_aislamiento "$tmp/sucio"; echo "fail=$fail")
+  check "aislamiento: con un watch.log, falla y nombra el archivo" 1 \
+    "$(printf '%s\n' "$sucio" | grep -c '^FAIL .*aislamiento.* obtenido watch\.log$')"
+  check "aislamiento: con un watch.log, marca la suite en falla" "fail=1" "${sucio##*$'\n'}"
+  check "aislamiento: sobre un directorio vacío pasa" "fail=0" \
+    "$(fail=0; check_aislamiento "$tmp/limpio" >/dev/null; echo "fail=$fail")"
+
+  # Y al final, lo que quedó en el centinela. `nota ` llega al log de CI.
+  local restos
+  restos=$(restos_de "$centinela")
+  printf 'nota aislamiento: %s\n' "${restos:-el centinela quedó vacío}"
+  check_aislamiento "$centinela"
+
   return $fail
 }
 
@@ -13693,6 +13732,24 @@ $card_md"
     exit $rc
     ;;
   --test)
+    # DEVKIT-638: la suite corre en otro proceso, con un directorio de ejecución
+    # propio y vacío (el centinela). Tiene que ser otro proceso: las rutas
+    # derivadas de RUN_DIR ya se resolvieron aquí contra el heredado.
+    if [ "${DEVKIT_TEST_CENTINELA:-}" != "$RUN_DIR" ]; then
+      centinela=$(mktemp -d) || exit 1
+      trap 'rm -rf "$centinela"' EXIT
+      # Una ruta suelta heredada se saltaría el centinela.
+      unset DEVKIT_MODO_FILE DEVKIT_WATCH_LOG DEVKIT_FRONTERA_CACHE_DIR DEVKIT_LOCK \
+        DEVKIT_EN_CURSO_FILE DEVKIT_SESION_FILE DEVKIT_READY_FILE DEVKIT_ALARMAS_VISTAS \
+        DEVKIT_CUOTA_CACHE DEVKIT_CUOTA_LOCK DEVKIT_BLOQUEOS_CACHE DEVKIT_BLOQUEOS_LOCK \
+        DEVKIT_EPICAS_CACHE DEVKIT_EPICAS_LOCK DEVKIT_REPO_NAME_WITH_OWNER_CACHE \
+        DEVKIT_ESPERA_CACHE DEVKIT_ESPERA_LOCK DEVKIT_DRAFT_CACHE DEVKIT_DRAFT_LOCK \
+        DEVKIT_CONFLICT_CACHE DEVKIT_CONFLICT_LOCK DEVKIT_COLA_LOCK
+      DEVKIT_RUN_DIR="$centinela" DEVKIT_TEST_CENTINELA="$centinela" \
+        bash "${BASH_SOURCE[0]}" --test
+      exit $?
+    fi
+    unset DEVKIT_TEST_CENTINELA
     run_tests
     exit $?
     ;;
