@@ -119,16 +119,22 @@ check "worktree en una rama: vuelve a la rama, en su head y limpio" "revision $h
 check "corrida: sale normal aunque deje un proceso" 0 \
   "$(correr 7 -- bash -c "sleep 60 & echo \$! >'$tmp/huerfano'")"
 check "corrida: mata lo que queda vivo" si "$(muerto "$tmp/huerfano")"
+correr 7 -- bash -c "setsid sleep 60 & echo \$! >'$tmp/otra-sesion'
+  env -i setsid sleep 60 & echo \$! >'$tmp/sin-entorno'" >/dev/null
+check "corrida: mata a uno que abrió otra sesión" si "$(muerto "$tmp/otra-sesion")"
+check "corrida: mata a uno sin entorno y con otra sesión" si "$(muerto "$tmp/sin-entorno")"
 inicio=$SECONDS
 check "tope: sale con 124" 124 "$(DEVKIT_VERIFY_TIMEOUT=2 correr 7 -- bash -c "
   bash -c 'trap \"\" TERM; echo \$\$ >\"$tmp/terco\"; sleep 60' &
   timeout 60 sleep 60 & echo \$! >'$tmp/otro-grupo'
+  setsid sleep 60 & echo \$! >'$tmp/sesion-tope'
   echo antes; wait")"
 check "tope: corta a tiempo" si "$([ $((SECONDS - inicio)) -lt 30 ] && echo si || echo no)"
 check "tope: conserva la salida" antes "$(cat "$tmp/salida")"
 check "tope: lo dice" 1 "$(grep -c 'tope de 2 s agotado' "$tmp/err")"
 check "tope: mata a un nieto que ignora TERM" si "$(muerto "$tmp/terco")"
 check "tope: mata a un timeout anidado, con grupo propio" si "$(muerto "$tmp/otro-grupo")"
+check "tope: mata a uno que abrió otra sesión" si "$(muerto "$tmp/sesion-tope")"
 check "un 124 del comando no es el tope" 124 "$(correr 7 -- bash -c 'exit 124')"
 check "un 124 del comando: sin aviso de tope" "" "$(cat "$tmp/err")"
 
@@ -165,7 +171,7 @@ for senal in INT TERM HUP; do
   rm -f "$tmp/mutando"
   printf 's/+/-/\n' >"$tmp/guion"
   perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' bash "$ejecutor" 7 --mutar lib/suma.sh -- \
-    bash -c "grep -q -- ' - ' lib/suma.sh || exit 0; echo \$\$ >'$tmp/mutando'; sleep 60" \
+    bash -c "grep -q -- ' - ' lib/suma.sh || exit 0; setsid sleep 60 & echo \$! >'$tmp/sesion-senal'; echo \$\$ >'$tmp/mutando'; sleep 60" \
     <"$tmp/guion" >/dev/null 2>&1 &
   pid=$!
   for _ in {1..100}; do
@@ -177,6 +183,7 @@ for senal in INT TERM HUP; do
   wait "$pid"
   check "$senal: sale con error" si "$([ $? -gt 128 ] && echo si || echo no)"
   check "$senal: mata el comando" si "$(muerto "$tmp/mutando")"
+  check "$senal: mata a uno que abrió otra sesión" si "$(muerto "$tmp/sesion-senal")"
   intacto "$senal"
 done
 

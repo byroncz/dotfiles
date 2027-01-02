@@ -15,7 +15,8 @@
 # comando corre en su raíz, con la entrada cerrada, un tope de
 # `DEVKIT_VERIFY_TIMEOUT` segundos (600) y solo estas variables: PATH, LANG y
 # LC_ALL en C.UTF-8, y un HOME y un DEVKIT_RUN_DIR temporales y vacíos. Al
-# terminar se matan los procesos que dejó vivos.
+# terminar se matan todos los procesos que dejó vivos, aunque hayan abierto otra
+# sesión.
 #
 # Sin `--mutar` imprime la salida del comando y sale con su código.
 #
@@ -45,6 +46,19 @@ negar() {
   printf 'pr-verify-correr: %s\n' "$1" >&2
   exit 2
 }
+
+# El ejecutor se declara «subreaper» (`prctl`, opción 36) y se vuelve a lanzar
+# con el mismo PID: un descendiente que pierda a su padre pasa a colgar de él y
+# no de init, aunque haya abierto otra sesión con `setsid` o limpiado su entorno.
+if [ "${PR_VERIFY_SUBREAPER:-}" != "$$" ]; then
+  case "$(uname -m)" in
+    x86_64) prctl=157 ;;
+    aarch64) prctl=167 ;;
+    *) negar "no conozco el número de prctl en $(uname -m)" ;;
+  esac
+  PR_VERIFY_SUBREAPER=$$ exec perl -e 'syscall(0 + shift, 36, 1, 0, 0, 0) == 0 or die "prctl: $!\n"; exec @ARGV' \
+    "$prctl" bash "${BASH_SOURCE[0]}" "$@"
+fi
 
 [ $# -ge 1 ] || negar "$uso"
 pr=$1
@@ -117,14 +131,23 @@ if [ "$modo" = mutar ]; then
     negar "$archivo no es un archivo versionado dentro del worktree"
 fi
 
-pid=""   # sesión del comando en curso
+pid=""   # comando en curso
 sucio=0  # 1: el worktree puede no estar como en el head
 tmp=$(mktemp -d) || exit 1
 
-# vivos: los procesos de la sesión del comando, sin contar zombis. Se mira la
-# sesión y no solo el grupo porque un `timeout` dentro de una suite abre grupo
-# propio y escaparía.
-vivos() { ps -e -o sid=,stat=,pid= | awk -v s="$pid" '$1 == s && $2 !~ /^Z/ { print $3 }'; }
+# vivos: todos los descendientes del ejecutor, sin contar zombis ni los que crea
+# la propia llamada. Se usa siempre como `$(vivos)`.
+vivos() {
+  local yo=$BASHPID
+  ps -e -o pid=,ppid=,stat= | awk -v raiz="$$" -v yo="$yo" '
+    { padre[$1] = $2; estado[$1] = $3 }
+    END {
+      for (p in padre) {
+        for (a = padre[p]; a in padre && a != raiz && a != yo; a = padre[a]);
+        if (a == raiz && p != yo && estado[p] !~ /^Z/) print p
+      }
+    }'
+}
 
 matar() {
   [ -n "$pid" ] || return 0
@@ -166,7 +189,7 @@ al_salir() {
   if [ -n "$pid" ]; then
     # Interrumpido: primero TERM, para que las suites limpien lo suyo.
     # shellcheck disable=SC2046
-    kill -TERM "$pid" $(vivos) 2>/dev/null
+    kill -TERM $(vivos) 2>/dev/null
     sleep 1
     matar
   fi
@@ -189,8 +212,8 @@ correr() {
   salida="$base/salida"
   sucio=1
   inicio=$SECONDS
-  # `setsid` junta el comando y sus hijos en una sesión que se puede matar
-  # entera. Perl devuelve SIGINT y SIGQUIT, que un proceso en segundo plano
+  # `setsid` separa al comando de la terminal: un Ctrl-C llega solo al
+  # ejecutor, que decide cómo cortarlo. Perl devuelve SIGINT y SIGQUIT, que un proceso en segundo plano
   # recibe ignorados (DEVKIT-93). `timeout` avisa con TERM y a los 10 s mata.
   (cd "$wt_real" && exec perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec @ARGV' \
     setsid env -i PATH="$PATH" HOME="$base/home" DEVKIT_RUN_DIR="$base/run" \
