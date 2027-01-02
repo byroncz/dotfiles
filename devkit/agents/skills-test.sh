@@ -66,6 +66,35 @@ comprobar() {
   done
 }
 
+# paso2 <skill>: solo el paso 2, para que una frase suelta en otro paso no
+# cuente.
+paso2() {
+  awk '/^2\. / { dentro = 1 }
+    /^3\. / { exit }
+    dentro' "$1"
+}
+
+# epic-plan, paso 2: las dos fuentes de la cola y para qué sirve cada una
+# (DEVKIT-626).
+regla_cola_fuentes() {
+  paso2 "$epic_plan" >"$tmp/paso2.md"
+  comprobar "$tmp/paso2.md" 'cards en la cola' \
+    'cards del proyecto en `Lista` y `En progreso`, con Clave y título' \
+    'qué mecanismo se va a cambiar'
+  comprobar "$tmp/paso2.md" 'PR abiertos' \
+    'archivos que toca cada PR abierto' \
+    'fuente autoritativa de qué se está cambiando'
+}
+
+# epic-plan, paso 2: leer la cola cuesta dos consultas (DEVKIT-626).
+regla_cola_costo() {
+  paso2 "$epic_plan" >"$tmp/paso2.md"
+  comprobar "$tmp/paso2.md" 'costo de leer la cola' \
+    'una sola consulta a Tareas, que trae todas las cards' \
+    'una sola consulta a GitHub, que trae todos los PR con sus archivos' \
+    'No abras el cuerpo de cada card: solo el de la que'
+}
+
 # epic-plan, paso 3: la prueba que decide si corregir un texto es de la Épica.
 regla_texto_falso() {
   comprobar "$epic_plan" 'prueba del texto falso' \
@@ -156,6 +185,8 @@ lista_archivos() {
   fi
 }
 
+regla_cola_fuentes
+regla_cola_costo
 regla_texto_falso
 regla_trabajo_nuevo
 regla_readme_generado
