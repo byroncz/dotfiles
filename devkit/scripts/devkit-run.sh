@@ -1448,7 +1448,12 @@ mostrar_consumo() {  # mostrar_consumo [permitir_refresco=1]
       printf '\nConsumo (estimado desde los lanzamientos, no la cuota del plan)\n'
       if [ -z "${DEVKIT_CONSUMO_AVISO:-}" ] || [ ! -e "$DEVKIT_CONSUMO_AVISO" ]; then
         printf '  sin cuota oficial en headless (`claude -p "/usage"` no la trae)\n'
-        [ -z "${DEVKIT_CONSUMO_AVISO:-}" ] || : > "$DEVKIT_CONSUMO_AVISO" 2>/dev/null
+        # El directorio de la marca puede desaparecer a mitad de la sesión
+        # (DEVKIT-302): se recrea, o el aviso volvería en cada refresco. El
+        # `2>/dev/null` va en el grupo: junto a `>`, bash abre primero el
+        # archivo y el error sale antes de que el silencio exista.
+        [ -z "${DEVKIT_CONSUMO_AVISO:-}" ] ||
+          { mkdir -p "$(dirname "$DEVKIT_CONSUMO_AVISO")" && : >"$DEVKIT_CONSUMO_AVISO"; } 2>/dev/null
       fi
       mostrar_consumo_local
     elif [ -n "$ts_ok" ]; then
@@ -10749,6 +10754,23 @@ FIN
     DEVKIT_AHORA="$ahora_headless" WATCH_LOG="$est/vacio.log" mostrar_estado)
   check "caché 'headless', --estado suelto sin DEVKIT_CONSUMO_AVISO: siempre explica" 1 \
     "$(printf '%s\n' "$salida_headless_sin_seguir" | grep -c 'sin cuota oficial en headless')"
+
+  # DEVKIT-302: el directorio de la marca ya no existe. La primera llamada la
+  # recrea sin escribir en stderr y la segunda ya no repite la explicación.
+  local aviso_sin_dir aviso_salida_1 aviso_salida_2
+  aviso_sin_dir="$tmp/aviso-sin-dir/borrado/aviso"
+  aviso_salida_1=$(CUOTA_CACHE="$cuota_headless/cuota.cache" COSTOS_LOG="$costos_headless/costos.log" \
+    DEVKIT_CONSUMO_AVISO="$aviso_sin_dir" mostrar_consumo 2>"$tmp/aviso-sin-dir.err")
+  check "DEVKIT-302: marca en un directorio inexistente, nada en stderr" '' \
+    "$(cat "$tmp/aviso-sin-dir.err")"
+  check "DEVKIT-302: marca en un directorio inexistente, la crea" si \
+    "$([ -f "$aviso_sin_dir" ] && echo si || echo no)"
+  check "DEVKIT-302: marca en un directorio inexistente, la primera llamada explica" 1 \
+    "$(printf '%s\n' "$aviso_salida_1" | grep -c 'sin cuota oficial en headless')"
+  aviso_salida_2=$(CUOTA_CACHE="$cuota_headless/cuota.cache" COSTOS_LOG="$costos_headless/costos.log" \
+    DEVKIT_CONSUMO_AVISO="$aviso_sin_dir" mostrar_consumo 2>&1)
+  check "DEVKIT-302: marca recreada, la segunda llamada no repite la explicación" 0 \
+    "$(printf '%s\n' "$aviso_salida_2" | grep -c 'sin cuota oficial en headless')"
 
   # H7/H9 de pr-review en el PR#142 (DEVKIT-255): la marca de sesión la arma
   # la función real, no la prueba. `seguir_lanzamiento` con un PID ya muerto y
