@@ -12,6 +12,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 DEVKIT="$HERE/devkit.sh"
 fail=0
 
+DOCKER_REAL=$(command -v docker || true)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 export DEVKIT_TEST_LOG="$TMP/docker.log"; : > "$DEVKIT_TEST_LOG"
@@ -1347,6 +1348,22 @@ SETUP_RUN="$HERE/../scripts/setup-run.sh"
 sw="$TMP/proyecto-setup"
 mkdir -p "$sw/.devkit"
 export DEVKIT_SETUP_KILL_AFTER=1
+# Sin la imagen no hay usuario `devsetup`: un doble de devkit-setpriv corre el
+# comando como quien prueba (DEVKIT-452). El cambio de usuario real se prueba
+# más abajo, dentro de un contenedor. El doble anota el entorno que recibe y no
+# corre el `kill -1` del final: mataría los procesos de quien prueba.
+cat > "$TMP/devkit-setpriv" <<'EOF'
+#!/bin/sh
+env >>"${0%/*}/entorno-setpriv"
+u=${1#--reuid=}
+shift 2
+[ "$*" = "id -u" ] && { echo "$u"; exit 0; }
+case "$*" in *"kill -KILL -1"*) exit 0 ;; esac
+exec "$@"
+EOF
+chmod +x "$TMP/devkit-setpriv"
+export DEVKIT_SETUP_HELPER="$TMP/devkit-setpriv" DEVKIT_SETUP_USER=nobody \
+  DEVKIT_SETUP_SECRETS="$TMP/no-hay-secreto"
 
 # Sin script: no imprime nada y sale 0 (el arranque sigue sin ruido).
 salida=$(DEVKIT_WS="$sw" bash "$SETUP_RUN" 2>&1); rc=$?
@@ -1400,6 +1417,16 @@ DEVKIT_SETUP_TIMEOUT=0 DEVKIT_WS="$sw" bash "$SETUP_RUN" >/dev/null 2>&1
 check "setup: DEVKIT_SETUP_TIMEOUT=0 se rechaza" 1 "$?"
 unset DEVKIT_SETUP_KILL_AFTER
 
+# DEVKIT-452: sin cómo aislarlo, setup.sh no corre.
+printf '#!/usr/bin/env bash\ntouch corrio\n' > "$sw/.devkit/setup.sh"
+salida=$(DEVKIT_SETUP_HELPER="$TMP/no-existe" DEVKIT_WS="$sw" bash "$SETUP_RUN" 2>&1); rc=$?
+check "setup: sin el ayudante sale 1" 1 "$rc"
+check "setup: sin el ayudante pide rebuild" 1 "$(printf '%s' "$salida" | grep -c 'devkit rebuild')"
+echo x > "$TMP/secreto-legible"
+DEVKIT_SETUP_SECRETS="$TMP/secreto-legible" DEVKIT_WS="$sw" bash "$SETUP_RUN" >/dev/null 2>&1
+check "setup: con un secreto legible sale 1" 1 "$?"
+check "setup: sin aislamiento, setup.sh no llega a correr" no "$([ -e "$sw/corrio" ] && echo si || echo no)"
+
 # H1 (PR 167): tope + gracia por defecto de setup.sh, holgadamente bajo la
 # espera de wait_ready; si no, un setup.sh colgado deja a `devkit shell` fuera.
 set_tope=$(sed -n 's/^limite=\${DEVKIT_SETUP_TIMEOUT:-\([0-9]*\)}.*/\1/p' "$SETUP_RUN")
@@ -1409,11 +1436,26 @@ check "setup: tope + gracia dejan al menos 120 s al resto del arranque" si \
   "$([ -n "$set_tope" ] && [ -n "$set_gracia" ] && [ -n "$espera_max" ] && [ $((set_tope + set_gracia + 120)) -le "$espera_max" ] && echo si || echo no)"
 
 # H2 (PR 167): setup.sh no ve los tokens del contenedor, pero sí lo mínimo.
+: > "$TMP/entorno-setpriv"
 printf '#!/usr/bin/env bash\nprintf "%%s|%%s|%%s|%%s\\n" "${BWS_ACCESS_TOKEN:-}" "${CLAUDE_CODE_OAUTH_TOKEN:-}" "${GH_TOKEN:-}" "${HTTPS_PROXY:-}" > .devkit/setup.env\n[ -n "${HOME:-}" ] && [ -n "${PATH:-}" ]\n' > "$sw/.devkit/setup.sh"
 BWS_ACCESS_TOKEN=secreto1 CLAUDE_CODE_OAUTH_TOKEN=secreto2 GH_TOKEN=secreto3 HTTPS_PROXY=http://proxy:8888 \
   DEVKIT_WS="$sw" bash "$SETUP_RUN" >/dev/null 2>&1
 check "setup: sale 0 con el entorno mínimo (HOME y PATH presentes)" 0 "$?"
 check "setup: no ve BWS_ACCESS_TOKEN, CLAUDE_CODE_OAUTH_TOKEN ni GH_TOKEN, pero sí el proxy" "|||http://proxy:8888" "$(cat "$sw/.devkit/setup.env" 2>/dev/null)"
+# DEVKIT-452: nada de lo que corre como `devsetup` lleva los tokens.
+check "setup: ninguna llamada a devkit-setpriv lleva los tokens" 0 "$(grep -c '=secreto[123]$' "$TMP/entorno-setpriv")"
+
+# DEVKIT-452: las rutas protegidas que setup.sh crea no quedan; lo demás sí.
+printf '#!/usr/bin/env bash\nmkdir -p .vscode && echo x > .vscode/tasks.json\necho x > .mcp.json\necho x > CLAUDE.local.md\necho x > propio\n' > "$sw/.devkit/setup.sh"
+salida=$(DEVKIT_WS="$sw" bash "$SETUP_RUN" 2>&1); rc=$?
+check "setup: crear rutas protegidas no hace fallar el arranque" 0 "$rc"
+check "setup: borra las rutas protegidas que creó" 0 "$(ls -d "$sw/.vscode" "$sw/.mcp.json" "$sw/CLAUDE.local.md" 2>/dev/null | grep -c .)"
+check "setup: avisa qué rutas borró" 3 "$(printf '%s' "$salida" | grep -c 'lo borré')"
+check "setup: lo demás que creó se queda" si "$([ -f "$sw/propio" ] && echo si || echo no)"
+echo previo > "$sw/.mcp.json"
+DEVKIT_WS="$sw" bash "$SETUP_RUN" >/dev/null 2>&1
+check "setup: una ruta protegida que ya existía no se borra" si "$([ -f "$sw/.mcp.json" ] && echo si || echo no)"
+rm -f "$sw/.mcp.json"
 
 # La plantilla de un proyecto nuevo.
 nuevo2="$TMP/proyecto-nuevo-setup"
@@ -1449,6 +1491,59 @@ check "entrypoint.sh: setup-run.sh va antes de los bucles" si \
   "$([ -n "$l_setup" ] && [ -n "$l_bucles" ] && [ "$l_setup" -lt "$l_bucles" ] && echo si || echo no)"
 check "entrypoint.sh: un fallo de setup-run.sh avisa y no corta" 1 \
   "$(sed -n "$((l_setup)),$((l_setup + 1))p" "$ep" | grep -c '|| warn')"
+
+# DEVKIT-452: el aislamiento, en un contenedor construido desde este template.
+# Necesita Docker y red: corre en CI, o a mano con DEVKIT_TEST_IMAGEN=1.
+if [ "${GITHUB_ACTIONS:-}" = true ] || [ "${DEVKIT_TEST_IMAGEN:-}" = 1 ]; then
+  img=devkit-aislamiento-test
+  vol="devkit-aislamiento-$$"
+  if "$DOCKER_REAL" build -q -t "$img" "$HERE/.." >"$TMP/build.log" 2>&1; then
+    # El token va como en un host Linux: del uid 1000 y con modo 600.
+    "$DOCKER_REAL" run --rm --user 0 -v "$vol:/s" --entrypoint sh "$img" \
+      -c 'echo x >/s/bws_token && chown 1000 /s/bws_token && chmod 600 /s/bws_token'
+    res=$("$DOCKER_REAL" run --rm -i --init -v "$vol:/run/secrets:ro" \
+      --tmpfs /run/devkit:mode=700,uid=1000,gid=1000 --entrypoint bash "$img" -s \
+      <"$HERE/aislamiento-contenedor.sh" 2>&1)
+    "$DOCKER_REAL" volume rm "$vol" >/dev/null 2>&1
+    dato() { printf '%s\n' "$res" | sed -n "s/^$1=//p"; }
+    check "aislado: setup-run pasa" 0 "$(dato rc)"
+    check "aislado: corre como devsetup" devsetup "$(dato usuario)"
+    check "aislado: no lee /run/devkit/github_token" denegado "$(dato token_github)"
+    check "aislado: no lee /run/devkit/rclone.conf" denegado "$(dato rclone)"
+    check "aislado: no lee /run/secrets/bws_token" denegado "$(dato bws)"
+    check "aislado: tiene procesos padre de otro usuario" si "$(dato hay_padres)"
+    check "aislado: no lee el environ de ningún padre" 0 "$(dato environ_legibles)"
+    check "aislado: ningún environ legible trae los tokens" 0 "$(dato marca_visible)"
+    check "aislado: crea archivos en el workspace" si "$(dato nuevo)"
+    check "aislado: escribe en lo que dev ya tenía" si "$(dato previo)"
+    check "aislado: reescribe un archivo de la raíz" si "$(dato bloqueo)"
+    check "aislado: no lee un archivo 600 del workspace" denegado "$(dato privado)"
+    check "aislado: git lee el repo" si "$(dato git_lee)"
+    check "aislado: no escribe ni mueve .git" no "$(dato git_escribe)"
+    check "aislado: no toca CLAUDE.md ni .claude" no "$(dato control)"
+    check "aislado: setup.sh llega a crear las rutas protegidas" si "$(dato crea_protegidas)"
+    check "aislado: las rutas protegidas que creó no quedan" 0 "$(dato protegidas_quedan)"
+    check "aislado: en modo dev no escribe en devkit/" no "$(dato devkit)"
+    check "aislado: sale por el proxy" por-proxy "$(dato proxy)"
+    check "aislado: puede reabrir /dev/stderr" si "$(dato reabre_salida)"
+    check "aislado: setup.sh dejó un hijo en segundo plano" si "$(dato hijo_lanzado)"
+    check "aislado: el hijo en segundo plano ya no existe" no "$(dato hijo_vivo)"
+    check "aislado: dev usa lo que instaló" instalada "$(dato dev_usa_herramienta)"
+    check "aislado: dev reescribe lo que creó" si "$(dato dev_reescribe)"
+    check "aislado: dev borra lo que creó" si "$(dato dev_borra)"
+    check "aislado: con un secreto legible falla" 1 "$(dato cerrado_rc)"
+    check "aislado: con un secreto legible no corre" no "$(dato cerrado_corrio)"
+    check "aislado: el timeout corta al otro usuario" 124 "$(dato colgado_rc)"
+    # La salida del contenedor, solo si algo no cuadró.
+    [ "$fail" = 0 ] || printf '%s\n' "$res" | sed 's/^/FAIL   contenedor: /'
+    echo "nota aislamiento de setup.sh: probado en un contenedor real"
+  else
+    check "aislado: la imagen construye" si no
+    tail -n 30 "$TMP/build.log"
+  fi
+else
+  echo "nota aislamiento de setup.sh: sin probar en contenedor (solo en CI o con DEVKIT_TEST_IMAGEN=1)"
+fi
 
 # dk --declarar no acepta el script ni una clave que apunte a él.
 DECLARAR="$HERE/../scripts/declarar.sh"

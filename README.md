@@ -150,8 +150,8 @@ declara sus paquetes de sistema en `apt`, instala sus herramientas en
 
 - `entrypoint.sh` lo ejecuta con `bash` en **cada** arranque del contenedor,
   a través de `setup-run.sh`: después de clonar el workspace y antes de
-  lanzar los bucles. Corre como el usuario `dev`, sin `sudo`, desde la raíz de
-  `/workspace` y sin stdin.
+  lanzar los bucles. Corre como el usuario `devsetup`, sin `sudo`, desde la
+  raíz de `/workspace` y sin stdin.
 - No puede instalar paquetes de sistema. Para eso está `apt` de
   `.devkit/devkit.toml`, que necesita root y por eso entra en el build de la
   imagen. `apt` y `setup.sh` conviven: uno pone el sistema, el otro lo que el
@@ -164,13 +164,27 @@ declara sus paquetes de sistema en `apt`, instala sus herramientas en
   después, `SIGKILL`). Un `setup.sh` colgado no puede dejar el contenedor
   sin arrancar. El límite queda por debajo de los 600 s que `devkit shell`
   espera al arranque, para que el humano pueda entrar a arreglarlo.
-- Corre con un entorno mínimo (`HOME`, `PATH`, `LANG`, `TZ` y el proxy): no
-  hereda `BWS_ACCESS_TOKEN`, `GH_TOKEN` ni `CLAUDE_CODE_OAUTH_TOKEN` en su
-  entorno. **Esto es higiene, no aislamiento**: corre con el mismo usuario que
-  el arranque, así que puede leer `/run/devkit`, `/run/secrets` y el entorno de
-  sus procesos padre (`/proc/<pid>/environ`). Instala solo dependencias fijadas
-  en un lockfile con hash: un `postinstall` de `npm ci` o un build de `uv sync`
-  de un paquete comprometido vería esos secretos.
+- **Está aislado de los secretos** (DEVKIT-452): `devsetup` no puede leer
+  `/run/devkit`, `/run/secrets`, el HOME de `dev` ni el entorno de los procesos
+  del arranque (`/proc/<pid>/environ`), y tampoco hereda sus tokens. Así, un
+  `postinstall` de `npm ci` o un build de `uv sync` de un paquete comprometido
+  no los ve. Si la imagen no puede garantizarlo, `setup.sh` no corre y el
+  arranque lo avisa.
+- Al terminar se mata todo proceso que `setup.sh` haya dejado en segundo plano:
+  no sirve para arrancar un servicio.
+- El aislamiento cubre la instalación, no lo instalado: las dependencias las
+  ejecuta después `dev` (en `verify.sh`, por ejemplo), con los secretos a su
+  alcance. Instala solo lo fijado en un lockfile con hash.
+- Escribe en el workspace, salvo `.git`, `.claude`, `.devkit`, `.vscode`,
+  `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` y `AGENTS.md` de la raíz, que
+  deciden qué ejecuta `dev`: si crea alguno, se borra al terminar y el arranque
+  lo avisa. Por eso un `setup.sh` no puede, por ejemplo, instalar hooks de git.
+  Tampoco renombra ni borra lo que `dev` ya tenía en la raíz: usa comandos que
+  no reescriban el lockfile (`npm ci`, `uv sync --locked`) y, si existe un
+  `.venv` anterior, bórralo una vez.
+- Su HOME es `/home/devsetup`. `dev` ve lo instalado en
+  `/home/devsetup/.local/bin` (al final de su `PATH`); lo que dependa de un rc
+  de shell o del HOME de `dev` no llega a la sesión.
 - **Un fallo o un timeout no cortan el arranque**: avisa y sigue, al revés que
   `verify.sh`. Un contenedor que no levanta deja al humano sin forma de entrar
   a arreglarlo; un `verify.sh` en rojo solo detiene una entrega, que es
@@ -194,7 +208,7 @@ set -eu
 command -v uv >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 uv python install 3.14.7
-uv sync
+uv sync --locked
 ```
 
 ## Stack

@@ -230,10 +230,11 @@ fi
 
 # Arranque del proyecto (DEVKIT-451): `.devkit/setup.sh` instala su lenguaje y
 # herramientas. Corre aquí, con el workspace ya clonado y antes de los bucles
-# (que lanzan `claude -p` y necesitan las herramientas), como el usuario dev y
-# bajo timeout. Un fallo o un timeout avisa y el arranque sigue: un contenedor
-# que no levanta deja al humano sin forma de arreglarlo. Sin el archivo,
-# `setup-run.sh` no imprime nada.
+# (que lanzan `claude -p` y necesitan las herramientas), como el usuario
+# `devsetup`, sin acceso a los secretos (DEVKIT-452), y bajo timeout. Un fallo
+# o un timeout avisa y el arranque sigue: un contenedor que no levanta deja al
+# humano sin forma de arreglarlo. Sin el archivo, `setup-run.sh` no imprime
+# nada.
 if [ -f "$SCRIPTS_DIR/setup-run.sh" ]; then
   # Una línea [devkit] para que `devkit shell` muestre en qué va mientras corre
   # (H3, PR 167); solo si el proyecto tiene el archivo, sin ruido si no.
