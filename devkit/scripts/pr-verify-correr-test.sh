@@ -104,6 +104,14 @@ check "corrida: deshace un commit y un cambio de rama sin mover main" 0 \
   "$(correr 7 -- bash -c 'git checkout -q -b otra && echo x >>suite.sh && git -c user.name=p -c user.email=p@x commit -qam x')"
 intacto "corrida que comitea"
 check "corrida: main sigue en su sitio" "$head" "$(git -C "$repo" rev-parse main)"
+mkdir "$wt/previo.local"
+echo x >"$wt/previo.local/dato"
+check "ignorados: sale con 0" 0 \
+  "$(correr 7 -- bash -c 'echo y >raiz.local; echo y >lib/dentro.local; mkdir "con espacio.local"; echo y >"con espacio.local/f"')"
+check "ignorados: borra los nuevos y respeta los previos" "previo.local/" \
+  "$(git -C "$wt" ls-files --others --ignored --exclude-standard --directory)"
+check "ignorados: no toca el contenido previo" x "$(cat "$wt/previo.local/dato")"
+rm -rf "$wt/previo.local"
 
 
 # Un worktree parado en una rama, no en HEAD suelto: lo que se comitee allí se

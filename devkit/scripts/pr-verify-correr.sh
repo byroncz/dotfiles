@@ -30,6 +30,10 @@
 # Sale con 0 sea cual sea el resultado. `sed` corre con `--sandbox`: el guion
 # no puede ejecutar comandos ni tocar otro archivo.
 #
+# Los archivos ignorados que crea el comando se borran; los que ya estaban antes
+# se respetan, y lo que el comando cambie en ellos o dentro de un directorio
+# ignorado que ya existía no se deshace.
+#
 # Registro: cada `--mutar` y cada `--sin-mutacion` agregan a
 # `<worktree>.mutaciones` una línea `head, resultado, archivo, comando`,
 # separados por tabulador. Con `--sin-mutacion`, el resultado es `sin mutación`,
@@ -135,6 +139,26 @@ pid=""   # comando en curso
 sucio=0  # 1: el worktree puede no estar como en el head
 tmp=$(mktemp -d) || exit 1
 
+# ignorados <destino>: los que git ignora en el worktree, ordenados y separados
+# por nulo. Un directorio ignorado entero figura como un solo nombre.
+ignorados() {
+  g ls-files -z --others --ignored --exclude-standard --directory >"$1.bruto" &&
+    LC_ALL=C sort -z "$1.bruto" >"$1"
+}
+# Los que ya están antes de correr se respetan (un `.venv` preparado).
+ignorados "$tmp/antes" || negar "no pude listar los ignorados de $wt"
+
+# borrar_ignorados_nuevos: borra los ignorados que no estaban antes de correr.
+borrar_ignorados_nuevos() {
+  local nombre_nuevo rc_borrar=0
+  ignorados "$tmp/despues" || return 1
+  LC_ALL=C comm -z -13 "$tmp/antes" "$tmp/despues" >"$tmp/nuevos" || return 1
+  while IFS= read -r -d '' nombre_nuevo; do
+    rm -rf -- "$wt_real/$nombre_nuevo" || rc_borrar=1
+  done <"$tmp/nuevos"
+  return "$rc_borrar"
+}
+
 # vivos: todos los descendientes del ejecutor, sin contar zombis ni los que crea
 # la propia llamada. Se usa siempre como `$(vivos)`.
 vivos() {
@@ -172,8 +196,9 @@ restaurar() {
   fi
   g reset -q --hard "$head"
   g clean -q -ffd
-  local queda
-  if [ "$(g rev-parse HEAD)" = "$head" ] &&
+  local queda borrados=0
+  borrar_ignorados_nuevos || borrados=1
+  if [ "$borrados" = 0 ] && [ "$(g rev-parse HEAD)" = "$head" ] &&
     queda=$(g status --porcelain --untracked-files=normal) && [ -z "$queda" ]; then
     sucio=0
     return 0
