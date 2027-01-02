@@ -7937,9 +7937,8 @@ FIN
   check "H1: con el candado tomado, --otros-agentes ve al ajeno" "1 $h1_ajeno" \
     "$h1_rc $(grep -v '^propio: ' <<<"$h1_visto")"
   rm -f "$tmp/bloqueo.args"
-  # El lanzador se queda hasta que el worker termine (DEVKIT-388, H4): si
-  # vuelve antes, el worker queda huérfano y, cuando la suite corre dentro de
-  # un `claude -p`, task-begin.sh cuenta a ese ancestro como otro agente.
+  # El lanzador se queda hasta que el worker termine (DEVKIT-388, H4): así los
+  # checks de abajo leen su log ya completo y el worker no sobrevive al caso.
   env "${tb_env[@]}" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" DEVKIT_ARRANQUE_ESPERA=20 \
     bash "$HERE/devkit-run.sh" task-start DEVKIT-9095 >/dev/null 2>&1
   wait "$tenedor" 2>/dev/null
