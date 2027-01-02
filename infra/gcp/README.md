@@ -541,9 +541,10 @@ chmod 600 ~/.devkit/bws-token
 ~/.devkit/bin/devkit up devkit
 ```
 
-No uses `recreate` en este paso, aunque el aviso del log lo sugiera: antes de
-recrear lee `.devkit/devkit.toml` del repositorio clonado, y un repositorio
-privado aún no está clonado porque el primer arranque corrió sin secretos.
+El aviso del log pide estos mismos `stop` y `up`. No uses `recreate` en este
+paso: antes de recrear lee `.devkit/devkit.toml` del repositorio clonado, y un
+repositorio privado aún no está clonado porque el primer arranque corrió sin
+secretos.
 
 `up` no aplica `apt` ni `domains`. Si el `.devkit/devkit.toml` de tu repositorio
 declara alguno, entra con `~/.devkit/bin/devkit shell devkit`, que espera a que
