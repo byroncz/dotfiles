@@ -27,6 +27,7 @@ case "$1 $2" in
   "pr view")
     filtro=.
     while [ $# -gt 0 ]; do [ "$1" != --jq ] || filtro=$2; shift; done
+    [ -z "${GH_SIN_HEAD:-}" ] || [ "$filtro" != .headRefOid ] || exit 1
     jq -r "$filtro" "$PR_JSON" ;;
   "pr comment")  # pr comment --body-file <archivo> <número>
     jq --rawfile b "$4" '.comments += [{author: {login: "bot"}, createdAt: "T05", body: $b}]' \
@@ -88,6 +89,16 @@ check "con commits: Revisión automática" "Revisión automática" "$(estado)"
 preparar "$H" OK
 publicar "$N" "C1 | atendido | $N" >/dev/null
 check "con commits y head atrasado en GitHub: Revisión automática" "Revisión automática" "$(estado)"
+
+# El head de GitHub no es el revisado aunque la respuesta no declare commits: el
+# corrector empujó algo y dejó el sha viejo en su marcador.
+preparar "$N" OK
+publicar "$H" 'C1 | descartado | falso positivo' >/dev/null
+check "head de GitHub distinto del revisado: Revisión automática" "Revisión automática" "$(estado)"
+
+preparar "$H" OK
+GH_SIN_HEAD=1 publicar "$H" 'C1 | descartado | falso positivo' >/dev/null
+check "gh no da el head del PR: Revisión automática" "Revisión automática" "$(estado)"
 
 # Con CAMBIOS vigente, pr-review vuelve a juzgar el mismo head (DEVKIT-22).
 preparar "$H" CAMBIOS
