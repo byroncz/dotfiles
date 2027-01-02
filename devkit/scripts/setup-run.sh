@@ -142,8 +142,11 @@ chmod 750 "$tmp"
 chmod 660 "$salida"
 
 # Rutas de la raíz que mandan sobre lo que `dev` ejecuta: `devsetup` no las
-# escribe y, si `setup.sh` las crea, se borran.
+# escribe y, si `setup.sh` las crea, se borran. En el repo del template (modo
+# dev) entra también devkit/: de ahí salen los scripts que `dev` corre con los
+# secretos, este incluido.
 protegidas=(.git .claude .devkit .vscode .mcp.json CLAUDE.md CLAUDE.local.md AGENTS.md)
+[ "${DEVKIT_VERSION:-dev}" != dev ] || [ ! -d "$WS/devkit/scripts" ] || protegidas+=(devkit)
 poda=(-name .git)
 ausentes=()
 for p in "${protegidas[@]}"; do

@@ -1523,6 +1523,7 @@ if [ "${GITHUB_ACTIONS:-}" = true ] || [ "${DEVKIT_TEST_IMAGEN:-}" = 1 ]; then
     check "aislado: no toca CLAUDE.md ni .claude" no "$(dato control)"
     check "aislado: setup.sh llega a crear las rutas protegidas" si "$(dato crea_protegidas)"
     check "aislado: las rutas protegidas que creó no quedan" 0 "$(dato protegidas_quedan)"
+    check "aislado: en modo dev no escribe en devkit/" no "$(dato devkit)"
     check "aislado: sale por el proxy" por-proxy "$(dato proxy)"
     check "aislado: puede reabrir /dev/stderr" si "$(dato reabre_salida)"
     check "aislado: setup.sh dejó un hijo en segundo plano" si "$(dato hijo_lanzado)"

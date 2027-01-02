@@ -35,6 +35,9 @@ echo instrucciones >CLAUDE.md
 echo privado >secreto.local
 chmod 600 secreto.local
 echo x >previo/mover
+# Lo que haría de este workspace el repo del template (modo dev).
+mkdir -p devkit/scripts
+echo original >devkit/scripts/watch.sh
 
 cat >.devkit/setup.sh <<'SETUP'
 #!/usr/bin/env bash
@@ -72,6 +75,7 @@ mkdir .vscode && echo x >.vscode/tasks.json && chmod 1700 .vscode
 echo x >CLAUDE.local.md
 mv previo/mover .mcp.json
 dice crea_protegidas "$([ -e .vscode/tasks.json ] && [ -e CLAUDE.local.md ] && [ -e .mcp.json ] && echo si || echo no)"
+dice devkit "$( { echo x >>devkit/scripts/watch.sh || echo x >devkit/scripts/nuevo; } 2>/dev/null && echo si || echo no)"
 dice proxy "$(curl -s --max-time 10 http://ejemplo.invalid/)"
 dice reabre_salida "$(echo . >/dev/stderr && echo si || echo no)"
 mkdir -p "$HOME/.local/bin"
@@ -85,7 +89,7 @@ SETUP
 : >resultado.txt
 chmod 666 resultado.txt
 
-DEVKIT_WS=/workspace bash /opt/devkit/scripts/setup-run.sh >/tmp/setup-run.log 2>&1
+DEVKIT_VERSION=dev DEVKIT_WS=/workspace bash /opt/devkit/scripts/setup-run.sh >/tmp/setup-run.log 2>&1
 echo "rc=$?"
 sed 's/^/# /' /tmp/setup-run.log
 cat resultado.txt
