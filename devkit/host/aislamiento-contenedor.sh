@@ -15,8 +15,15 @@ echo x >/run/devkit/rclone.conf
 chmod 600 /run/devkit/github_token /run/devkit/rclone.conf
 
 # Proxy de mentira: setup.sh solo puede "salir" a ejemplo.invalid por aquí.
-socat TCP-LISTEN:8888,fork,reuseaddr,bind=127.0.0.1 \
-  SYSTEM:'read -r _; printf "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\npor-proxy"' &
+cat >/tmp/responde.sh <<'FIN'
+#!/bin/sh
+read -r _
+printf 'HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\npor-proxy'
+# Deja llegar el resto de la petición: cerrar antes corta la conexión.
+sleep 1
+FIN
+chmod 755 /tmp/responde.sh
+socat TCP-LISTEN:8888,fork,reuseaddr,bind=127.0.0.1 EXEC:/tmp/responde.sh &
 export HTTP_PROXY=http://127.0.0.1:8888 http_proxy=http://127.0.0.1:8888
 
 cd /workspace || exit 1
