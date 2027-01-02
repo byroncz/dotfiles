@@ -70,9 +70,10 @@
 #   9. Si el PR ya existía y tiene un marcador devkit-block, publica
 #      devkit-resume para levantarlo (DEVKIT-288).
 #  10. Activa auto-merge (`gh pr merge --auto --squash`). GitHub lo rechaza
-#      sobre un borrador, por eso va después del paso 8. Si lo rechaza porque
-#      el repo no lo permite, comenta el motivo en la card y sigue: no es un
-#      fallo de este script.
+#      sobre un borrador, por eso va después del paso 8. Si falla, reintenta
+#      tres veces con esperas de 2, 4 y 8 s (DEVKIT-274). Si sigue fallando,
+#      comenta en la card y en el PR el stderr de `gh` tal cual y sigue: el PR
+#      existe y es revisable, así que no bloquea.
 #  11. `PR` y `Estado=Revisión automática` en la card.
 #  12. Comenta en la card las dos primeras líneas de "Qué cambia" y la línea
 #      "Entrega: ..." (DEVKIT-509).
@@ -374,10 +375,29 @@ Entrega nueva de $clave sobre este PR: se levanta el bloqueo anterior y el ciclo
 fi
 
 # --- 10. Auto-merge -----------------------------------------------------------
-if ! (cd "$WS" && "$GH" pr merge --auto --squash "$pr_url") >/dev/null 2>&1; then
-  "$NOTION" comentar "$id" "task-submit: no pude activar auto-merge en el PR; falta habilitar \"Allow auto-merge\" en el repositorio." \
-    || err "no pude comentar en la card que falta Allow auto-merge"
+# Recién creado o marcado listo, GitHub puede rechazarlo unos segundos
+# (DEVKIT-274): se reintenta antes de avisar, y el aviso cita lo que dijo `gh`.
+merge_err=$(mktemp)
+activar_auto_merge() { (cd "$WS" && "$GH" pr merge --auto --squash "$pr_url") >/dev/null 2>"$merge_err"; }
+if ! activar_auto_merge; then
+  activado=0
+  intentos=1
+  for espera in ${DEVKIT_SUBMIT_MERGE_ESPERAS-2 4 8}; do
+    sleep "$espera"
+    intentos=$((intentos + 1))
+    if activar_auto_merge; then activado=1; break; fi
+  done
+  if [ "$activado" = 0 ]; then
+    salida_gh=$(cat "$merge_err")
+    motivo="task-submit: no pude activar el auto-merge de $pr_url tras $intentos intentos. Respuesta de gh:
+${salida_gh:-(gh no escribió nada en stderr)}"
+    err "$motivo"
+    "$NOTION" comentar "$id" "$motivo" || err "no pude comentar en la card el fallo del auto-merge"
+    (cd "$WS" && "$GH" pr comment "$pr_url" --body "<!-- devkit-automerge sha=$(git rev-parse HEAD) -->
+$motivo") >/dev/null || err "no pude comentar en $pr_url el fallo del auto-merge"
+  fi
 fi
+rm -f "$merge_err"
 
 # --- 11. Card: PR y Estado ----------------------------------------------------
 "$NOTION" set "$id" "PR=$pr_url" "Estado=Revisión automática" \

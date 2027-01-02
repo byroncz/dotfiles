@@ -230,6 +230,9 @@ MODO_FILE="${DEVKIT_MODO_FILE:-$RUN_DIR/modo}"
 # (DEVKIT-288). Variable propia para que la autoprueba no lea las del
 # contenedor.
 ESPERA_COMENTARIO_DIR="$RUN_DIR/esperando-comentario"
+# Donde watch.sh marca, por número, los PR aprobados sin auto-merge
+# (DEVKIT-274).
+SIN_AUTOMERGE_DIR="$RUN_DIR/sin-automerge"
 CLAUDE_BIN="${DEVKIT_CLAUDE_BIN:-claude}"
 # Transcripción de cada `claude -p` real, junto a su log (DEVKIT-102): sin
 # ella, diagnosticar un caso como el del PR 68 -task-fix leyó una fila ajena
@@ -2943,6 +2946,9 @@ estado_filas() {  # estado_filas <watch.log> <ahora epoch>
             else
               detalle="$detalle; conflicto con main"
             fi
+          elif [ -e "$SIN_AUTOMERGE_DIR/$numpr" ] && [ "$estado" != Mergeado ]; then
+            # DEVKIT-274: nadie lo va a mergear; el ESTADO lo dice (ámbar).
+            estado="sin auto-merge"
           fi
           ;;
       esac
@@ -5139,6 +5145,8 @@ run_tests() {
   # Tampoco lee las esperas de comentario del contenedor (DEVKIT-288): una card
   # real esperando cambiaría el DETALLE de la fila "(en espera)".
   ESPERA_COMENTARIO_DIR="$tmp/sin-esperas"
+  # Ni las marcas de "sin auto-merge" (DEVKIT-274).
+  SIN_AUTOMERGE_DIR="$tmp/sin-marcas"
 
   # Git propio (DEVKIT-488): las pruebas crean repos, y la identidad y la rama
   # por defecto de quien corre `--test` no pueden decidir el resultado. Un
@@ -11230,6 +11238,24 @@ FIN
   check "--estado: PR en conflicto con main, la skill en curso no se pisa" "en curso" \
     "$(printf '%s\n' "$conflicto_filas" | awk -F'\t' '$2 == "DEVKIT-202" {print $5; exit}')"
 
+  # `--estado` con un PR aprobado sin auto-merge (DEVKIT-274): lee la marca
+  # que deja watch.sh, una por número de PR. Mismo fixture que el draft.
+  local sam_est sam_filas
+  sam_est="$tmp/estado-sin-automerge"
+  mkdir -p "$sam_est/marcas"
+  : >"$sam_est/marcas/201"
+  : >"$sam_est/marcas/202"
+  sam_filas=$(REPO_NAME_WITH_OWNER_CACHE="$sam_est/repo.cache" GH_BIN="$gh_doble_pr" \
+    PS_BIN="$draft_pslist" LOCK="$sam_est/skill.lock" SIN_AUTOMERGE_DIR="$sam_est/marcas" \
+    CONFLICT_CACHE="$sam_est/conflict.cache" CONFLICT_LOCK="$sam_est/conflict.lock" \
+    estado_filas "$draft_est/watch.log" "$draft_ahora")
+  check "--estado: PR aprobado sin auto-merge, ESTADO" "sin auto-merge" \
+    "$(printf '%s\n' "$sam_filas" | awk -F'\t' '$2 == "DEVKIT-201" {print $5; exit}')"
+  check "--estado: sin auto-merge, la skill en curso no se pisa" "en curso" \
+    "$(printf '%s\n' "$sam_filas" | awk -F'\t' '$2 == "DEVKIT-202" {print $5; exit}')"
+  check "color_de_estado_fila: sin auto-merge en ámbar" ambar \
+    "$(color_de_estado_fila "sin auto-merge")"
+
   # --tablero (DEVKIT-82): una sola consulta a notion.sh `activas`, con
   # "bloquea a" (misma caché de DEVKIT-63) y agrupada por Épica de origen
   # cuando hay más de una Épica En progreso (misma caché de DEVKIT-80).
@@ -12129,7 +12155,12 @@ case "$1 $2" in
   "pr comment")
     printf '%s\n' "$*" >>"$FAKE_DIR/pr-comentarios"; exit 0 ;;
   "pr merge")
-    exit 0 ;;
+    # Falla las primeras N veces que diga merge-fallos (DEVKIT-274).
+    n=$(cat "$FAKE_DIR/merge-fallos" 2>/dev/null || echo 0)
+    [ "$n" -gt 0 ] || exit 0
+    echo $((n - 1)) >"$FAKE_DIR/merge-fallos"
+    echo 'GraphQL: Pull request is in unstable status (enablePullRequestAutoMerge)' >&2
+    exit 1 ;;
   *) exit 1 ;;
 esac
 FIN
@@ -12233,6 +12264,44 @@ FIN
   done
   printf '{"url":"https://github.com/o/r/pull/42","number":42}' >"$ts_dir/pr-existe"
   rm -f "$ts_dir/set-llamadas" "$ts_dir/comentar-llamadas"
+
+  # El auto-merge falla (DEVKIT-274). Un `sleep` doble anota las esperas.
+  mkdir -p "$ts_dir/bin-sleep"
+  printf '#!/usr/bin/env bash\necho "$1" >>"$FAKE_DIR/esperas"\n' >"$ts_dir/bin-sleep/sleep"
+  chmod +x "$ts_dir/bin-sleep/sleep"
+  # ts_merge <fallos>: una reentrega en la que gh falla <fallos> veces.
+  ts_merge() {
+    rm -f "$ts_dir/set-llamadas" "$ts_dir/comentar-llamadas" "$ts_dir/pr-comentarios" \
+      "$ts_dir/esperas"
+    : >"$ts_dir/llamadas-gh"
+    echo "$1" >"$ts_dir/merge-fallos"
+    printf '## Qué cambia\nAuto-merge %s.\n\n## Cómo probarlo\nN/A\n\n## Cambios requeridos\nNinguno.\n' "$1" \
+      >"$ts_dir/ws/.devkit/pr-body.md"
+    echo "auto-merge $1" >>"$ts_dir/ws/archivo.txt"
+    env "${ts_env[@]}" PATH="$ts_dir/bin-sleep:$PATH" \
+      bash "$HERE/task-submit.sh" --mensaje "feat(DEVKIT-9301): auto-merge $1" >/dev/null 2>&1
+    ts_rc=$?
+  }
+  local ts_rc
+  ts_merge 1
+  check "task-submit (auto-merge, un fallo): sale con 0" 0 "$ts_rc"
+  check "task-submit (auto-merge, un fallo): reintenta una vez, tras 2 s" "2 2" \
+    "$(grep -c '^pr merge --auto --squash' "$ts_dir/llamadas-gh") $(paste -sd' ' "$ts_dir/esperas")"
+  check "task-submit (auto-merge, un fallo): sin aviso en card ni PR" "0 0" \
+    "$(grep -c 'auto-merge de' "$ts_dir/comentar-llamadas") $([ -e "$ts_dir/pr-comentarios" ] && echo 1 || echo 0)"
+
+  ts_merge 9
+  check "task-submit (auto-merge, fallo persistente): sale con 0, sin bloquear la card" \
+    "0 card-1 PR=https://github.com/o/r/pull/42 Estado=Revisión automática" \
+    "$ts_rc $(cat "$ts_dir/set-llamadas")"
+  check "task-submit (auto-merge, fallo persistente): tres reintentos con 2, 4 y 8 s" "4 2 4 8" \
+    "$(grep -c '^pr merge --auto --squash' "$ts_dir/llamadas-gh") $(paste -sd' ' "$ts_dir/esperas")"
+  local ts_stderr='^GraphQL: Pull request is in unstable status \(enablePullRequestAutoMerge\)'
+  check "task-submit (auto-merge, fallo persistente): el stderr de gh, tal cual, en la card" 1 \
+    "$(grep -cE "$ts_stderr\$" "$ts_dir/comentar-llamadas")"
+  check "task-submit (auto-merge, fallo persistente): y en el PR" 1 \
+    "$(grep -cE "$ts_stderr" "$ts_dir/pr-comentarios")"
+  rm -f "$ts_dir/merge-fallos" "$ts_dir/set-llamadas" "$ts_dir/comentar-llamadas"
 
   # Diff grande (DEVKIT-94, H2 del informe sobre el PR #68): el aviso va
   # después de "## Card", nunca dentro de "## Cambios requeridos" -esa
