@@ -196,6 +196,18 @@ variable "cron_sondeo" {
   default     = "*/10 * * * *"
 }
 
+# `true` porque los valores de este archivo describen devkit-dcz, donde el sondeo
+# está pausado por decisión (DEVKIT-548). Solo decide cómo nace: pasada.tf ignora
+# después los cambios de `paused`. Un reemplazo (por ejemplo, al cambiar
+# `region_sondeo`) crea un sondeo nuevo, que vuelve a nacer con este valor.
+variable "sondeo_pausado" {
+  description = "Si un sondeo nuevo nace pausado. No cambia uno que ya existe: eso se hace con `gcloud`."
+  type        = bool
+  default     = true
+  # Un nulo equivale a no declarar `paused`, y el proveedor reanudaría el sondeo.
+  nullable = false
+}
+
 variable "watch_bot" {
   description = "Login de GitHub de la cuenta máquina, dueña del token de GitHub de la pasada. Con otro, sus comentarios en los PRs contarían como humanos."
   type        = string
