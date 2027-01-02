@@ -5069,6 +5069,40 @@ run_tests() {
   check_aislamiento() {  # check_aislamiento <directorio>
     check "aislamiento: el centinela sigue vacío" "" "$(restos_de "$1")"
   }
+  # Esperas de la suite (DEVKIT-640): ningún caso duerme un tiempo fijo para
+  # "dar tiempo". `esperar` sondea hasta que la condición se cumple, con un tope
+  # común; sale con 1 si vence.
+  local tope_espera=30
+  esperar() {  # esperar <comando...>
+    local fin=$((SECONDS + tope_espera))
+    until "$@"; do
+      [ "$SECONDS" -lt "$fin" ] || return 1
+      sleep 0.05
+    done
+  }
+  espera_linea() { esperar grep -qsE "$2" "$1"; }  # espera_linea <archivo> <patrón>
+  sin_fondo() { [ -z "$(jobs -pr)" ]; }
+  # `mostrar_estado` y, antes de volver, lo que dejó en segundo plano: en un
+  # subshell propio, `jobs` solo ve lo que lanzó esta llamada.
+  mostrar_estado_y_fondo() { (mostrar_estado "$@" >/dev/null; esperar sin_fondo); }
+  # Doble de `claude` que vive hasta que la prueba lo suelta, con 300 s de tope
+  # por si la prueba muere antes. `<ruta>.vivo` aparece cuando ya puede recibir
+  # la suelta.
+  doble_retenido() {  # doble_retenido <ruta>; stdin: lo que hace al soltarlo
+    mkfifo "$1.suelta"
+    {
+      cat <<FIN
+#!/usr/bin/env bash
+case "\$*" in *"-p ok"*) printf '{"result":"ok"}\n'; exit 0 ;; esac
+exec 3<>"$1.suelta"
+echo \$\$ >"$1.vivo"
+read -r -t 300 -u 3 _
+FIN
+      cat
+    } >"$1"
+    chmod +x "$1"
+  }
+  soltar_doble() { printf 'x\n' 1<>"$1.suelta"; }  # soltar_doble <ruta>
   # Candado de las pruebas (DEVKIT-388, H4): se toma en segundo plano y se
   # suelta cuando watch.log anota que alguien lo espera, no tras un tiempo
   # fijo: con el contenedor cargado, el worker puede llegar tarde. Vuelve con
@@ -7299,10 +7333,6 @@ FIN
   DEVKIT_ARRANQUE_ESPERA=1 DEVKIT_CLAUDE_BIN="$doble" DEVKIT_RUN_DIR="$tmp/run-rondas" DEVKIT_WS="$tmp" \
     DEVKIT_ROLES_FILE="$tmp/roles-rondas.toml" DEVKIT_FRONTERA_CACHE_DIR="$tmp/frontera-rondas" \
     bash "$HERE/devkit-run.sh" --modelo modelo-a-mano --esfuerzo max task-fix DEVKIT-7 >/dev/null 2>&1
-  espera_linea() {  # espera_linea <archivo> <patrón>
-    local e=0
-    while ! grep -qE "$2" "$1" 2>/dev/null && [ "$e" -lt 50 ]; do sleep 0.1; e=$((e + 1)); done
-  }
   espera_linea "$tmp/run-rondas/watch.log" 'terminado \['
   check "--modelo/--esfuerzo mandan sobre la ronda" "modelo=modelo-a-mano esfuerzo=max ronda=3" \
     "$(grep -oE 'modelo=modelo-a-mano esfuerzo=max ronda=[0-9-]+' "$tmp/run-rondas/watch.log" | head -1)"
@@ -7600,12 +7630,9 @@ FIN
   # tiempo propio de `watch_long_running`.
   local worker_alto_doble worker_alto_pid
   worker_alto_doble="$tmp/claude-worker-alto"
-  cat >"$worker_alto_doble" <<'FIN'
-#!/usr/bin/env bash
-sleep 0.3
+  doble_retenido "$worker_alto_doble" <<'FIN'
 exit 137
 FIN
-  chmod +x "$worker_alto_doble"
   rm -f "$tmp/bloqueo.args"
   : >"$tmp/run/watch.log"
   DEVKIT_CLAUDE_BIN="$worker_alto_doble" DEVKIT_RUN_DIR="$tmp/run" DEVKIT_WS="$tmp" \
@@ -7614,8 +7641,12 @@ FIN
     bash "$HERE/devkit-run.sh" --worker '/task-fix DEVKIT-137' "$tmp/run/worker-alto.log" \
       modelo-x high 40 >/dev/null 2>&1 &
   worker_alto_pid=$!
-  sleep 0.1
+  # Con el doble ya arrancado: sin esto, un worker lento vería `alto` antes de
+  # lanzarlo y los dos casos de abajo pasarían sin probar el corte.
+  check "worker matado en modo alto: el doble había arrancado" 1 \
+    "$(esperar test -s "$worker_alto_doble.vivo" && echo 1 || echo 0)"
   printf alto >"$tmp/run/modo"
+  soltar_doble "$worker_alto_doble"
   wait "$worker_alto_pid" 2>/dev/null
   printf trabajo >"$tmp/run/modo"
   check "worker matado en modo alto: no pisa el bloqueo real con el motivo genérico" 0 \
@@ -8486,28 +8517,24 @@ FIN
   # H2 de la revisión sobre el PR #103): antes, el vigilante de modo alto solo
   # veía lo que lanzaba el bucle con `--sync`, y un `--worker` -task-start,
   # task-close, epic-plan o un lanzamiento manual, nacido con `setsid` en su
-  # propia sesión- seguía vivo en alto. Un doble que duerme deja ver el
+  # propia sesión- seguía vivo en alto. Un doble retenido deja ver el
   # archivo mientras el `claude -p` sigue corriendo, y su limpieza al terminar.
   local en_curso_dir en_curso_doble en_curso_pid
   en_curso_dir=$(mktemp -d "$tmp/en-curso.XXXXXX")
   mkdir -p "$en_curso_dir/run"
   en_curso_doble="$tmp/claude-en-curso-sleep"
-  cat >"$en_curso_doble" <<'FIN'
-#!/usr/bin/env bash
-sleep 2
+  doble_retenido "$en_curso_doble" <<'FIN'
 printf '{"result":"listo","total_cost_usd":0.01,"num_turns":1}\n'
 FIN
-  chmod +x "$en_curso_doble"
   DEVKIT_CLAUDE_BIN="$en_curso_doble" DEVKIT_RUN_DIR="$en_curso_dir/run" DEVKIT_WS="$en_curso_dir" \
     bash "$HERE/devkit-run.sh" --worker '/task-fix DEVKIT-137' "$en_curso_dir/run/task-fix-1.log" \
     modelo-x high 40 >/dev/null 2>&1 &
   en_curso_pid=$!
-  for ((i = 0; i < 50; i++)); do
-    [ -s "$en_curso_dir/run/en-curso" ] && break
-    sleep 0.1
-  done
+  esperar test -s "$en_curso_doble.vivo"
+  esperar test -s "$en_curso_dir/run/en-curso"
   check "--worker escribe EN_CURSO con el nombre y la Clave" "task-fix-1	DEVKIT-137" \
     "$(cat "$en_curso_dir/run/en-curso" 2>/dev/null | cut -f1,2)"
+  soltar_doble "$en_curso_doble"
   wait "$en_curso_pid" 2>/dev/null
   check "--worker borra EN_CURSO al terminar" 0 \
     "$([ -e "$en_curso_dir/run/en-curso" ] && echo 1 || echo 0)"
@@ -10278,8 +10305,7 @@ FIN
   # fallaría con COLUMNS=60.
   local sleeper_ww logf_larga_ww ww_pid watch_ww tabla_ww
   sleeper_ww="$tmp/sleeper-ww"
-  printf '#!/usr/bin/env bash\nsleep 5\n' >"$sleeper_ww"
-  chmod +x "$sleeper_ww"
+  doble_retenido "$sleeper_ww" </dev/null
   logf_larga_ww="$tmp/ww/relleno-$(printf 'x%.0s' $(seq 1 80))/task-start-1.log"
   mkdir -p "$(dirname "$logf_larga_ww")"
   "$sleeper_ww" --worker /task-start DEVKIT-9 "$logf_larga_ww" opus high 40 &
@@ -10287,6 +10313,8 @@ FIN
   watch_ww="$tmp/ww/watch.log"
   printf '%s task-start-1 lanzando (origen=humano): "/task-start DEVKIT-9" log=%s\n' \
     "$(date -u +%FT%T%:z)" "$logf_larga_ww" >"$watch_ww"
+  # Con `.vivo` escrito, `ps` ya lo muestra con sus argumentos.
+  esperar test -s "$sleeper_ww.vivo"
   tabla_ww=$(COLUMNS=60 estado_filas "$watch_ww" "$(date +%s)")
   kill "$ww_pid" 2>/dev/null; wait "$ww_pid" 2>/dev/null
   check "estado_filas con COLUMNS=60 y ps real: sigue viendo el proceso (-ww)" "en curso" \
@@ -10300,7 +10328,7 @@ FIN
   # `claude -p` del mismo prompt: uno bajo un worker viejo (55500), otro bajo
   # la raíz real.
   local root_pid pslist_conf salida_conf claude_nuevo_pid
-  sleep 5 &
+  sleep 300 &  # vive hasta el `kill` de abajo
   root_pid=$!
   claude_nuevo_pid=$((root_pid + 20000))
   pslist_conf="$tmp/ps-confirmar"
@@ -10738,13 +10766,24 @@ DEVKIT-901
       WATCH_LOG="$grupo_dir/watch.log" mostrar_estado 1 0 1)
   check "sin color: una sola línea de guiones, justo en el cambio de card" 1 \
     "$(printf '%s\n' "$salida_grupo_sin" | grep -cE '^-{20,}$')"
-  check "sin color: la línea de guiones separa la última fila de A de la primera de B" \
-    "0 0" \
-    "$(printf '%s\n' "$salida_grupo_sin" | awk '
+  # Sin intervalos `{n,}`: un awk que no los entiende no ve la línea de guiones
+  # (DEVKIT-640). Con mawk instalado, se comprueba además en modo tradicional; la
+  # línea `nota ` deja en el log de CI si ese caso corrió.
+  local awk_separa='
         /DEVKIT-900/ { a = NR }
-        /^-{20,}$/ { g = NR }
+        /^-+$/ && length($0) >= 20 { g = NR }
         /DEVKIT-901/ && !b { b = NR }
-        END { print (g - a - 1), (b - g - 1) }')"
+        END { print (g - a - 1), (b - g - 1) }'
+  check "sin color: la línea de guiones separa la última fila de A de la primera de B" \
+    "0 0" "$(printf '%s\n' "$salida_grupo_sin" | awk "$awk_separa")"
+  if command -v mawk >/dev/null 2>&1; then
+    local separa_mawk
+    separa_mawk=$(printf '%s\n' "$salida_grupo_sin" | mawk -W traditional "$awk_separa")
+    check "sin color: la misma separación con mawk -W traditional" "0 0" "$separa_mawk"
+    echo "nota sin color con mawk -W traditional: $separa_mawk"
+  else
+    echo "nota sin color con mawk -W traditional: sin probar, no hay mawk"
+  fi
 
   # DEVKIT-135 H1: con dos Épicas `En progreso`, el bloque de cada Épica
   # también agrupa sus filas por CARD y alterna fondo -antes de este
@@ -11060,10 +11099,9 @@ FIN
   # porque `edad` ya daba 0 y nunca llegaba a compararse contra CUOTA_TTL.
   printf '%s\theadless\n' "$(( $(date +%s) - 3600 ))" >"$cuota_headless/cuota.cache"
   CLAUDE_BIN=/bin/false CUOTA_TTL=1 CUOTA_TTL_FALLO=1 CUOTA_CACHE="$cuota_headless/cuota.cache" \
-    CUOTA_LOCK="$cuota_headless/cuota.lock" WATCH_LOG="$est/vacio.log" mostrar_estado >/dev/null
-  sleep 0.5
-  check "caché 'headless' no dispara un reintento pese a CUOTA_TTL/CUOTA_TTL_FALLO vencidos" headless \
-    "$(cut -f2 "$cuota_headless/cuota.cache" 2>/dev/null)"
+    CUOTA_LOCK="$cuota_headless/cuota.lock" WATCH_LOG="$est/vacio.log" mostrar_estado_y_fondo
+  check "caché 'headless' no dispara un reintento pese a CUOTA_TTL/CUOTA_TTL_FALLO vencidos" "0 headless" \
+    "$? $(cut -f2 "$cuota_headless/cuota.cache" 2>/dev/null)"
 
   # Sin costos.log todavía, mostrar_consumo_local avisa 0 en vez de reventar.
   check "mostrar_consumo_local sin costos.log muestra 0 turnos, no revienta" 1 \
@@ -11150,10 +11188,9 @@ FIN
   printf '%s\tfail\t10\tya\t10\tya\t%s\n' "$ts_sin_vencer" "$(( $(date +%s) - 200 ))" \
     >"$cuota_ttl_fallo/cuota.cache"
   CLAUDE_BIN=/bin/false CUOTA_TTL=60 CUOTA_TTL_FALLO=1800 CUOTA_CACHE="$cuota_ttl_fallo/cuota.cache" \
-    CUOTA_LOCK="$cuota_ttl_fallo/cuota.lock" WATCH_LOG="$est/vacio.log" mostrar_estado >/dev/null
-  sleep 0.5
-  check "un fallo no reintenta antes de CUOTA_TTL_FALLO, aunque venció CUOTA_TTL" "$ts_sin_vencer" \
-    "$(cut -f1 "$cuota_ttl_fallo/cuota.cache" 2>/dev/null)"
+    CUOTA_LOCK="$cuota_ttl_fallo/cuota.lock" WATCH_LOG="$est/vacio.log" mostrar_estado_y_fondo
+  check "un fallo no reintenta antes de CUOTA_TTL_FALLO, aunque venció CUOTA_TTL" "0 $ts_sin_vencer" \
+    "$? $(cut -f1 "$cuota_ttl_fallo/cuota.cache" 2>/dev/null)"
 
   # Pasado CUOTA_TTL_FALLO, el fallo sí vuelve a intentar.
   local cuota_ttl_fallo_vencido ts_vencido refrescado_fallo intento
@@ -11180,10 +11217,9 @@ FIN
   mkdir -p "$cuota_desatendida"
   printf '%s\tok\t10\tya\t10\tya\n' "$(( $(date +%s) - 120 ))" >"$cuota_desatendida/cuota.cache"
   CLAUDE_BIN=/bin/false CUOTA_TTL=60 CUOTA_CACHE="$cuota_desatendida/cuota.cache" \
-    CUOTA_LOCK="$cuota_desatendida/cuota.lock" WATCH_LOG="$est/vacio.log" mostrar_estado 0 >/dev/null
-  sleep 0.5
-  check "permitir_refresco_cuota=0: no dispara un refresco de fondo con la caché vencida" ok \
-    "$(cut -f2 "$cuota_desatendida/cuota.cache" 2>/dev/null)"
+    CUOTA_LOCK="$cuota_desatendida/cuota.lock" WATCH_LOG="$est/vacio.log" mostrar_estado_y_fondo 0
+  check "permitir_refresco_cuota=0: no dispara un refresco de fondo con la caché vencida" "0 ok" \
+    "$? $(cut -f2 "$cuota_desatendida/cuota.cache" 2>/dev/null)"
 
   # H3 de pr-review DEVKIT-78: calcular_permitir_refresco_cuota es la función
   # compartida por seguir_estado y seguir_lanzamiento -- antes solo el primero
@@ -11386,20 +11422,17 @@ FIN
         && echo si || echo no)"
 
   # Ctrl-C durante --seguir no mata al agente (DEVKIT-82): una señal al
-  # monitor solo lo cierra, con un aviso; el doble de "claude" -que tarda en
-  # responder, para que siga vivo cuando llega la señal- sigue corriendo.
+  # monitor solo lo cierra, con un aviso; el doble de "claude" -retenido, para
+  # que siga vivo cuando llega la señal- sigue corriendo.
   # El lanzamiento real ya nace con `setsid` (más arriba en el script), así
   # que ni siquiera una señal de la terminal entera lo alcanzaría; esta
   # prueba cubre la parte que sí se puede probar sin una tty real: que el
   # propio monitor no lo toca.
-  local doble_lento pid_seguir out_seguir rc_seguir vivo_tras intento
+  local doble_lento pid_seguir out_seguir rc_seguir vivo_tras
   doble_lento="$tmp/claude-seguir-lento"
-  cat >"$doble_lento" <<'FIN'
-#!/usr/bin/env bash
-sleep 6
+  doble_retenido "$doble_lento" <<'FIN'
 printf '{"result":"listo","total_cost_usd":0.02,"num_turns":3}\n'
 FIN
-  chmod +x "$doble_lento"
   out_seguir="$tmp/seguir-ctrlc.out"
   : >"$out_seguir"
   # Un `&` de un shell no interactivo puede entregar SIGINT ignorado, y bash
@@ -11413,10 +11446,8 @@ FIN
       bash "$HERE/devkit-run.sh" --seguir task-start DEVKIT-98 >"$out_seguir" 2>&1
   ) &
   pid_seguir=$!
-  for intento in $(seq 1 20); do
-    grep -qE 'dk --seguir task-start-[0-9]+' "$out_seguir" 2>/dev/null && break
-    sleep 0.3
-  done
+  espera_linea "$out_seguir" 'dk --seguir task-start-[0-9]+'
+  esperar test -s "$doble_lento.vivo"
   kill -INT "$pid_seguir" 2>/dev/null
   wait "$pid_seguir" 2>/dev/null; rc_seguir=$?
   vivo_tras=$(pgrep -f "$doble_lento" >/dev/null 2>&1 && echo si || echo no)
@@ -11424,7 +11455,10 @@ FIN
   check "Ctrl-C en --seguir: avisa que cierra el monitor sin matar el lanzamiento" si \
     "$(grep -qE 'Ctrl-C cierra el monitor.*sigue en curso.*dk --estado' "$out_seguir" && echo si || echo no)"
   check "Ctrl-C en --seguir: el agente (doble de claude) sigue vivo" si "$vivo_tras"
-  pkill -f "$doble_lento" 2>/dev/null
+  soltar_doble "$doble_lento"
+  # El worker no es hijo de la suite: que termine antes del caso siguiente.
+  sin_proceso() { ! pgrep -f -- "$1" >/dev/null 2>&1; }
+  esperar sin_proceso "--worker .*$tmp/run/task-start-"
   wait 2>/dev/null
 
   # DEVKIT-250: un PR draft no es una alarma ni un paso pendiente del ciclo.
@@ -12765,8 +12799,10 @@ FIN
   check "task-submit (verify.sh colgado): no llama a gh" "$gh_lineas_previas" "$(wc -l <"$ts_dir/llamadas-gh")"
   check "task-submit (verify.sh colgado): no toca la card" 1 \
     "$([ -e "$ts_dir/set-llamadas" ] && echo 0 || echo 1)"
+  # La señal al grupo puede no haber llegado todavía cuando task-submit vuelve.
+  hijo_muerto() { ! kill -0 "$1" 2>/dev/null; }
   check "task-submit (verify.sh colgado): mata también al proceso hijo" 1 \
-    "$(kill -0 "$(cat "$ts_dir/verify-hijo-pid")" 2>/dev/null && echo 0 || echo 1)"
+    "$(esperar hijo_muerto "$(cat "$ts_dir/verify-hijo-pid")" && echo 1 || echo 0)"
   kill "$(cat "$ts_dir/verify-hijo-pid")" 2>/dev/null
 
   # Los demás casos del límite, directo contra verify-run.sh: tope del

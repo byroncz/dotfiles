@@ -28,11 +28,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # Lo que la imagen del devkit trae y el runner no.
+      # Lo que la imagen del devkit trae y el runner no; `mawk` va explícito
+      # porque un caso de `devkit-run.sh --test` se omite sin él.
       - name: Paquetes de la imagen
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends zsh ripgrep
+          sudo apt-get install -y --no-install-recommends zsh ripgrep mawk
       - name: Autopruebas
         run: bash .devkit/autopruebas.sh
 

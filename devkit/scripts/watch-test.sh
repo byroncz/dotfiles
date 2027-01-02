@@ -85,6 +85,18 @@ closed() { comment "$BOT" "$1" "<!-- devkit-closed sha=$2 -->"; }
 doc() { comment "$BOT" "$1" "<!-- devkit-doc sha=$2 -->"; }
 join() { local IFS=,; printf '%s' "$*"; }
 
+# esperar <comando...>: sondea hasta que salga con 0, con un tope común; sale
+# con 1 si vence. Ningún caso duerme un tiempo fijo para "dar tiempo"
+# (DEVKIT-640).
+TOPE_ESPERA=30
+esperar() {
+  local fin=$((SECONDS + TOPE_ESPERA))
+  until "$@"; do
+    [ "$SECONDS" -lt "$fin" ] || return 1
+    sleep 0.05
+  done
+}
+
 # check <nombre> <acción esperada> <head> <reviews...> -- <comments...>
 check() {
   local name=$1 want=$2 head=$3; shift 3
@@ -1056,14 +1068,20 @@ check_igual "sin PR: la alarma sigue igual" 1 "$(huerfana ninguno "En progreso" 
 # que arma `devkit-run.sh --worker` ("--worker /<skill> <Clave> ..."), así que
 # no hace falta lanzar un `claude -p` de verdad para probar el comando.
 FAKE_WORKER="$TMP/fake-worker.sh"
-cat >"$FAKE_WORKER" <<'FIN'
+# Vive hasta que la prueba lo suelta con `kill`, con 300 s de tope. Espera en un
+# `read` del propio bash: matarlo no deja un `sleep` huérfano.
+mkfifo "$TMP/fake-suelta"
+cat >"$FAKE_WORKER" <<FIN
 #!/usr/bin/env bash
-sleep 5
+exec 3<>"$TMP/fake-suelta"
+read -r -t 300 -u 3 _
 FIN
 chmod +x "$FAKE_WORKER"
+# Recién lanzado, el proceso todavía muestra los argumentos de esta prueba.
+fake_visible() { ps -o args= -ww -p "$1" 2>/dev/null | grep -qF -- "$FAKE_WORKER --"; }
 "$FAKE_WORKER" --worker /task-fix DEVKIT-46 extra "$TMP/fake.log" modelo-x esfuerzo-x 10 &
 FAKE_PID=$!
-sleep 0.3
+esperar fake_visible "$FAKE_PID"
 AGENTES=$(bash "$WATCH" --agentes-vivos)
 kill "$FAKE_PID" 2>/dev/null
 wait "$FAKE_PID" 2>/dev/null
@@ -1078,7 +1096,7 @@ fi
 # DEVKIT-57, --agentes-vivos no lo veía.
 "$FAKE_WORKER" --sync /pr-review 41 &
 FAKE_PID=$!
-sleep 0.3
+esperar fake_visible "$FAKE_PID"
 AGENTES=$(bash "$WATCH" --agentes-vivos)
 kill "$FAKE_PID" 2>/dev/null
 wait "$FAKE_PID" 2>/dev/null
@@ -1336,9 +1354,12 @@ cat >"$COIN/devkit-run" <<'FIN'
 [ "$1" = task-start ] || exit 0
 printf '%s %s\n' "${DEVKIT_ORIGEN:-}" "$*" >>"$COIN/lanzamientos"
 touch "$COIN/lanzada"
-sleep 2 >/dev/null 2>&1 &
+sleep 300 >/dev/null 2>&1 &
+echo $! >"$COIN/worker"
 FIN
 chmod +x "$COIN/cola" "$COIN/devkit-run"
+# El "worker" vive hasta que la prueba lo suelta, con 300 s de tope.
+coin_soltar() { kill "$(cat "$COIN/worker" 2>/dev/null)" 2>/dev/null; }
 coin_env=("${ciclo_env[@]}" COIN="$COIN" DEVKIT_COLA_BIN="$COIN/cola" DEVKIT_RUN_BIN="$COIN/devkit-run"
           DEVKIT_RUN_DIR="$COIN/run" DEVKIT_WS="$COIN/ws")
 coin_bucle() { env "${coin_env[@]}" bash "$WATCH" --lanzar-cola 40 >>"$COIN/run/watch.log" 2>&1; }
@@ -1347,7 +1368,7 @@ coin_cierre() {
   env "${coin_env[@]}" bash "$HERE/task-close.sh" DEVKIT-3 40 >/dev/null 2>&1
 }
 coincidencia() {  # coincidencia <primero> <segundo>
-  rm -rf "$COIN/run" "$COIN/primero" "$COIN/seguir" "$COIN/lanzada" "$COIN/lanzamientos"
+  rm -rf "$COIN/run" "$COIN/primero" "$COIN/seguir" "$COIN/lanzada" "$COIN/lanzamientos" "$COIN/worker"
   mkdir -p "$COIN/run"
   "$1" &
   local primero=$! t=0
@@ -1362,14 +1383,16 @@ check_igual "coincidencia, bucle primero: un solo worker, con origen bucle" \
   "bucle task-start DEVKIT-4" "$(cat "$COIN/lanzamientos" 2>/dev/null)"
 check_igual "coincidencia, bucle primero: task-close cede y lo dice" 1 \
   "$(grep -c 'cola-40 cede:' "$COIN/run/watch.log")"
-check_igual "coincidencia: el worker vivo no retiene el candado de la cola" libre \
-  "$(flock -n "$COIN/run/cola.lock" true && echo libre || echo ocupado)"
+check_igual "coincidencia: el worker vivo no retiene el candado de la cola" "si libre" \
+  "$(kill -0 "$(cat "$COIN/worker" 2>/dev/null)" 2>/dev/null && echo si || echo no) $(flock -n "$COIN/run/cola.lock" true && echo libre || echo ocupado)"
+coin_soltar
 
 coincidencia coin_cierre coin_bucle
 check_igual "coincidencia, task-close primero: un solo worker, con origen task-close" \
   "task-close task-start DEVKIT-4" "$(cat "$COIN/lanzamientos" 2>/dev/null)"
 check_igual "coincidencia, task-close primero: el bucle cede y lo dice" 1 \
   "$(grep -c 'cola-40 cede:' "$COIN/run/watch.log")"
+coin_soltar
 # La tarea de la prueba anterior queda como la dejó el bloque de pausa.
 tarea card-3 3 "Lista para merge" 1 "" >"$N/card-DEVKIT-3.json"
 
@@ -2547,15 +2570,16 @@ rm -f "$LIMP/ws/sucio.txt"
 # 2. Candado ocupado por otra skill (el caso real del 2026-09-16): tampoco
 #    toca nada, y también queda dicho.
 R2="$TMP/limp-candado"; mkdir -p "$R2"
+mkfifo "$R2/suelta"
 (
   exec 9>"$R2/skill.lock"
   flock 9
   touch "$R2/tomado"
-  sleep 3
+  exec 3<>"$R2/suelta"
+  read -r -t 300 -u 3 _
 ) &
 holder=$!
-i=0
-while [ ! -e "$R2/tomado" ] && [ "$i" -lt 50 ]; do sleep 0.05; i=$((i + 1)); done
+esperar test -e "$R2/tomado"
 limp_run "$R2"
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 OUT="$R2/watch.log"
@@ -2983,7 +3007,7 @@ FIN
 chmod +x "$BLOQUEO_ALTO"
 BLOQUEO_ALTO_LOG="$ALTO_DIR/bloqueo.args"
 
-DEVKIT_TEST_COUNT="$ALTO_DIR/llamadas" DEVKIT_TEST_SLEEP=8 DEVKIT_TEST_FAILS=0 \
+DEVKIT_TEST_COUNT="$ALTO_DIR/llamadas" DEVKIT_TEST_SLEEP=300 DEVKIT_TEST_FAILS=0 \
 DEVKIT_CLAUDE_BIN="$DOBLE" DEVKIT_RUN_DIR="$ALTO_DIR/run" DEVKIT_WS="$ALTO_DIR" \
 DEVKIT_REVIEW_PREP_BIN="$REVIEW_PREP_DOBLE" DEVKIT_FRONTERA_CACHE_DIR="$FRONTERA_CACHE" \
 DEVKIT_TASK_BLOCK_BIN="$BLOQUEO_ALTO" DEVKIT_TEST_BLOQUEO="$BLOQUEO_ALTO_LOG" \
@@ -2993,10 +3017,7 @@ alto_run_pid=$!
 
 # Espera a que run_skill deje EN_CURSO escrito: el candado ya tomado y el
 # `claude -p` doble durmiendo.
-for ((i = 0; i < 50; i++)); do
-  [ -s "$ALTO_DIR/run/en-curso" ] && break
-  sleep 0.1
-done
+esperar test -s "$ALTO_DIR/run/en-curso"
 en_curso_linea=$(cat "$ALTO_DIR/run/en-curso" 2>/dev/null)
 en_curso_pid=$(printf '%s' "$en_curso_linea" | cut -f3)
 check_igual "alto: EN_CURSO trae el nombre y la Clave de la skill en curso" "pr-review-81-abc1234	DEVKIT-81" \
@@ -3051,17 +3072,14 @@ FIN
 chmod +x "$BLOQUEO_WORKER"
 BLOQUEO_WORKER_LOG="$WORKER_ALTO/bloqueo.args"
 
-DEVKIT_TEST_COUNT="$WORKER_ALTO/llamadas" DEVKIT_TEST_SLEEP=8 DEVKIT_TEST_FAILS=0 \
+DEVKIT_TEST_COUNT="$WORKER_ALTO/llamadas" DEVKIT_TEST_SLEEP=300 DEVKIT_TEST_FAILS=0 \
 DEVKIT_CLAUDE_BIN="$DOBLE" DEVKIT_RUN_DIR="$WORKER_ALTO/run" DEVKIT_WS="$WORKER_ALTO" \
 DEVKIT_REVIEW_PREP_BIN="$REVIEW_PREP_DOBLE" DEVKIT_FRONTERA_CACHE_DIR="$FRONTERA_CACHE" \
   bash "$HERE/devkit-run.sh" --worker '/task-fix DEVKIT-140' "$WORKER_ALTO/run/task-fix-1.log" \
   modelo-x esfuerzo-x 10 >"$WORKER_ALTO/salida.log" 2>&1 &
 worker_run_pid=$!
 
-for ((i = 0; i < 50; i++)); do
-  [ -s "$WORKER_ALTO/run/en-curso" ] && break
-  sleep 0.1
-done
+esperar test -s "$WORKER_ALTO/run/en-curso"
 en_curso_worker=$(cat "$WORKER_ALTO/run/en-curso" 2>/dev/null)
 en_curso_worker_pid=$(printf '%s' "$en_curso_worker" | cut -f3)
 check_igual "worker: EN_CURSO trae el nombre y la Clave del --worker en curso" "task-fix-1	DEVKIT-140" \
@@ -3659,9 +3677,14 @@ case "\$1" in
   *) exit 1 ;;
 esac
 FIN
+# No responde hasta que `doc_pasada` volvió y abre `suelta`, con 300 s de tope.
 cat >"$SES/claude-lenta" <<FIN
 #!/usr/bin/env bash
-case "\$*" in "-p ok "*) ;; *) sleep 3 ;; esac
+case "\$*" in
+  "-p ok "*|*/usage*) ;;
+  *) fin=\$((SECONDS + 300))
+     until [ -e "$SES/suelta" ] || [ "\$SECONDS" -ge "\$fin" ]; do sleep 0.05; done ;;
+esac
 exec "$SES/claude" "\$@"
 FIN
 printf '#!/usr/bin/env bash\nps "$@" | grep DEVKIT-9491\nexit 0\n' >"$SES/ps-epica"
@@ -3670,9 +3693,12 @@ mkdir -p "$SES/ws/.devkit"
 printf 'project = "DEVKIT"\n' >"$SES/ws/.devkit/devkit.toml"
 
 doc_pasada() {
+  rm -f "$SES/suelta"
   env -u GH_TOKEN "${ses_env[@]}" DEVKIT_RUN_BIN="$HERE/devkit-run.sh" DEVKIT_NOTION_BIN="$SES/notion-epica" \
     DEVKIT_COLA_BIN=true DEVKIT_CLAUDE_BIN="$SES/claude-lenta" DEVKIT_PS_BIN="$SES/ps-epica" \
     DEVKIT_ARRANQUE_ESPERA=1 bash "$WATCH" --pasada >>"$SES/doc.out" 2>&1
+  # El lanzador ya salió: ahora el agente puede responder.
+  : >"$SES/suelta"
 }
 doc_esperar() {  # hasta que el agente lanzado deje su cierre en watch.log
   local i=0
@@ -3938,15 +3964,6 @@ real_bash() { env -u GH_TOKEN -u DEVKIT_ORIGEN "${real_env[@]}" bash "$@"; }
 real_pasada() { real_bash "$WATCH" --pasada >>"$REAL/run/watch.log" 2>&1; }
 real_planificar() { real_bash "$HERE/cola.sh" --planificar 2>&1; }
 real_lanzando() { grep -c ' lanzando (origen=' "$REAL/run/watch.log"; }
-# real_esperar <comando...>: sondea hasta que salga con 0, con 20 s de tope.
-real_esperar() {
-  local i
-  for ((i = 0; i < 200; i++)); do
-    "$@" && return 0
-    sleep 0.1
-  done
-  return 1
-}
 real_libre() { real_otros=$(real_bash "$HERE/devkit-run.sh" --otros-agentes 2>&1); }
 real_terminado() {
   grep -qF 'terminado [epic-plan-1]:' "$REAL/run/watch.log" && ! kill -0 -- "-$real_grupo" 2>/dev/null
@@ -3954,14 +3971,14 @@ real_terminado() {
 
 # Con otro `claude -p` a la vista, el bucle espera y no lanza: si quedó vivo
 # alguno de la corrida, se dice aquí en vez de dejar fallos sin causa.
-real_esperar real_libre
+esperar real_libre
 check_igual "real: precondición, ningún otro claude -p vivo" 0 \
   "$(real_libre; printf '%s' "$?")"
 check_igual "real: antes de lanzar, la cola ofrece la Épica" $'planificar\tDEVKIT-9521' \
   "$(real_planificar)"
 
 real_pasada
-real_esperar test -s "$REAL/grupo"
+esperar test -s "$REAL/grupo"
 real_grupo=$(cat "$REAL/grupo" 2>/dev/null)
 check_igual "real: primera pasada, el epic-plan queda vivo" si \
   "$(kill -0 -- "-${real_grupo:-0}" 2>/dev/null && echo si || echo no)"
@@ -3988,7 +4005,7 @@ check_igual "real: --estado muestra una fila, con la Épica en CARD y bucle en L
   "$(grep -cE 'epic-plan +DEVKIT-9521 +[^ ]+ +bucle ' <<<"$real_estado")"
 
 printf 'x\n' 1<>"$REAL/suelta"
-real_esperar real_terminado
+esperar real_terminado
 check_igual "real: liberado, el worker termina" si "$(real_terminado && echo si || echo no)"
 check_igual "real: terminado y todavía sin hijas, la cola la ofrece otra vez" \
   $'planificar\tDEVKIT-9521' "$(real_planificar)"
