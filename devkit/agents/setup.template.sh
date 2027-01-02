@@ -9,16 +9,21 @@
 #  Cómo lo usa el devkit:
 #    - `entrypoint.sh` lo ejecuta con bash en CADA arranque del contenedor,
 #      tras clonar el workspace y antes de lanzar los bucles.
-#    - Corre como el usuario `dev`, SIN sudo, desde la raíz del repo. No puede
-#      instalar paquetes de sistema: esos se declaran en `apt` de
+#    - Corre como el usuario `devsetup`, SIN sudo, desde la raíz del repo. No
+#      puede instalar paquetes de sistema: esos se declaran en `apt` de
 #      `.devkit/devkit.toml` (`dk --declarar apt <paquete>`) y entran en el
 #      build de la imagen.
 #    - Sin stdin: no pidas nada por teclado.
-#    - Entorno mínimo: HOME, PATH, LANG, TZ y el proxy. No hereda los tokens
-#      del contenedor (BWS_ACCESS_TOKEN, GH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN),
-#      pero NO está aislado: corre con el mismo usuario que el arranque y
-#      puede leer /run/devkit, /run/secrets y el entorno de sus procesos
-#      padre. Instala solo dependencias fijadas en un lockfile con hash.
+#    - Aislado: no puede leer /run/devkit, /run/secrets, el HOME de `dev` ni el
+#      entorno de los procesos del arranque. No hereda los tokens.
+#    - Escribe en el workspace, salvo .git, .claude, .devkit, .vscode,
+#      .mcp.json, CLAUDE.md y AGENTS.md.
+#      Tampoco renombra ni borra lo que `dev` ya tenía en la raíz.
+#    - Su HOME es /home/devsetup. Lo que deba quedar disponible en tu sesión va
+#      en `$HOME/.local/bin`, que está en el PATH de `dev`. Editar un rc de
+#      shell no llega a tu sesión.
+#    - Lo que instale lo ejecutas después como `dev`: instala solo dependencias
+#      fijadas en un lockfile con hash.
 #    - Corre bajo un tiempo máximo (300 s). Si vence, el contenedor arranca
 #      igual y el aviso queda en la salida del arranque.
 #    - Si falla, el contenedor también arranca: un contenedor que no levanta
@@ -43,7 +48,7 @@ set -eu
 #     fi
 #     export PATH="$HOME/.local/bin:$PATH"
 #     uv python install 3.14.7
-#     uv sync
+#     uv sync --locked
 #
 #   Node (si `nodejs` y `npm` están en `apt`):
 #     npm ci

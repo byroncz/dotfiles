@@ -78,6 +78,17 @@ RUN git clone --depth 1 https://github.com/zsh-users/zsh-autosuggestions /opt/zs
 RUN groupadd --gid "$USER_GID" "$USERNAME" \
  && useradd --uid "$USER_UID" --gid "$USER_GID" -m --shell /usr/bin/zsh "$USERNAME"
 
+# Usuario que corre `.devkit/setup.sh` (DEVKIT-452), sin acceso a los secretos
+# de `dev`. Comparte su grupo para poder escribir en el workspace. El cambio de
+# usuario lo hace una copia de setpriv con el setuid de `devsetup`, no de root:
+# desde `dev` solo sirve para pasar a ese usuario. Su HOME es legible para
+# `dev`, que usa lo que setup.sh instale ahí.
+RUN useradd --system --gid "$USER_GID" -m --home-dir /home/devsetup --shell /usr/sbin/nologin devsetup \
+ && chmod 755 /home/devsetup \
+ && cp /usr/bin/setpriv /usr/local/bin/devkit-setpriv \
+ && chown devsetup /usr/local/bin/devkit-setpriv \
+ && chmod 4755 /usr/local/bin/devkit-setpriv
+
 # Puntos de montaje pre-creados con el owner correcto. Docker los crearía
 # como root si no existieran en la imagen.
 RUN mkdir -p "/home/$USERNAME/.claude" /commandhistory /workspace /opt/devkit /run/devkit \
@@ -87,7 +98,7 @@ RUN mkdir -p "/home/$USERNAME/.claude" /commandhistory /workspace /opt/devkit /r
 
 USER $USERNAME
 ENV HOME="/home/${USERNAME}" \
-    PATH="/home/${USERNAME}/.local/bin:${PATH}" \
+    PATH="/home/${USERNAME}/.local/bin:${PATH}:/home/devsetup/.local/bin" \
     CLAUDE_CONFIG_DIR="/home/${USERNAME}/.claude" \
     DISABLE_AUTOUPDATER=1 \
     HISTFILE=/commandhistory/.zsh_history

@@ -7,15 +7,17 @@
 #
 # Uso: setup-run.sh        (desde cualquier directorio; usa DEVKIT_WS)
 #
-# Corre como el usuario del contenedor (dev), sin sudo, desde la raíz del
-# workspace. No instala paquetes de sistema: esos se declaran en `apt` de
-# `.devkit/devkit.toml` y entran en el build de la imagen.
+# Corre como el usuario `devsetup`, distinto del que arranca el contenedor, sin
+# sudo, desde la raíz del workspace (DEVKIT-452). No instala paquetes de
+# sistema: esos se declaran en `apt` de `.devkit/devkit.toml` y entran en el
+# build de la imagen.
 #
 # Salida (el arranque la traduce a un aviso y sigue siempre):
 #   0    el script pasó, o el proyecto no define `.devkit/setup.sh` (en ese
 #        caso no imprime nada: el arranque sigue sin ruido).
 #   1    el script falló: terminó con salida distinta de cero antes del
-#        límite. Imprime el final de su salida.
+#        límite (imprime el final de su salida), o no se corrió porque no hay
+#        cómo aislarlo (imprime el motivo).
 #   124  TIMEOUT: no terminó en el límite y se detuvo. Un contenedor que no
 #        arranca deja al humano sin forma de entrar a arreglarlo, así que un
 #        script colgado nunca puede retener el arranque.
@@ -45,17 +47,33 @@
 # queda fuera a propósito: que un setup.sh baje algo privado de GitHub es una
 # decisión del proyecto que hoy nadie ha pedido.
 #
-# Alcance real (H5 de la revisión del PR 167): esto es higiene, NO aislamiento.
-# `setup.sh` corre con el mismo uid que el entrypoint, así que puede leer
-# /run/devkit (tokens y secretos), /run/secrets/bws_token y el
-# /proc/<pid>/environ de sus procesos padre, que sí heredaron los tokens. Lo
-# que lo mitiga hoy es la revisión del PR y usar solo dependencias fijadas en
-# un lockfile con hash; el aislamiento real (otro uid) queda en una card aparte.
+# Aislamiento (DEVKIT-452): `env -i` no basta, porque con el mismo uid
+# `setup.sh` leería /run/devkit, /run/secrets/bws_token y el
+# /proc/<pid>/environ del arranque. Por eso corre como `devsetup`. El cambio de
+# usuario lo hace `devkit-setpriv`, una copia de `setpriv` con el bit setuid de
+# `devsetup` (no de root) que crea el Dockerfile: desde `dev` solo permite pasar
+# a ese usuario sin privilegios. `timeout` corre ya como `devsetup`, porque
+# `dev` no puede enviar señales a procesos de otro usuario. Falla cerrado: sin
+# el ayudante, o si `devsetup` puede leer un secreto, `setup.sh` no corre.
+#
+# Escritura: `devsetup` tiene el grupo de `dev`. Antes de correr, se da
+# escritura de grupo a lo del workspace que el grupo ya podía leer (un archivo
+# 600 sigue privado), salvo las rutas que mandan sobre lo que `dev` ejecuta:
+# .git, .claude, .devkit, .vscode, .mcp.json, CLAUDE.md y AGENTS.md. El bit
+# sticky de la raíz impide además renombrarlas o borrarlas.
+#
+# Lo que esto NO cubre: lo que `setup.sh` instala (dependencias, binarios) lo
+# ejecuta después `dev`, con los secretos a su alcance. El aislamiento protege
+# el momento de la instalación (`postinstall`, builds), no hace confiable lo
+# instalado: sigue haciendo falta la revisión del PR y un lockfile con hash.
 #
 # Variables, pensadas para las pruebas (no las usa el flujo normal):
 #   DEVKIT_WS                    raíz del workspace (por defecto /workspace)
 #   DEVKIT_SETUP_TIMEOUT         límite en segundos (300)
 #   DEVKIT_SETUP_KILL_AFTER      gracia entre SIGTERM y SIGKILL (10)
+#   DEVKIT_SETUP_HELPER          ayudante que cambia de usuario
+#   DEVKIT_SETUP_USER            usuario que corre setup.sh (devsetup)
+#   DEVKIT_SETUP_SECRETS         rutas que ese usuario no debe poder leer
 set -u
 WS="${DEVKIT_WS:-/workspace}"
 SETUP_SCRIPT=.devkit/setup.sh
@@ -73,19 +91,74 @@ done
 
 [ -f "$WS/$SETUP_SCRIPT" ] || exit 0
 
-ENV_SETUP="HOME PATH LANG LC_ALL TZ USER LOGNAME HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy"
-entorno=()
+ayudante=${DEVKIT_SETUP_HELPER:-/usr/local/bin/devkit-setpriv}
+usuario=${DEVKIT_SETUP_USER:-devsetup}
+secretos=${DEVKIT_SETUP_SECRETS:-/run/devkit /run/secrets/bws_token}
+
+sin_aislar() {
+  err "no corro $SETUP_SCRIPT: $1"
+  exit 1
+}
+[ -x "$ayudante" ] && uid=$(id -u "$usuario" 2>/dev/null) && [ "$uid" != "$(id -u)" ] \
+  || sin_aislar "la imagen no trae el usuario $usuario o $ayudante. Corre 'devkit rebuild'."
+como_setup() { "$ayudante" --reuid="$uid" -- "$@"; }
+[ "$(como_setup id -u 2>/dev/null)" = "$uid" ] \
+  || sin_aislar "$ayudante no logra cambiar al usuario $usuario."
+for secreto in $secretos; do
+  ! como_setup test -r "$secreto" -o -x "$secreto" \
+    || sin_aislar "el usuario $usuario puede leer $secreto. Revisa sus permisos (en el host, el archivo del token va con modo 600)."
+done
+
+casa=$(getent passwd "$usuario" | cut -d: -f6)
+# El PATH de dev sin lo que vive en su HOME, que `devsetup` no puede leer.
+ruta="$casa/.local/bin"
+IFS=: read -ra partes <<<"$PATH"
+for p in "${partes[@]}"; do
+  case "$p" in "$HOME"/*) ;; *) ruta="$ruta:$p" ;; esac
+done
+
+# `safe.directory`: el repo es de dev, y git se niega a usarlo desde otro
+# usuario.
+entorno=("HOME=$casa" "PATH=$ruta" "USER=$usuario" "LOGNAME=$usuario"
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory "GIT_CONFIG_VALUE_0=$WS")
+ENV_SETUP="LANG LC_ALL TZ HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy"
 for nombre in $ENV_SETUP; do
   [ -z "${!nombre:-}" ] || entorno+=("$nombre=${!nombre}")
 done
 
-salida=$(mktemp) || { err "no pude crear un archivo temporal"; exit 1; }
-trap 'rm -f "$salida"' EXIT
+# El archivo de salida va en un directorio propio, no suelto en /tmp: así
+# `devsetup` puede reabrirlo (`>/dev/stderr`) pese a fs.protected_regular.
+tmp=$(mktemp -d) || { err "no pude crear un directorio temporal"; exit 1; }
+trap 'rm -rf "$tmp"' EXIT
+salida="$tmp/salida"
+: >"$salida"
+chmod 750 "$tmp"
+chmod 660 "$salida"
+
+chmod g+w,+t "$WS" || sin_aislar "no pude dar a $usuario escritura en $WS."
+find "$WS" -mindepth 1 \
+  \( -name .git -o -path "$WS/.claude" -o -path "$WS/.devkit" -o -path "$WS/.vscode" \
+     -o -path "$WS/.mcp.json" -o -path "$WS/CLAUDE.md" -o -path "$WS/AGENTS.md" \) -prune \
+  -o -user "$(id -u)" \( -type f -o -type d \) -perm -g+r ! -perm -g+w -exec chmod g+w {} + \
+  2>/dev/null || true
+
 say "corriendo $SETUP_SCRIPT (límite $limite s)"
 inicio=$SECONDS
-(cd "$WS" && exec env -i ${entorno[@]+"${entorno[@]}"} timeout --kill-after="$gracia" "$limite" bash "$SETUP_SCRIPT" </dev/null >"$salida" 2>&1)
+(cd "$WS" && umask 002 && exec env -i "${entorno[@]}" "$ayudante" --reuid="$uid" -- \
+  timeout --kill-after="$gracia" "$limite" bash "$SETUP_SCRIPT" </dev/null >"$salida" 2>&1)
 rc=$?
 dur=$((SECONDS - inicio))
+
+# Lo que creó `devsetup` queda legible y escribible para `dev`, aunque el
+# instalador haya usado modos cerrados.
+como_setup timeout 60 find "$WS" "$casa" -user "$uid" ! -type l ! -perm -g+rw \
+  -exec chmod g+rwX {} + >/dev/null 2>&1 || true
+# En la raíz sticky, fs.protected_regular impide a `dev` reescribir un archivo
+# de otro usuario: se reemplaza por una copia suya.
+for f in "$WS"/* "$WS"/.[!.]*; do
+  [ -f "$f" ] && [ ! -L "$f" ] && [ ! -O "$f" ] || continue
+  cp -p "$f" "$tmp/copia" && rm -f "$f" && cp -p "$tmp/copia" "$f"
+done
 
 # 124 es la señal de `timeout`; 137 es SIGKILL tras la gracia. Que el script
 # haya salido con 124 por su cuenta no es nuestro timeout: solo cuenta si
