@@ -34,6 +34,7 @@ echo viejo >bloqueo.lock
 echo instrucciones >CLAUDE.md
 echo privado >secreto.local
 chmod 600 secreto.local
+echo x >previo/mover
 
 cat >.devkit/setup.sh <<'SETUP'
 #!/usr/bin/env bash
@@ -65,6 +66,12 @@ dice privado "$(niega secreto.local)"
 dice git_lee "$(git status --porcelain >/dev/null 2>&1 && echo si || echo no)"
 dice git_escribe "$( { echo x >.git/config-falso || mv .git .git.bak; } 2>/dev/null && echo si || echo no)"
 dice control "$( { echo x >>CLAUDE.md || echo x >.claude/settings.local.json; } 2>/dev/null && echo si || echo no)"
+# Rutas protegidas que no existían: .vscode con sticky (dev no borra lo de
+# dentro) y .mcp.json con un archivo que sigue siendo de dev.
+mkdir .vscode && echo x >.vscode/tasks.json && chmod 1700 .vscode
+echo x >CLAUDE.local.md
+mv previo/mover .mcp.json
+dice crea_protegidas "$([ -e .vscode/tasks.json ] && [ -e CLAUDE.local.md ] && [ -e .mcp.json ] && echo si || echo no)"
 dice proxy "$(curl -s --max-time 10 http://ejemplo.invalid/)"
 dice reabre_salida "$(echo . >/dev/stderr && echo si || echo no)"
 mkdir -p "$HOME/.local/bin"
@@ -85,6 +92,8 @@ cat resultado.txt
 
 hijo=$(cat hijo.pid)
 echo "hijo_vivo=$([ -n "$hijo" ] && grep -q '^State:[[:space:]]*[^ZX]' "/proc/$hijo/status" 2>/dev/null && echo si || echo no)"
+
+echo "protegidas_quedan=$(ls -d .vscode CLAUDE.local.md .mcp.json 2>/dev/null | grep -c .)"
 
 # Ya de vuelta como dev: lo que dejó setup.sh sigue siendo manejable.
 echo "dev_usa_herramienta=$(herramienta 2>/dev/null)"

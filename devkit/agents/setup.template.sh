@@ -19,7 +19,8 @@
 #    - Al terminar se mata todo lo que haya dejado en segundo plano: no sirve
 #      para arrancar un servicio.
 #    - Escribe en el workspace, salvo .git, .claude, .devkit, .vscode,
-#      .mcp.json, CLAUDE.md y AGENTS.md.
+#      .mcp.json, CLAUDE.md, CLAUDE.local.md y AGENTS.md de la raíz: si crea
+#      alguno, se borra al terminar.
 #      Tampoco renombra ni borra lo que `dev` ya tenía en la raíz.
 #    - Su HOME es /home/devsetup. Lo que deba quedar disponible en tu sesión va
 #      en `$HOME/.local/bin`, que está en el PATH de `dev`. Editar un rc de

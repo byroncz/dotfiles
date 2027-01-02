@@ -17,8 +17,8 @@
 #        caso no imprime nada: el arranque sigue sin ruido).
 #   1    el script falló: terminó con salida distinta de cero antes del
 #        límite (imprime el final de su salida), no se corrió porque no hay
-#        cómo aislarlo, o dejó procesos que no se pudieron matar (imprime el
-#        motivo).
+#        cómo aislarlo, o dejó procesos o rutas protegidas que no se pudieron
+#        quitar (imprime el motivo).
 #   124  TIMEOUT: no terminó en el límite y se detuvo. Un contenedor que no
 #        arranca deja al humano sin forma de entrar a arreglarlo, así que un
 #        script colgado nunca puede retener el arranque.
@@ -61,9 +61,10 @@
 #
 # Escritura: `devsetup` tiene el grupo de `dev`. Antes de correr, se da
 # escritura de grupo a lo del workspace que el grupo ya podía leer (un archivo
-# 600 sigue privado), salvo las rutas que mandan sobre lo que `dev` ejecuta:
-# .git, .claude, .devkit, .vscode, .mcp.json, CLAUDE.md y AGENTS.md. El bit
-# sticky de la raíz impide además renombrarlas o borrarlas.
+# 600 sigue privado), salvo las rutas que mandan sobre lo que `dev` ejecuta
+# (la lista `protegidas`, más abajo). El bit sticky de la raíz impide además
+# renombrarlas o borrarlas, y las que `setup.sh` cree en la raíz se borran al
+# terminar.
 #
 # Lo que esto NO cubre: lo que `setup.sh` instala (dependencias, binarios) lo
 # ejecuta después `dev`, con los secretos a su alcance. El aislamiento protege
@@ -140,10 +141,18 @@ salida="$tmp/salida"
 chmod 750 "$tmp"
 chmod 660 "$salida"
 
+# Rutas de la raíz que mandan sobre lo que `dev` ejecuta: `devsetup` no las
+# escribe y, si `setup.sh` las crea, se borran.
+protegidas=(.git .claude .devkit .vscode .mcp.json CLAUDE.md CLAUDE.local.md AGENTS.md)
+poda=(-name .git)
+ausentes=()
+for p in "${protegidas[@]}"; do
+  poda+=(-o -path "$WS/$p")
+  [ -e "$WS/$p" ] || [ -L "$WS/$p" ] || ausentes+=("$p")
+done
+
 chmod g+w,+t "$WS" || sin_aislar "no pude dar a $usuario escritura en $WS."
-find "$WS" -mindepth 1 \
-  \( -name .git -o -path "$WS/.claude" -o -path "$WS/.devkit" -o -path "$WS/.vscode" \
-     -o -path "$WS/.mcp.json" -o -path "$WS/CLAUDE.md" -o -path "$WS/AGENTS.md" \) -prune \
+find "$WS" -mindepth 1 \( "${poda[@]}" \) -prune \
   -o -user "$(id -u)" \( -type f -o -type d \) -perm -g+r ! -perm -g+w -exec chmod g+w {} + \
   2>/dev/null || true
 
@@ -188,6 +197,25 @@ como_setup bash -c "$matar_setup" _ "$uid" >/dev/null 2>&1 || limpio=no
 # instalador haya usado modos cerrados.
 como_setup timeout 60 find "$WS" "$casa" -user "$uid" ! -type l ! -perm -g+rw \
   -exec chmod g+rwX {} + >/dev/null 2>&1 || true
+# Vedar la escritura solo cubre las rutas protegidas que ya existían (H2 de la
+# revisión del PR 291). Se borra la que no estaba antes, sea de quien sea: con
+# un `mv`, `setup.sh` puede poner ahí un archivo de `dev`. Primero como
+# `devsetup`, porque en un directorio suyo con sticky `dev` no puede borrar.
+borrado=si
+for p in "${protegidas[@]}"; do
+  ruta_p="$WS/$p"
+  [ -e "$ruta_p" ] || [ -L "$ruta_p" ] || continue
+  [[ " ${ausentes[*]} " == *" $p "* ]] || [ "$(stat -c %u "$ruta_p" 2>/dev/null)" = "$uid" ] || continue
+  como_setup chmod -R u+rwX -- "$ruta_p" >/dev/null 2>&1
+  como_setup rm -rf -- "$ruta_p" >/dev/null 2>&1
+  rm -rf -- "$ruta_p" 2>/dev/null
+  if [ -e "$ruta_p" ] || [ -L "$ruta_p" ]; then
+    err "$SETUP_SCRIPT creó $p, que manda sobre lo que dev ejecuta, y no pude borrarlo: revísalo a mano."
+    borrado=no
+  else
+    err "$SETUP_SCRIPT creó $p, que manda sobre lo que dev ejecuta: lo borré."
+  fi
+done
 # En la raíz sticky, fs.protected_regular impide a `dev` reescribir un archivo
 # de otro usuario: se reemplaza por una copia suya. La copia va a un archivo
 # nuevo que se mueve encima, sin seguir enlaces ni en el origen ni en el
@@ -223,7 +251,7 @@ if [ "$rc" -ne 0 ]; then
   exit 1
 fi
 
-[ "$limpio" = si ] || exit 1
+[ "$limpio" = si ] && [ "$borrado" = si ] || exit 1
 
 say "$SETUP_SCRIPT pasó en $dur s"
 exit 0

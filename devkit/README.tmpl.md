@@ -176,8 +176,9 @@ declara sus paquetes de sistema en `apt`, instala sus herramientas en
   ejecuta después `dev` (en `verify.sh`, por ejemplo), con los secretos a su
   alcance. Instala solo lo fijado en un lockfile con hash.
 - Escribe en el workspace, salvo `.git`, `.claude`, `.devkit`, `.vscode`,
-  `.mcp.json`, `CLAUDE.md` y `AGENTS.md`, que deciden qué ejecuta `dev`. Por
-  eso un `setup.sh` no puede, por ejemplo, instalar hooks de git.
+  `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` y `AGENTS.md` de la raíz, que
+  deciden qué ejecuta `dev`: si crea alguno, se borra al terminar y el arranque
+  lo avisa. Por eso un `setup.sh` no puede, por ejemplo, instalar hooks de git.
   Tampoco renombra ni borra lo que `dev` ya tenía en la raíz: usa comandos que
   no reescriban el lockfile (`npm ci`, `uv sync --locked`) y, si existe un
   `.venv` anterior, bórralo una vez.

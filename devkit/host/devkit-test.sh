@@ -1445,6 +1445,18 @@ check "setup: no ve BWS_ACCESS_TOKEN, CLAUDE_CODE_OAUTH_TOKEN ni GH_TOKEN, pero 
 # DEVKIT-452: nada de lo que corre como `devsetup` lleva los tokens.
 check "setup: ninguna llamada a devkit-setpriv lleva los tokens" 0 "$(grep -c '=secreto[123]$' "$TMP/entorno-setpriv")"
 
+# DEVKIT-452: las rutas protegidas que setup.sh crea no quedan; lo demás sí.
+printf '#!/usr/bin/env bash\nmkdir -p .vscode && echo x > .vscode/tasks.json\necho x > .mcp.json\necho x > CLAUDE.local.md\necho x > propio\n' > "$sw/.devkit/setup.sh"
+salida=$(DEVKIT_WS="$sw" bash "$SETUP_RUN" 2>&1); rc=$?
+check "setup: crear rutas protegidas no hace fallar el arranque" 0 "$rc"
+check "setup: borra las rutas protegidas que creó" 0 "$(ls -d "$sw/.vscode" "$sw/.mcp.json" "$sw/CLAUDE.local.md" 2>/dev/null | grep -c .)"
+check "setup: avisa qué rutas borró" 3 "$(printf '%s' "$salida" | grep -c 'lo borré')"
+check "setup: lo demás que creó se queda" si "$([ -f "$sw/propio" ] && echo si || echo no)"
+echo previo > "$sw/.mcp.json"
+DEVKIT_WS="$sw" bash "$SETUP_RUN" >/dev/null 2>&1
+check "setup: una ruta protegida que ya existía no se borra" si "$([ -f "$sw/.mcp.json" ] && echo si || echo no)"
+rm -f "$sw/.mcp.json"
+
 # La plantilla de un proyecto nuevo.
 nuevo2="$TMP/proyecto-nuevo-setup"
 mkdir -p "$nuevo2"
@@ -1509,6 +1521,8 @@ if [ "${GITHUB_ACTIONS:-}" = true ] || [ "${DEVKIT_TEST_IMAGEN:-}" = 1 ]; then
     check "aislado: git lee el repo" si "$(dato git_lee)"
     check "aislado: no escribe ni mueve .git" no "$(dato git_escribe)"
     check "aislado: no toca CLAUDE.md ni .claude" no "$(dato control)"
+    check "aislado: setup.sh llega a crear las rutas protegidas" si "$(dato crea_protegidas)"
+    check "aislado: las rutas protegidas que creó no quedan" 0 "$(dato protegidas_quedan)"
     check "aislado: sale por el proxy" por-proxy "$(dato proxy)"
     check "aislado: puede reabrir /dev/stderr" si "$(dato reabre_salida)"
     check "aislado: setup.sh dejó un hijo en segundo plano" si "$(dato hijo_lanzado)"
