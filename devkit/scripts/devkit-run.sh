@@ -5118,7 +5118,9 @@ run_tests() {
   # un `ps` propio, primero en el PATH, esconde de los listados (`-e`) los que
   # no nacieron de esta corrida. Son de la corrida los que llevan su temporal en
   # la ruta: con TMPDIR ahí, todo `mktemp` de aquí en adelante queda debajo. Si
-  # existe `$ps_dir/ajeno`, agrega su contenido: es el ajeno que monta H1.
+  # existe `$ps_dir/ajeno`, agrega su contenido: es el ajeno que monta H1. Para
+  # que CI compruebe el filtro en toda la suite, cada listado trae además un
+  # ajeno fijo (99990) antes de filtrar: el caso que lo vea, falla.
   local ps_dir ps_real ps_filtrado
   ps_dir=$(mktemp -d) || return 1
   ps_real=$(command -v ps)
@@ -5128,7 +5130,9 @@ run_tests() {
     printf '#!/usr/bin/env bash\nreal=${PS_REAL_PRUEBA:-%q}\nraiz=%q\n' "$ps_real" "$ps_dir"
     cat <<'FIN'
 case " $* " in *" -e"*) ;; *) exec "$real" "$@" ;; esac
-"$real" "$@" | awk -v raiz="$raiz/" 'index($0, raiz) || /devkit-run\.sh/ || !/claude.* -p( |$)/'
+{ "$real" "$@"; rc=$?; echo '99990 claude -p --model fable'; exit "$rc"; } | awk -v raiz="$raiz/" '
+  index($0, raiz) || /devkit-run\.sh/ || !/claude.* -p( |$)/ { print; next }
+  $1 == 99990 { printf "" > (raiz "fijo-escondido") }'
 rc=${PIPESTATUS[0]}
 [ ! -f "$raiz/ajeno" ] || cat "$raiz/ajeno"
 exit "$rc"
@@ -5143,6 +5147,9 @@ FIN
     "102 bash $ps_dir/claude -p --model modelo-x" "$ps_filtrado"
   printf 'nota ps de la prueba (devkit-run): de un claude -p ajeno y uno de la corrida queda: %s\n' \
     "${ps_filtrado:-ninguno}"
+  check "ps de la prueba: el ajeno fijo estaba en el listado y quedó escondido" 1 \
+    "$([ -e "$ps_dir/fijo-escondido" ] && echo 1 || echo 0)"
+  printf 'nota ps de la prueba (devkit-run): cada listado -e lleva el ajeno fijo "99990 claude -p --model fable"\n'
 
   check "rol de pr-review" revision "$(role_of '/pr-review 31')"
   check "rol de epic-plan" revision "$(role_of '/epic-plan DEVKIT-1')"

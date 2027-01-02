@@ -23,13 +23,17 @@ export DEVKIT_RUN_DIR="$TMP/run" DEVKIT_WS="$TMP"
 # Ningún caso depende de los `claude -p` que haya en la máquina (DEVKIT-639): un
 # `ps` propio, primero en el PATH, esconde de los listados (`-e`) los que no
 # nacieron de esta corrida. Son de la corrida los que llevan $TMP en la ruta.
+# Para que CI compruebe el filtro en toda la suite, cada listado trae además un
+# ajeno fijo (99990) antes de filtrar: el caso que lo vea, falla.
 PS_DIR="$TMP/ps-prueba"
 mkdir -p "$PS_DIR"
 {
   printf '#!/usr/bin/env bash\nreal=${PS_REAL_PRUEBA:-%q}\nraiz=%q\n' "$(command -v ps)" "$TMP"
   cat <<'FIN'
 case " $* " in *" -e"*) ;; *) exec "$real" "$@" ;; esac
-"$real" "$@" | awk -v raiz="$raiz/" 'index($0, raiz) || /devkit-run\.sh/ || !/claude.* -p( |$)/'
+{ "$real" "$@"; rc=$?; echo '99990 claude -p --model fable'; exit "$rc"; } | awk -v raiz="$raiz/" '
+  index($0, raiz) || /devkit-run\.sh/ || !/claude.* -p( |$)/ { print; next }
+  $1 == 99990 { printf "" > (raiz "fijo-escondido") }'
 exit "${PIPESTATUS[0]}"
 FIN
 } >"$PS_DIR/ps"
@@ -605,6 +609,9 @@ check_igual "ps de la prueba: de un ajeno y uno de la corrida, queda este" \
   "102 bash $TMP/claude -p --model modelo-x" "$PS_FILTRADO"
 printf 'nota ps de la prueba (watch-test): de un claude -p ajeno y uno de la corrida queda: %s\n' \
   "${PS_FILTRADO:-ninguno}"
+check_igual "ps de la prueba: el ajeno fijo estaba en el listado y quedó escondido" 1 \
+  "$([ -e "$TMP/fijo-escondido" ] && echo 1 || echo 0)"
+printf 'nota ps de la prueba (watch-test): cada listado -e lleva el ajeno fijo "99990 claude -p --model fable"\n'
 
 # Caso normal: muere por cuota, espera a la hora del aviso y vuelve a correr.
 corre_doble 1
