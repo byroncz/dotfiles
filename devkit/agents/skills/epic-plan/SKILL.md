@@ -100,15 +100,40 @@ Argumento: Clave de la Épica (`CÓDIGO-n`).
      - De dos a ocho: crea exactamente esas.
      - Más de ocho: la Épica es demasiado grande; sigue con la partición del
        paso 4 antes de crear nada.
-   - Dependencias. Para cada par de hijas, anota qué archivos va a tocar
-     cada una. **Si tocan los mismos archivos, dependen**: la de mayor
-     `Orden` lleva a la otra en `Depende de` y espera a que esté `Hecha`
-     (mergeada). Si no comparten archivos, no dependen, aunque una siga a la
-     otra en `Orden`. La cola arranca la siguiente hija aunque otra espere el
-     merge (DEVKIT-474): `Depende de` es lo único que la retiene hasta que la
-     anterior quede `Hecha`, así que es obligatorio si comparten archivos o
-     código. También depende la hija que necesita código que otra crea (un
-     script, una función), aunque no edite su archivo.
+   - Dependencias (DEVKIT-628). Compara cada hija con las demás hijas y
+     también con las cards en cola que leyó el paso 2: las que están en
+     `Lista` o `En progreso` y las que tienen un PR abierto en `Revisión
+     automática` o `Lista para merge`. La propia Épica y sus hijas no cuentan
+     como cards en cola. Para cada par, anota qué archivos va a tocar cada
+     una; de una card en cola, los de su PR y, si no tiene, los que diga su
+     cuerpo.
+     - **Si tocan los mismos archivos, dependen**, y la que espera lleva a la
+       otra en `Depende de` hasta que esté `Hecha` (mergeada). Entre hijas,
+       espera la de mayor `Orden`.
+     - Contra una card en cola espera siempre la hija nueva: nace con esa
+       card en `Depende de` y con el motivo en sus Notas. No edites el
+       `Depende de` de la card en cola.
+     - Excepción: si la card en cola ya espera a la Épica o a una de sus
+       hijas, no declares la dependencia inversa: sería un ciclo y la cola no
+       tomaría ninguna de las dos.
+     - También depende la hija que necesita código que otra hija o una card
+       en cola crea (un script, una función), aunque no edite su archivo.
+     - Si no comparten archivos ni código, no dependen, aunque una siga a la
+       otra en `Orden`.
+     - **Mismo mecanismo en archivos distintos** (las dos resuelven la misma
+       necesidad, por ejemplo mostrar un dato en el log de CI): no hay
+       dependencia; las Notas de la hija nombran la otra card y la
+       convención. Contra una card en cola, la convención es la que esa card
+       establece.
+     - Entre dos hijas con el mismo mecanismo, la convención la decide este
+       plan y va en las Notas de las dos.
+     - Una card `Bloqueada` con PR abierto no está en cola y nadie sabe
+       cuándo aterriza: si su PR toca los archivos de una hija, nómbralo en
+       las Notas de la hija, sin dependencia.
+
+     La cola arranca la siguiente hija aunque otra espere el merge
+     (DEVKIT-474): `Depende de` es lo único que la retiene, así que es
+     obligatorio si comparten archivos o código.
 4. Partición (solo si el paso 3 dio más de ocho hijas):
    - Las hijas que ya existían antes de este desglose (`Padre` = la Épica,
      de un relanzamiento previo) se quedan siempre en la original: no
@@ -148,10 +173,14 @@ Argumento: Clave de la Épica (`CÓDIGO-n`).
 5. Si alguna hija ya existe (misma Épica como Padre), no la dupliques:
    reutilízala y ajusta `Orden`.
 6. Crea las hijas con `task-create`, con `Padre` = la Épica, `Nivel` Tarea,
-   `Orden` 1..n, `Depende de` según las reglas del paso 3 (vacío si ninguna
-   lo pide), y `Estado` **`Lista`**: la aprobación de la Épica cubre a sus
-   hijas. En las Notas de cada hija con `Depende de`, una línea con el
-   motivo: qué archivos comparten o de qué cambio depende.
+   `Orden` 1..n, `Depende de` según las reglas del paso 3 y `Estado`
+   **`Lista`**: la aprobación de la Épica cubre a sus hijas. Las reglas
+   comparan también con las cards en cola: una hija sin hermanas anteriores
+   puede nacer con `Depende de`, y esa dependencia se pone al crearla, porque
+   en `Lista` el bucle la puede tomar enseguida. En las Notas de cada hija, lo
+   que pida el paso 3: el motivo de cada `Depende de` (qué archivos comparten
+   o de qué cambio depende) y, si hay un mecanismo común, la otra card y la
+   convención.
 7. Publica en la Épica un comentario con el desglose: una línea por hija con
    Clave, título y dependencias ("espera a Hecha de X" o "sin
    dependencias"). Si el paso 4 partió la Épica, agrega una
@@ -182,14 +211,19 @@ propia card.
    observable y una Épica con una sola hija es una capa de más. Corre como card
    suelta." Si el cambio deja falso algún texto (regla del paso 3), añade al
    comentario "Criterios añadidos:" y cada uno tal como va a quedar en el
-   cuerpo. Si el comentario ya está de un intento anterior, no lo repitas.
+   cuerpo. La card convertida recibe el mismo trato que una hija en las reglas
+   de dependencias del paso 3: si comparte archivos o código con una card en
+   cola, añade "Depende de <Clave>: <motivo>."; si comparten mecanismo, añade
+   "Convención: <la convención>, la de <Clave>.". Si el comentario ya está de
+   un intento anterior, no lo repitas.
 3. Si hay criterios que añadir, agrégalos antes de convertir al final de los
    Criterios de aceptación de la card, sin reescribir los que ya están ni
    duplicar los de un intento anterior. Después, en una sola actualización:
-   `Nivel` = Tarea y `Estado` = `Lista`. Si `Prioridad` está vacía, pon
-   `media`; si `Agente` está vacío, el agente en curso (`claude` o `codex`):
-   sin ellos la cola no la ordena bien. No toques nada más: `Tipo`,
-   `Depende de` y el resto del cuerpo quedan como estaban.
+   `Nivel` = Tarea, `Estado` = `Lista` y, si las reglas de dependencias lo
+   piden, suma a `Depende de` la card en cola, sin quitar lo que ya tenía. Si
+   `Prioridad` está vacía, pon `media`; si `Agente` está vacío, el agente en
+   curso (`claude` o `codex`): sin ellos la cola no la ordena bien. No toques
+   nada más: `Tipo` y el resto del cuerpo quedan como estaban.
 4. Termina aquí. No crees hijas, no la pases a `En progreso` y no lances
    `task-start`: el bucle la toma de `Lista` como card suelta.
 
