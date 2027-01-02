@@ -6543,10 +6543,10 @@ case "$1" in
 esac
 FIN
   chmod +x "$perm_dir/gh-doble" "$perm_dir/notion-doble"
-  publicar_471() {  # publicar_471 <veredicto> <estado de la fila> [hallazgo] [comprobación] [sha]
+  publicar_471() {  # publicar_471 <veredicto> <estado de la fila> [hallazgo] [comprobación] [sha] [estado de la fila Uno]
     rm -f "$perm_dir/llamadas" "$perm_dir/cuerpo-publicado" "$perm_dir/comentarios" "$perm_dir/notion-llamadas"
-    printf '<!-- devkit-review sha=%s verdict=%s -->\n### Criterios de aceptación\n| Criterio | Estado | Cómo se comprobó |\n|---|---|---|\n| Uno | Verificado | leí el diff |\n| Dos, con a\\|b | %s | %s |\n\n### Veredicto\n**%s** porque sí.\n%s' \
-      "${5:-abc471}" "$1" "$2" "${4:-\`bash x.sh --test\` pide aprobación}" "$1" "${3:+
+    printf '<!-- devkit-review sha=%s verdict=%s -->\n### Criterios de aceptación\n| Criterio | Estado | Cómo se comprobó |\n|---|---|---|\n| Uno | %s | leí el diff |\n| Dos, con a\\|b | %s | %s |\n\n### Veredicto\n**%s** porque sí.\n%s' \
+      "${5:-abc471}" "$1" "${6:-Verificado}" "$2" "${4:-\`bash x.sh --test\` pide aprobación}" "$1" "${3:+
 <!-- devkit-findings -->
 $3
 <!-- /devkit-findings -->
@@ -6674,9 +6674,33 @@ $3
   publicar_471 OK 'No verificado (humano)'
   check "OK solo con Verificado y No verificado (humano): sigue OK" "0 1 0 0 1 0" \
     "$? $(reglas_499)"
-  publicar_471 CAMBIOS 'Falla'
-  check "CAMBIOS con Falla: se publica igual, sin nota ni mover la card" "0 1 0 0" \
-    "$? $(grep -c 'verdict=CAMBIOS -->' "$perm_dir/cuerpo-publicado") $(grep -c 'puesto por review-publish' "$perm_dir/cuerpo-publicado") $([ -e "$perm_dir/notion-llamadas" ] && echo 1 || echo 0)"
+
+  # --- review-publish.sh de verdad: tampoco un CAMBIOS se publica con un Falla
+  # sin hallazgo, porque task-fix no tendría qué atender (DEVKIT-604) ----------
+  # rechazo_604: código de salida, si publicó y si tocó la card.
+  rechazo_604() {
+    echo "$1 $([ -e "$perm_dir/cuerpo-publicado" ] && echo si || echo no) $([ -e "$perm_dir/notion-llamadas" ] && echo si || echo no)"
+  }
+  for hallazgo_575 in '' "$baja_575"; do
+    publicar_471 CAMBIOS 'Falla' "$hallazgo_575"
+    check "CAMBIOS con Falla (hallazgos: ${hallazgo_575:-ninguno}): sale con 1, sin publicar ni mover la card" "1 no no" \
+      "$(rechazo_604 $?)"
+  done
+  check "CAMBIOS con Falla sin hallazgos: el error cita la fila" 1 \
+    "$(grep -cF '| Dos, con a|b | Falla |' "$perm_dir/salida")"
+  local veredicto_604
+  for veredicto_604 in OK CAMBIOS; do
+    publicar_471 "$veredicto_604" 'No verificado (permisos)' '' '' '' 'Falla'
+    check "$veredicto_604 con permisos y otra fila en Falla, sin hallazgos: sale con 1, sin publicar ni bloquear" "1 no no" \
+      "$(rechazo_604 $?)"
+    check "$veredicto_604 con permisos y otra fila en Falla: el error cita solo la fila en Falla" "1 0" \
+      "$(grep -cF '| Uno | Falla |' "$perm_dir/salida") $(grep -cF '| Dos,' "$perm_dir/salida")"
+  done
+  for hallazgo_575 in "$media_499" 'H1 | alta | a.sh:1 | falla | arreglar'; do
+    publicar_471 CAMBIOS 'Falla' "$hallazgo_575"
+    check "CAMBIOS con Falla y hallazgo ($hallazgo_575): se publica igual, sin nota ni mover la card" "0 1 0 0" \
+      "$? $(grep -c 'verdict=CAMBIOS -->' "$perm_dir/cuerpo-publicado") $(grep -c 'puesto por review-publish' "$perm_dir/cuerpo-publicado") $([ -e "$perm_dir/notion-llamadas" ] && echo 1 || echo 0)"
+  done
 
   # --- Ciclo limpio: review-publish.sh + task-submit.sh no dejan residuos
   # (DEVKIT-99, H3) -----------------------------------------------------------
